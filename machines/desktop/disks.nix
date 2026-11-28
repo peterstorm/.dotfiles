@@ -1,12 +1,45 @@
 { lib, ... }:
+# Disks by serial: with two NVMe drives the kernel's nvme0/nvme1 numbering is not fixed, so a
+# /dev/nvmeXn1 path here could make a reinstall format the wrong drive.
 let
-  diskDevice = "/dev/nvme0n1";
+  mainDisk = "/dev/disk/by-id/nvme-Samsung_SSD_9100_PRO_2TB_S7YFNJ0Y405618P"; # M.2_1, CPU Gen5 x4
+  secondDisk = "/dev/disk/by-id/nvme-Samsung_SSD_9100_PRO_2TB_S7YFNJ0L400473A"; # M.2_4, chipset Gen4 x4
 in
 {
   disko.devices = {
+    # The second NVMe (2026-11-28) in M.2_4: PCIe 4.0 x4 behind the chipset's own 4.0 x4 uplink,
+    # never M.2_2, which takes lanes from the second GPU (both GPUs still report x8). Measured with
+    # fio O_DIRECT on this filesystem: 6.99 GB/s sequential 1 MiB reads, 1.70M 4 KiB random-read
+    # IOPS, 6.77 GB/s writes.
+    #
+    # It holds ds4-native's Store replicas (copies of an Expert store, read beside the original so
+    # the two drives' bandwidth adds up; ds4-native serving.md, Store replicas) and other bulk model
+    # files. XFS, not ZFS: every reader is ds4-native's O_DIRECT io_uring at 4 KiB-aligned offsets,
+    # which XFS serves straight from the drive, while ZFS would read whole records and the ARC would
+    # cache bytes the engine already holds in its own RAM tier. Nothing here is the only copy (each
+    # replica is a copy of a store on rpool, compared byte for byte when made), so ZFS's checksums
+    # and snapshots buy nothing here. nofail: a missing drive costs the replicas, never the boot.
+    disk.nvme2 = {
+      type = "disk";
+      device = secondDisk;
+      content = {
+        type = "gpt";
+        partitions.data = {
+          size = "100%";
+          content = {
+            type = "filesystem";
+            format = "xfs";
+            extraArgs = [ "-L" "nvme2" "-s" "size=4096" ];
+            mountpoint = "/models/nvme2";
+            mountOptions = [ "noatime" "nofail" ];
+          };
+        };
+      };
+    };
+
     disk.main = {
       type = "disk";
-      device = diskDevice;
+      device = mainDisk;
       content = {
         type = "gpt";
         partitions = {
