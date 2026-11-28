@@ -55,6 +55,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../../shared/inference-api-key.sh"
 # shellcheck source=scripts/inference/shared/inference-profile-catalog.sh
 source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
+# shellcheck source=scripts/inference/shared/inference-store-replicas.sh
+source "$SCRIPT_DIR/../../shared/inference-store-replicas.sh"
 
 IMAGE="ds4-native-dev:2"
 DS4N_COMMIT="${DS4N_COMMIT:-d398fae043df6e50e5023bb3d463b533d558591d}"
@@ -68,6 +70,14 @@ CHECKPOINT="$GLM_DIR/kitaniai"           # config.json, tokenizer.json, chat_tem
 CHECKPOINT_SOURCE="kitaniai/GLM-5.3-UNCENSORED-MXFP4@559df987aa258cad0395f9749d27915e235b970a"
 STORE_DIR="/models/glm53-store"
 STORE="$STORE_DIR/experts.ds4n"
+# Store replicas: copies of experts.ds4n on other NVMe drives (space-separated paths), read beside
+# STORE so the drives' bandwidth adds up. Every cold prompt and most of decode wait on Expert reads
+# (glm53-native: "every cold prompt now waits on the drive"), so this is GLM's prefill lever. The
+# engine issues a layer's Halves at once, each to the replica with the fewest in flight, and checks
+# each copy's header, size and 64 sampled pages when it opens them (engine d398fae has them: 4ccad6e).
+# The second drive is in M.2_4 since 2026-11-28 (machines/desktop/disks.nix: /models/nvme2, XFS),
+# holding a byte-compared copy: the default. STORE_REPLICAS= (empty) serves STORE alone.
+STORE_REPLICAS="${STORE_REPLICAS-/models/nvme2/glm53-store/experts.ds4n}"
 SERVE_DIR="$GLM_DIR/serve"
 ENGINE="$SERVE_DIR/bin/ds4n-glm53-serve-${DS4N_COMMIT:0:12}"
 TOKENIZER="$SERVE_DIR/tokenizer"
@@ -216,6 +226,9 @@ case "$WEIGHTS" in
     [ "$(jq -r '.base | split("/") | last' "$BACKBONE/VARIANT.json")" = backbone-uncensored ] || die "$BACKBONE was not built on Backbone A"
     ;;
 esac
+# The replicas, checked once: INFERENCE_STORES is the engine's --store, INFERENCE_REPLICA_MOUNTS the
+# read-only mounts of replica directories the container does not already hold.
+inference_store_replicas "$STORE" "$STORE_REPLICAS" /models/ds41 "$GLM_DIR" "$STORE_DIR" || exit 1
 
 container_run=(--user "$(id -u):$(id -g)" -e HOME="$CONTAINER_HOME" -e PYTHONDONTWRITEBYTECODE=1
   -v /models/ds41:/models/ds41 -v "$GLM_DIR:$GLM_DIR" -v "$STORE_DIR:$STORE_DIR:ro")
@@ -255,9 +268,11 @@ fi
 [ -x "$ENGINE" ] && [ "$(cat "$ENGINE.commit" 2>/dev/null)" = "$DS4N_COMMIT" ] || die "engine $ENGINE is not installed: ${0##*/} --install"
 [ -f "$TOKENIZER/vocab.json" ] && [ -f "$TOKENIZER/chat_template.jinja" ] || die "tokenizer $TOKENIZER is missing: ${0##*/} --install"
 [ -f "$MAYA_SERVE/.installed" ] || die "the patched server $MAYA_SERVE is not installed: ${0##*/} --install"
+((${#INFERENCE_STORE_REPLICAS[@]} == 0)) || inference_engine_reads_replicas "$ENGINE" \
+  || die "engine ${DS4N_COMMIT:0:12} predates Store replicas: pin one that has them, or set STORE_REPLICAS="
 
 if [ "$MODE" = --preflight ]; then
-  echo "GLM-5.3 ds4-native preflight: PASS (image $IMAGE, engine ${DS4N_COMMIT:0:12}, Maya ${MAYA_SERVE##*/}, $WEIGHTS Backbone, context $CONTEXT, λ $LAMBDA, eviction $EVICTION, VRAM reserve $RUNTIME_RESERVE_GIB GiB, $SLOT_SHAPE Slots, defer $DEFER)"
+  echo "GLM-5.3 ds4-native preflight: PASS (image $IMAGE, engine ${DS4N_COMMIT:0:12}, Maya ${MAYA_SERVE##*/}, $WEIGHTS Backbone, store $INFERENCE_STORES, context $CONTEXT, λ $LAMBDA, eviction $EVICTION, VRAM reserve $RUNTIME_RESERVE_GIB GiB, $SLOT_SHAPE Slots, defer $DEFER)"
   exit 0
 fi
 
@@ -280,7 +295,7 @@ if ss -H -ltn | awk '{print $4}' | grep -Eq '(^|:)8000$'; then
 fi
 
 # --- the server's config (rewritten each launch from the values above) ------------------------
-jq -n --arg exe "$ENGINE" --arg config "$CHECKPOINT/config.json" --arg backbone "$BACKBONE" --arg store "$STORE" \
+jq -n --arg exe "$ENGINE" --arg config "$CHECKPOINT/config.json" --arg backbone "$BACKBONE" --arg store "$INFERENCE_STORES" \
   --arg context "$CONTEXT" --arg lambda "$LAMBDA" --arg eviction "$EVICTION" --arg vram "$RUNTIME_RESERVE_GIB" \
   --arg profile "$SLOT_PROFILE" --arg reserve "$RAM_RESERVE_GIB" --arg ckpt "$CHECKPOINT_GB" --arg defer "$DEFER" \
   --arg cwd "$SERVE_DIR" --arg tok "$TOKENIZER" --arg model "$SERVED_MODEL" --arg log "$SERVE_DIR/glm53-native.log" \
@@ -329,9 +344,10 @@ docker run -d --name "$NAME" --restart no \
   --label ai.peterstorm.inference.slot-shape="$SLOT_SHAPE" \
   --label ai.peterstorm.inference.defer="$DEFER" \
   --label ai.peterstorm.inference.extra-env="$NATIVE_EXTRA_ENV" \
+  --label ai.peterstorm.inference.store-replicas="$STORE_REPLICAS" \
   --env-file "$ENVFILE" "${extra_env[@]}" \
   --gpus all --ipc host --network host --ulimit memlock=-1 --security-opt seccomp=unconfined \
-  "${container_run[@]}" -w "$MAYA_SERVE" --entrypoint bash "$IMAGE" -c \
+  "${container_run[@]}" "${INFERENCE_REPLICA_MOUNTS[@]}" -w "$MAYA_SERVE" --entrypoint bash "$IMAGE" -c \
   "exec '$MAYA_DIR/.venv/bin/python' serve/server.py --engine strata --config '$CONFIG' --host 0.0.0.0 --port '$PORT' --fit-max-tokens" >/dev/null
 echo "launched $NAME (model $SERVED_MODEL on :$PORT; loading takes ~2 minutes); logs: docker logs -f $NAME, $SERVE_DIR/glm53-native.log"
 

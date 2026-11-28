@@ -50,9 +50,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../../shared/inference-api-key.sh"
 # shellcheck source=scripts/inference/shared/inference-profile-catalog.sh
 source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
+# shellcheck source=scripts/inference/shared/inference-store-replicas.sh
+source "$SCRIPT_DIR/../../shared/inference-store-replicas.sh"
 
 IMAGE="ds4-native-dev:2"
-DS4N_COMMIT="${DS4N_COMMIT:-d3274aa83b85f753fc621be367c438486769e6d0}"
+# 3583e5a (2026-11-24): d3274aa (served from 2026-11-16) plus Store replicas and nothing else on DS4.1's side.
+DS4N_COMMIT="${DS4N_COMMIT:-3583e5aee75d756298f15e73a2f9fd6a12e732b8}"
 DS4N_SRC="${DS4N_SRC:-$HOME/dev/ds4-native}"
 MAYA_COMMIT="b3fa99ec244e7885ec04ef456eac0d52474dba95"
 MODELS_DIR="${MODELS_DIR:-/models/ds41}"
@@ -104,9 +107,10 @@ STORE="$NATIVE/experts.ds4n"
 # drive takes at most REPLICA_DEPTH 1 MiB reads at once (the engine's default, 16, when empty), so
 # the faster takes more; REPLICA_DEPTH without STORE_REPLICAS is refused, as STORE alone takes a
 # step's reads all at once. The engine must know Store replicas (the launch refuses one that does
-# not). The second drive goes in M.2_3 or M.2_4, never M.2_2 (it takes lanes from GPU 2). Empty:
-# STORE alone. Checked, and the launch's --store, mounts and depth derived, under "Store replicas" below.
-STORE_REPLICAS="${STORE_REPLICAS:-}"
+# not). The second drive is in M.2_4 since 2026-11-28 (machines/desktop/disks.nix: /models/nvme2,
+# XFS), holding a byte-compared copy: the default. STORE_REPLICAS= (empty) serves STORE alone.
+# Checked, and the launch's --store, mounts and depth derived, under "Store replicas" below.
+STORE_REPLICAS="${STORE_REPLICAS-/models/nvme2/ds41/experts.ds4n}"
 REPLICA_DEPTH="${REPLICA_DEPTH:-}"
 GGUF="$MODELS_DIR/engram/DeepSeek-V4.1-Flash-1017-MXFP4.gguf"
 HF="$MODELS_DIR/hf-1017-mtp"
@@ -187,36 +191,16 @@ for f in "$BACKBONE" "$STORE" "$GGUF" "$PROFILE" "$HF/tokenizer.json" "$DSPARK"/
 done
 
 # --- Store replicas: checked once, and everything the launch takes from them -----------------------
-# store_replicas (each resolved, so the path the container opens is the file checked here), STORES
-# (the engine's --store), replica_mounts (each replica directory MODELS_DIR does not hold, once,
-# read-only) and REPLICA_DEPTH (only beside replicas) come from this step and nowhere else.
-read -r -a replicas_named <<<"$STORE_REPLICAS"
-if ((${#replicas_named[@]} == 0)); then
+# INFERENCE_STORE_REPLICAS (each resolved, so the path the container opens is the file checked here),
+# INFERENCE_STORES (the engine's --store), INFERENCE_REPLICA_MOUNTS (each replica directory MODELS_DIR
+# does not hold, once, read-only; shared/inference-store-replicas.sh) and REPLICA_DEPTH (only beside
+# replicas) come from this step and nowhere else.
+inference_store_replicas "$STORE" "$STORE_REPLICAS" "$MODELS_DIR" || exit 1
+if ((${#INFERENCE_STORE_REPLICAS[@]} == 0)); then
   [ -z "$REPLICA_DEPTH" ] || die "REPLICA_DEPTH=$REPLICA_DEPTH without STORE_REPLICAS: STORE alone takes a step's reads all at once"
 else
   [[ -z "$REPLICA_DEPTH" || "$REPLICA_DEPTH" =~ ^[1-9][0-9]*$ ]] || die "REPLICA_DEPTH is a positive count: $REPLICA_DEPTH"
 fi
-# A replica is another file than STORE and than every other replica: by device and inode, so a
-# symlink or hard link to one of them is the file it names (it would add no drive).
-declare -A store_file=(["$(stat -L -c %d:%i "$STORE")"]="$STORE") replica_dir_mounted=()
-store_replicas=() replica_mounts=()
-for named in "${replicas_named[@]}"; do
-  [[ "$named" == /* && "$named" != *,* ]] || die "STORE_REPLICAS takes absolute paths without commas: $named"
-  [ -f "$named" ] || die "missing $named"
-  r="$(realpath -e "$named")"
-  [[ "$r" != *,* ]] || die "STORE_REPLICAS: $named resolves to $r, a path with a comma"
-  id="$(stat -L -c %d:%i "$r")"
-  [ -z "${store_file[$id]:-}" ] || die "STORE_REPLICAS: $named is the file ${store_file[$id]} is, not a copy on another drive"
-  store_file[$id]="$named"
-  [ "$(stat -c %s "$r")" = "$(stat -L -c %s "$STORE")" ] || die "$named is not the size of $STORE: not a copy of it"
-  store_replicas+=("$r")
-  dir="$(dirname "$r")"
-  if [[ "$r" != "$MODELS_DIR"/* && -z "${replica_dir_mounted[$dir]:-}" ]]; then
-    replica_dir_mounted[$dir]=1
-    replica_mounts+=(-v "$dir:$dir:ro")
-  fi
-done
-STORES="$(IFS=,; echo "$STORE${store_replicas[*]:+,${store_replicas[*]}}")"
 # The source hf-backbone recorded in the Backbone's safetensors header (__metadata__.source).
 backbone_source() {
   local header
@@ -260,10 +244,11 @@ fi
 [ -f "$TOKENIZER/vocab.json" ] && [ -f "$TOKENIZER/chat_template.jinja" ] || die "tokenizer $TOKENIZER is missing: ${0##*/} --install"
 [ -f "$MAYA_SERVE/.installed" ] || die "the patched server $MAYA_SERVE is not installed: ${0##*/} --install"
 # An engine from before Store replicas would take the joined paths for one file name.
-((${#store_replicas[@]} == 0)) || grep -aqF -- --replica-depth "$ENGINE" || die "engine ${DS4N_COMMIT:0:12} predates Store replicas: pin one that has them, or unset STORE_REPLICAS"
+((${#INFERENCE_STORE_REPLICAS[@]} == 0)) || inference_engine_reads_replicas "$ENGINE" \
+  || die "engine ${DS4N_COMMIT:0:12} predates Store replicas: pin one that has them, or set STORE_REPLICAS="
 
 if [ "$MODE" = --preflight ]; then
-  echo "DS4.1-1017 ds4-native preflight: PASS (image $IMAGE, engine ${DS4N_COMMIT:0:12}, Maya ${MAYA_SERVE##*/}, $WEIGHTS Backbone, files present, store $STORES)"
+  echo "DS4.1-1017 ds4-native preflight: PASS (image $IMAGE, engine ${DS4N_COMMIT:0:12}, Maya ${MAYA_SERVE##*/}, $WEIGHTS Backbone, files present, store $INFERENCE_STORES)"
   exit 0
 fi
 
@@ -284,7 +269,7 @@ if ss -H -ltn | awk '{print $4}' | grep -Eq '(^|:)8000$'; then
 fi
 
 # --- the server's config (rewritten each launch from the values above) ------------------------
-jq -n --arg exe "$ENGINE" --arg backbone "$BACKBONE" --arg store "$STORES" --arg depth "$REPLICA_DEPTH" --arg gguf "$GGUF" --arg dspark "$DSPARK" \
+jq -n --arg exe "$ENGINE" --arg backbone "$BACKBONE" --arg store "$INFERENCE_STORES" --arg depth "$REPLICA_DEPTH" --arg gguf "$GGUF" --arg dspark "$DSPARK" \
   --arg profile "$PROFILE" --arg slots "$SLOTS" --arg ram "$RAM_RECORDS" --arg ram_policy "$RAM_POLICY" --arg sweep "$SWEEP_MIN" \
   --arg ckpt "$CHECKPOINT_GB" --arg points "$REWIND_POINTS" --arg lanes "$LANES" --arg sweep_slots "$SWEEP_SLOTS" \
   --arg cwd "$SERVE_DIR" --arg tok "$TOKENIZER" --arg model "$SERVED_MODEL" --arg log "$SERVE_DIR/ds4-native.log" \
@@ -335,7 +320,7 @@ docker run -d --name "$NAME" --restart no \
   --label ai.peterstorm.inference.store-replicas="$STORE_REPLICAS" \
   --env-file "$ENVFILE" "${extra_env[@]}" \
   --gpus all --ipc host --network host --ulimit memlock=-1 --security-opt seccomp=unconfined \
-  "${container_run[@]}" "${replica_mounts[@]}" -w "$MAYA_SERVE" --entrypoint bash "$IMAGE" -c \
+  "${container_run[@]}" "${INFERENCE_REPLICA_MOUNTS[@]}" -w "$MAYA_SERVE" --entrypoint bash "$IMAGE" -c \
   "exec '$MAYA_DIR/.venv/bin/python' serve/server.py --engine strata --config '$CONFIG' --host 0.0.0.0 --port '$PORT' --fit-max-tokens" >/dev/null
 echo "launched $NAME (model $SERVED_MODEL on :$PORT; loading takes a few minutes); logs: docker logs -f $NAME, $SERVE_DIR/ds4-native.log"
 
