@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# GLM-5.3 v17: GLM-5.3-Flash (v16's nvidia/GLM-5.3-Flash-FP4-Local checkpoint)
-# served by upstream NVIDIA Hyperflare from a core exported with
-# hyperflare-recipes PR #55 + FlashInfer PR #151 (glm53-v17-hyperflare/pins.sh):
-# TP2/DCP2, 8 slots, MTP 5 drafts with adaptive verification, images, the
-# 1,048,576-token prepared context, and in PREFILL=rowshard (default) the
-# sequence-parallel row-sharded prefill. PREFILL=baseline serves the
-# head-sharded control core from the same image.
+# GLM-5.3 v17: GLM-5.3-Flash served by upstream NVIDIA Hyperflare from a core
+# exported with hyperflare-recipes PR #55 + FlashInfer PR #151
+# (glm53-v17-hyperflare/pins.sh): TP2/DCP2, 8 slots, MTP 5 drafts with adaptive
+# verification, images, the 1,048,576-token prepared context, and in
+# PREFILL=rowshard (default) the sequence-parallel row-sharded prefill.
+# PREFILL=baseline serves the head-sharded control core from the same image.
+# VARIANT picks the checkpoint the core was exported from: v16 (default,
+# nvidia/GLM-5.3-Flash-FP4-Local) or uncensored (dealignai's, converted); each
+# has its own container and served id (v17_variant_container/_served).
 #
 # A test profile, not a primary: switch-glm53-hyperflare-tp2-v17.sh starts it
 # transactionally; switch-primary.sh and Pi's catalog do not offer it.
@@ -31,10 +33,16 @@ source "$SCRIPT_DIR/glm53-v17-hyperflare/pins.sh"
 # shellcheck source=scripts/inference/glm53/hyperflare-workstation.sh
 source "$SCRIPT_DIR/hyperflare-workstation.sh"
 
+VARIANT="$(v17_resolve_variant "${VARIANT:-v16}")" || exit 2
 PREFILL="$(v17_resolve_prefill "${PREFILL:-rowshard}")" || exit 2
+MODEL="$(hyperflare_variant_model "$VARIANT")"
+PROFILE="$(v17_profile "$VARIANT" "$PREFILL")"
+CONTAINER="$(v17_variant_container "$VARIANT")"
+SERVED_MODEL="$(v17_variant_served "$VARIANT")"
+CHECKPOINT="$(hyperflare_variant_provenance "$VARIANT" "$V17_CHECKPOINT")"
 V17_ROOT="${V17_ROOT:-$V17_DEFAULT_ROOT}"
 FLARE_HOME="$V17_ROOT/flare-home"
-CORE_RECEIPT="$V17_ROOT/core-$PREFILL.txt"
+CORE_RECEIPT="$V17_ROOT/core-$PROFILE.txt"
 PREFIX_CACHE="${PREFIX_CACHE:-16G}"
 SCHEDULER="${SCHEDULER:-balanced}"
 MODE="${1:---launch}"
@@ -67,10 +75,10 @@ mismatch="$(v17_image_matches_pins "$labels")" || { echo "error: image $V17_IMAG
 # The core is whatever the last successful export of this mode recorded: parsed
 # once, then checked against the store, so a typo or a deleted version fails here.
 [ -r "$CORE_RECEIPT" ] || {
-  echo "error: no core receipt at $CORE_RECEIPT; run PREFILL=$PREFILL scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v17.sh" >&2
+  echo "error: no core receipt at $CORE_RECEIPT; run VARIANT=$VARIANT PREFILL=$PREFILL scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v17.sh" >&2
   exit 1
 }
-CORE="$(v17_receipt_core "$V17_MODEL" "$PREFILL" <"$CORE_RECEIPT")" || {
+CORE="$(v17_receipt_core "$MODEL" "$PREFILL" <"$CORE_RECEIPT")" || {
   echo "error: $CORE_RECEIPT: $CORE" >&2
   exit 1
 }
@@ -83,7 +91,7 @@ ENTRY="$(sed -n 's/^entry=//p' "$CORE_RECEIPT")"
 # shellcheck disable=SC2054 # "0,1" is flare's single --gpus value, not two elements
 FLARE_ARGS=(
   run "$CORE" --gpus 0,1 --host 0.0.0.0 --port 8000
-  --served-model-name "$V17_SERVED_MODEL"
+  --served-model-name "$SERVED_MODEL"
   --prefix-cache-memory "$PREFIX_CACHE" --mtp-draft-tokens 5
   --scheduler-policy "$SCHEDULER"
   --api-key-file /run/inference/api-key
@@ -94,13 +102,13 @@ FLARE_ARGS=(
 )
 
 if [ "$MODE" = --preflight ]; then
-  echo "GLM-5.3 v17 ($PREFILL) Hyperflare TP2 preflight: PASS (image $V17_IMAGE, core $CORE)"
+  echo "GLM-5.3 v17 ($PROFILE) Hyperflare TP2 preflight: PASS (image $V17_IMAGE, core $CORE, container $CONTAINER)"
   echo "Launch: flare ${FLARE_ARGS[*]}"
   exit 0
 fi
 
 hyperflare_require_workstation "$SCRIPT_DIR" || exit 1
-inference_remove_container_if_present "$V17_CONTAINER"
+inference_remove_container_if_present "$CONTAINER"
 hyperflare_require_free_endpoint || exit 1
 
 # The key reaches flare as a read-only file mount (--api-key-file), never as
@@ -111,13 +119,14 @@ KEYFILE="$INFERENCE_GLM_KEYFILE"
 docker run -d --init \
   --restart no \
   --stop-timeout 120 \
-  --name "$V17_CONTAINER" \
-  --label ai.peterstorm.inference.profile="$V17_CONTAINER" \
+  --name "$CONTAINER" \
+  --label ai.peterstorm.inference.profile="$CONTAINER" \
+  --label ai.peterstorm.inference.variant="$VARIANT" \
   --label ai.peterstorm.inference.engine=hyperflare \
   --label "$V17_LABEL_HFI=$V17_HYPERFLARE_INFERENCE_COMMIT" \
   --label "$V17_LABEL_HFR=$V17_RECIPES_COMMIT" \
   --label "$V17_LABEL_FI=$V17_FLASHINFER_COMMIT" \
-  --label ai.peterstorm.inference.checkpoint="$V17_CHECKPOINT" \
+  --label ai.peterstorm.inference.checkpoint="$CHECKPOINT" \
   --label ai.peterstorm.inference.package="$CORE" \
   --label ai.peterstorm.inference.prefill="$PREFILL" \
   --label ai.peterstorm.inference.parallelism=tp2-dcp2 \
@@ -140,7 +149,7 @@ docker run -d --init \
   "${FLARE_ARGS[@]}"
 
 printf "Started Hyperflare GLM-5.3 v17 TP2 profile '%s' (%s, %s prefill). Follow: docker logs -f %s\n" \
-  "$V17_CONTAINER" "$CORE" "$PREFILL" "$V17_CONTAINER"
+  "$CONTAINER" "$CORE" "$PREFILL" "$CONTAINER"
 printf "API key: %s (send as 'Authorization: Bearer <key>')\n" "$KEYFILE"
-printf '%s\n' "Served model id: $V17_SERVED_MODEL."
+printf '%s\n' "Served model id: $SERVED_MODEL."
 printf '%s\n' 'Metrics: :8000/metrics (raw flare_*) and the model-labelled bridge on :8011.'

@@ -66,6 +66,36 @@ for mode in "${V17_PREFILL_MODES[@]}"; do
   check "resolve returns known mode $mode" '[ "$(v17_resolve_prefill "$mode")" = "$mode" ]'
 done
 
+# --- variants --------------------------------------------------------------------
+check "the variants are v16's two Hyperflare checkpoints" '[ "${V17_VARIANTS[*]}" = "v16 uncensored" ]'
+for variant in "${V17_VARIANTS[@]}"; do
+  check "resolve returns known variant $variant" '[ "$(v17_resolve_variant "$variant")" = "$variant" ]'
+  check "variant $variant has a checkpoint directory" 'hyperflare_variant_model "$variant" >/dev/null'
+  check "variant $variant's container is in the export driver's scope" \
+    '[[ "$(v17_variant_container "$variant")" == glm53-flash-hyperflare-tp2-v17* ]]'
+  check "variant $variant's served id is v17's" '[[ "$(v17_variant_served "$variant")" == glm-5.3-flash-hyperflare-tp2-v17* ]]'
+  for mode in "${V17_PREFILL_MODES[@]}"; do
+    check "variant $variant in $mode names its profile" '[ "$(v17_profile "$variant" "$mode")" = "$variant-$mode" ]'
+  done
+done
+check "v16 keeps the plain container" '[ "$(v17_variant_container v16)" = glm53-flash-hyperflare-tp2-v17 ]'
+check "v16 keeps the plain served id" '[ "$(v17_variant_served v16)" = glm-5.3-flash-hyperflare-tp2-v17 ]'
+check "uncensored gets its own container" '[ "$(v17_variant_container uncensored)" = glm53-flash-hyperflare-tp2-v17-uncensored ]'
+check "uncensored gets its own served id" '[ "$(v17_variant_served uncensored)" = glm-5.3-flash-hyperflare-tp2-v17-uncensored ]'
+check "the two variants never share a container" '[ "$(v17_variant_container v16)" != "$(v17_variant_container uncensored)" ]'
+check "the two variants never share a checkpoint" '[ "$(hyperflare_variant_model v16)" != "$(hyperflare_variant_model uncensored)" ]'
+check "only the built variant carries a build receipt" \
+  '! hyperflare_variant_build_receipt v16 >/dev/null && [ "$(hyperflare_variant_build_receipt uncensored)" = convert-receipt.json ]'
+for bogus in "" V16 v17 cyber-hybrid "uncensored " ../v16; do
+  status=0; out="$(v17_resolve_variant "$bogus" 2>&1 >/dev/null)" || status=$?
+  check "resolve refuses variant '$bogus' with status 2" '[ "$status" = 2 ]'
+  check "resolve names the known variants for '$bogus'" '[[ "$out" == *"known: v16 uncensored"* ]]'
+  check "unknown variant '$bogus' has no container" '! v17_variant_container "$bogus" >/dev/null 2>&1'
+  check "unknown variant '$bogus' has no served id" '! v17_variant_served "$bogus" >/dev/null 2>&1'
+  check "unknown variant '$bogus' has no profile" '! v17_profile "$bogus" rowshard >/dev/null 2>&1'
+done
+check "an unknown mode has no profile" '! v17_profile v16 ROWSHARD >/dev/null 2>&1'
+
 # --- export log ------------------------------------------------------------------
 log=$'Graph catalog: 56 graphs\nExported cache entry: /flare-home/.cache/flare/cores/models/glm53-fp4-local/gb202-tp2-202611281200'
 check "the entry is read from the export log" \

@@ -30,6 +30,7 @@ INFERENCE_PROFILE_CONTAINERS=(
   glm53-flash-hyperflare-tp2-v16
   glm53-flash-hyperflare-tp2-uncensored
   glm53-flash-hyperflare-tp2-v17
+  glm53-flash-hyperflare-tp2-v17-uncensored
   qwen38-27b-blackfrost-abliterated-bf16-vllm
   ds41-1017-maya-exl35
   ds41-1017-native

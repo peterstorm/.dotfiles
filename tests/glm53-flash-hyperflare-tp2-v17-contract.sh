@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Static release contract for the GLM-5.3 v17 Hyperflare TP2 test profile.
 #
-# v17 serves v16's checkpoint (nvidia/GLM-5.3-Flash-FP4-Local) through upstream
-# NVIDIA Hyperflare with hyperflare-recipes PR #55 (row-sharded prefill) and
-# FlashInfer PR #151 (its kernels), in two prefill modes (rowshard, baseline).
+# v17 serves v16's two Hyperflare checkpoints (v16, nvidia/GLM-5.3-Flash-FP4-Local,
+# and uncensored, dealignai's converted) through upstream NVIDIA Hyperflare with
+# hyperflare-recipes PR #55 (row-sharded prefill) and FlashInfer PR #151 (its
+# kernels), in two prefill modes (rowshard, baseline).
 # The contract proves, without Docker or a GPU, that every source is pinned once
 # (glm53-v17-hyperflare/pins.sh) and checked by label everywhere it is used,
 # that the image re-locks the recipes onto those pins and verifies the result,
@@ -31,12 +32,14 @@ CATALOG="$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
 RUNBOOK="$ROOT/scripts/inference/runbooks/glm53-flash-hyperflare-tp2-v17-runbook-2026-11-27.md"
 BRIDGE="$ROOT/scripts/inference/shared/hyperflare-metrics.py"
 
-HFI="c99358879813f22557ac619044af514fafacecc6"
-HFI_STALE_LOCK="5adb27f259d340231c384ed668bd68e2abc313c5"
-HFR="71c9830c5720e19bc6bb6b53c028810edc09fab0"
-FI="6d2f90c8670691c168d762cda294dcf2f4eb6dc6"
+HFI="19c098c8a21d342444cd3475d9053ac54e36da3e"
+HFI_STALE_LOCK="d3d0e783555c023ba742d53ce7c77833df55d0d0"
+HFR="724948137bd6b23eaea04ca72b3e460a33cf559e"
+FI="335459b2c72e6f86dde193762dffc86e99502556"
 CONTAINER="glm53-flash-hyperflare-tp2-v17"
 SERVED_MODEL="glm-5.3-flash-hyperflare-tp2-v17"
+UNCENSORED_CONTAINER="glm53-flash-hyperflare-tp2-v17-uncensored"
+UNCENSORED_SERVED_MODEL="glm-5.3-flash-hyperflare-tp2-v17-uncensored"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -Fq -- "$2" "$1" || fail "${1#"$ROOT"/} is missing: $2"; }
@@ -55,12 +58,17 @@ for lib in "$PINS" "$SWITCH_LIB" "$WORKSTATION"; do bash -n "$lib"; done
 # shellcheck source=scripts/inference/glm53/glm53-v17-hyperflare/pins.sh
 source "$PINS"
 [ "$V17_HYPERFLARE_INFERENCE_COMMIT" = "$HFI" ] || fail "hyperflare-inference pin drifted from $HFI"
-[ "$V17_RECIPES_COMMIT" = "$HFR" ] || fail "hyperflare-recipes pin drifted from PR #55's head $HFR"
-[ "$V17_FLASHINFER_COMMIT" = "$FI" ] || fail "flashinfer pin drifted from PR #151's head $FI"
+[ "$V17_RECIPES_COMMIT" = "$HFR" ] || fail "hyperflare-recipes pin drifted from $HFR (main with PR #55 merged)"
+[ "$V17_FLASHINFER_COMMIT" = "$FI" ] || fail "flashinfer pin drifted from $FI (main with PR #151 and #154 merged)"
 [ "$V17_RECIPES_LOCKED_HYPERFLARE_INFERENCE_COMMIT" = "$HFI_STALE_LOCK" ] || fail "the recorded stale lock commit drifted"
-[ "$V17_CONTAINER" = "$CONTAINER" ] || fail "container drifted from $CONTAINER"
-[ "$V17_SERVED_MODEL" = "$SERVED_MODEL" ] || fail "served id drifted from $SERVED_MODEL"
-[ "$V17_MODEL" = glm53-fp4-local ] || fail "v17 must export v16's checkpoint directory glm53-fp4-local"
+[ "${V17_VARIANTS[*]}" = "v16 uncensored" ] || fail "v17 must serve exactly v16's two Hyperflare variants"
+[ "$(v17_variant_container v16)" = "$CONTAINER" ] || fail "container drifted from $CONTAINER"
+[ "$(v17_variant_served v16)" = "$SERVED_MODEL" ] || fail "served id drifted from $SERVED_MODEL"
+[ "$(v17_variant_container uncensored)" = "$UNCENSORED_CONTAINER" ] || fail "container drifted from $UNCENSORED_CONTAINER"
+[ "$(v17_variant_served uncensored)" = "$UNCENSORED_SERVED_MODEL" ] || fail "served id drifted from $UNCENSORED_SERVED_MODEL"
+# A variant's checkpoint directory is hyperflare-variants.sh's, the one v16's profiles export.
+[ "$(hyperflare_variant_model v16)" = glm53-fp4-local ] || fail "v17's v16 must export the checkpoint directory glm53-fp4-local"
+[ "$(hyperflare_variant_model uncensored)" = glm53-uncensored ] || fail "v17's uncensored must export glm53-uncensored"
 [ "$V17_CHECKPOINT" = "nvidia/GLM-5.3-Flash-FP4-Local@76348ddb2be2e35e39ecfc00e75dc07703f4f3d5" ] ||
   fail "v17's checkpoint must be v16's pinned revision"
 contains "$V16_DL" 'REV="76348ddb2be2e35e39ecfc00e75dc07703f4f3d5"'
@@ -121,21 +129,30 @@ for script in "$BUILD" "$EXPORT" "$RUN"; do
 done
 
 # --- export --------------------------------------------------------------------------
+contains "$EXPORT" 'VARIANT="$(v17_resolve_variant "${VARIANT:-v16}")" || exit 2'
 contains "$EXPORT" 'PREFILL="$(v17_resolve_prefill "${PREFILL:-rowshard}")" || exit 2'
+contains "$EXPORT" 'MODEL="$(hyperflare_variant_model "$VARIANT")"'
+# A built variant is gated on its build receipt, the downloaded one on --verify.
+contains "$EXPORT" 'if BUILD_RECEIPT="$(hyperflare_variant_build_receipt "$VARIANT")"; then'
+contains "$EXPORT" '[ -r "$CKPT_HOST/config.json" ] && [ -r "$CKPT_HOST/$BUILD_RECEIPT" ]'
 contains "$EXPORT" 'mapfile -t PREFILL_FLAGS < <(v17_prefill_flags "$PREFILL")'
 contains "$EXPORT" '--prefill-chunk-size "$CHUNK" --mtp-draft-tokens 5 --mtp-only'
 contains "$EXPORT" '--gpus 0,1 --max-concurrency "$CONC"'
 contains "$EXPORT" 'CONC="${CONC:-8}"'
 contains "$EXPORT" 'ROOT_HOST="$CKPT_ROOT" "$SCRIPT_DIR/download-glm53-flash-hyperflare-tp2-v16-checkpoint.sh" --verify'
-contains "$EXPORT" '-v "$CKPT_HOST:/ckpt/$V17_MODEL:ro"'
+contains "$EXPORT" '-v "$CKPT_HOST:/ckpt/$MODEL:ro"'
 contains "$EXPORT" '-e HOME=/flare-home -e HF_HUB_OFFLINE=1'
 contains "$EXPORT" '--security-opt seccomp=unconfined'
 contains "$EXPORT" '[ "$(id -u)" = 1000 ]'
 [ "$V17_DEFAULT_ROOT" = /models/glm53-hyperflare-v17 ] || fail "the default state root drifted"
 for script in "$EXPORT" "$RUN"; do contains "$script" 'V17_ROOT="${V17_ROOT:-$V17_DEFAULT_ROOT}"'; done
 absent "$EXPORT" 'FLARE_HOME="/models/glm53-hyperflare/flare-home"'
-contains "$EXPORT" 'CORE_RECEIPT="$V17_ROOT/core-$PREFILL.txt"'
-contains "$EXPORT" 'entry="$(v17_entry_from_export_log "$V17_MODEL" <"$LOG")"'
+for script in "$EXPORT" "$RUN"; do
+  contains "$script" 'PROFILE="$(v17_profile "$VARIANT" "$PREFILL")"'
+  contains "$script" 'CORE_RECEIPT="$V17_ROOT/core-$PROFILE.txt"'
+done
+contains "$EXPORT" 'entry="$(v17_entry_from_export_log "$MODEL" <"$LOG")"'
+contains "$EXPORT" "printf 'variant=%s\\nmodel=%s\\ncore=%s"
 contains "$EXPORT" 'install -m 600 "$SIGNING_KEY_SOURCE/$file" "$key_dir/$file"'
 contains "$EXPORT" 'cmp -s "$key_dir/development-signing-key.pem" "$SIGNING_KEY_SOURCE/development-signing-key.pem"'
 contains "$EXPORT" 'a GPU has ${mib// /} MiB in use'
@@ -144,11 +161,20 @@ contains "$EXPORT" 'a GPU has ${mib// /} MiB in use'
 contains "$RUN" 'source "$SCRIPT_DIR/hyperflare-workstation.sh"'
 contains "$RUN" 'hyperflare_require_workstation "$SCRIPT_DIR" || exit 1'
 contains "$RUN" 'hyperflare_require_free_endpoint || exit 1'
-contains "$RUN" 'CORE="$(v17_receipt_core "$V17_MODEL" "$PREFILL" <"$CORE_RECEIPT")"'
+contains "$RUN" 'VARIANT="$(v17_resolve_variant "${VARIANT:-v16}")" || exit 2'
+contains "$RUN" 'CORE="$(v17_receipt_core "$MODEL" "$PREFILL" <"$CORE_RECEIPT")"'
+contains "$RUN" 'CONTAINER="$(v17_variant_container "$VARIANT")"'
+contains "$RUN" 'SERVED_MODEL="$(v17_variant_served "$VARIANT")"'
+contains "$RUN" 'CHECKPOINT="$(hyperflare_variant_provenance "$VARIANT" "$V17_CHECKPOINT")"'
+contains "$RUN" '--label ai.peterstorm.inference.checkpoint="$CHECKPOINT"'
+contains "$RUN" '--label ai.peterstorm.inference.variant="$VARIANT"'
+for script in "$EXPORT" "$RUN" "$SWITCH"; do
+  for gone in V17_MODEL V17_CONTAINER V17_SERVED_MODEL; do absent "$script" "$gone"; done
+done
 contains "$RUN" '--dangerously-approve-key "$V17_SIGNING_KEY_FINGERPRINT"'
 contains "$RUN" '--dangerously-accept-publisher local-development'
 contains "$RUN" '--gpus 0,1 --host 0.0.0.0 --port 8000'
-contains "$RUN" '--served-model-name "$V17_SERVED_MODEL"'
+contains "$RUN" '--served-model-name "$SERVED_MODEL"'
 contains "$RUN" '--prefix-cache-memory "$PREFIX_CACHE" --mtp-draft-tokens 5'
 contains "$RUN" 'PREFIX_CACHE="${PREFIX_CACHE:-16G}"'
 # Upstream has balanced and throughput; interactive (the TTFT guard) is the fork's.
@@ -166,25 +192,27 @@ absent "$RUN" 'VLLM_API_KEY=$VLLM_API_KEY'
 
 # --- switch: v16's transaction, not a copy ---------------------------------------------
 contains "$SWITCH" 'source "$SCRIPT_DIR/hyperflare-switch.sh"'
-contains "$SWITCH" 'TARGET="$V17_CONTAINER"'
-contains "$SWITCH" 'EXPECTED_MODEL="$V17_SERVED_MODEL"'
+contains "$SWITCH" 'TARGET="$(v17_variant_container "$VARIANT")"'
+contains "$SWITCH" 'EXPECTED_MODEL="$(v17_variant_served "$VARIANT")"'
 contains "$SWITCH" 'RUN="$SCRIPT_DIR/run-glm53-flash-hyperflare-tp2-v17.sh"'
-contains "$SWITCH" 'export PREFILL'
+contains "$SWITCH" 'export VARIANT PREFILL'
+contains "$SWITCH" 'flash-hyperflare-tp2-v17-$PROFILE-boot-receipt.txt'
 contains "$SWITCH" 'hyperflare_switch_main'
 absent "$SWITCH" 'generation_verdict()'
 contains "$SWITCH_LIB" 'if ! wait_for_target || ! require_generation || ! require_metrics_bridge'
 
 # --- a test profile: catalogued, never a primary ---------------------------------------
-contains "$CATALOG" "  $CONTAINER"
-# The stop-and-export driver's scope (glm53-flash-hyperflare-tp2-*) covers it.
-[[ "$CONTAINER" == glm53-flash-hyperflare-tp2-* ]] || fail "$CONTAINER is outside the export driver's scope"
-# shellcheck source=scripts/inference/glm53/hyperflare-variants.sh
-source "$GLM/hyperflare-variants.sh"
+for container in "$CONTAINER" "$UNCENSORED_CONTAINER"; do
+  grep -Fxq "  $container" "$CATALOG" || fail "the catalog does not list $container"
+  # The stop-and-export driver's scope (glm53-flash-hyperflare-tp2-*) covers it.
+  [[ "$container" == glm53-flash-hyperflare-tp2-* ]] || fail "$container is outside the export driver's scope"
+  absent "$ROOT/scripts/inference/switch-primary.sh" "$container"
+done
 ! hyperflare_variant_model v17 >/dev/null 2>&1 || fail "v17 is a runtime profile, not a checkpoint variant"
-absent "$ROOT/scripts/inference/switch-primary.sh" "$CONTAINER"
 # shellcheck source=tests/lib/pi-catalog.sh
 source "$ROOT/tests/lib/pi-catalog.sh"
 assert_not_in_pi_catalog "$SERVED_MODEL"
+assert_not_in_pi_catalog "$UNCENSORED_SERVED_MODEL"
 
 # --- monitoring: the bridge reads only series upstream Helios still exports ------------
 contains "$BRIDGE" 'flare_prefill_tokens_total'

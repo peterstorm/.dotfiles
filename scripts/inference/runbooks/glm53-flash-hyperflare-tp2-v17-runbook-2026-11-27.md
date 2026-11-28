@@ -2,10 +2,17 @@
 
 ## What it is
 
-A **test profile**, not a primary. v17 serves the same checkpoint as v16
-(`nvidia/GLM-5.3-Flash-FP4-Local@76348ddb2be2e35e39ecfc00e75dc07703f4f3d5`, the
-`glm53-fp4-local` directory) through **upstream** NVIDIA Hyperflare instead of the
-AzallazA fork v16 runs, plus two open Local Inference Lab PRs:
+A **test profile**, not a primary. v17 serves the same checkpoints as v16's profiles
+through **upstream** NVIDIA Hyperflare instead of the AzallazA fork they run. `VARIANT`
+picks the checkpoint (`hyperflare-variants.sh`):
+- `v16` (default):
+  `nvidia/GLM-5.3-Flash-FP4-Local@76348ddb2be2e35e39ecfc00e75dc07703f4f3d5`, the
+  `glm53-fp4-local` directory.
+- `uncensored`: dealignai's build, converted into v16's storage
+  (`glm53-uncensored`, see "Variant: uncensored" below).
+
+It adds the Local Inference Lab work below. Both PRs were open at the first two pins
+and merged on 2026-11-28; the third pin is the three mains.
 
 - **hyperflare-recipes PR #55**, "GLM-5.3 TP2/TP4 row-sharded prefill, ZeRO-3 weight
   gather & MXFP8 attention". It adds `--row-shard-prefill` and `--row-shard-attention` to
@@ -29,13 +36,17 @@ Nothing about v17 touches the primaries:
 - `switch-primary.sh` refuses to act while v17 holds the GPUs, because it is a
   non-primary catalog profile. Going back is always deliberate (see Procedure).
 
+| | v16 | uncensored |
+|---|---|---|
+| container | `glm53-flash-hyperflare-tp2-v17` | `glm53-flash-hyperflare-tp2-v17-uncensored` |
+| served id | `glm-5.3-flash-hyperflare-tp2-v17` | `glm-5.3-flash-hyperflare-tp2-v17-uncensored` |
+| checkpoint dir | `glm53-fp4-local/` (gate: the downloader's `--verify`) | `glm53-uncensored/` (gate: `convert-receipt.json`) |
+
 | | |
 |---|---|
-| container | `glm53-flash-hyperflare-tp2-v17` |
-| served id | `glm-5.3-flash-hyperflare-tp2-v17` |
-| image | `peterstorm/glm53-hyperflare-upstream:hfic9935887-hfr71c9830c-fi6d2f90c8-cu131` (re-pinned 2026-11-28) |
-| state root | `V17_ROOT`, default `/models/glm53-hyperflare-v17` (`flare-home/`, `core-<mode>.txt`, export logs) |
-| checkpoint | `CKPT_ROOT`, default `/models/glm53-hyperflare` (v16's; `glm53-fp4-local/`) |
+| image | `peterstorm/glm53-hyperflare-upstream:hfi19c098c8-hfr72494813-fi335459b2-cu131` (third pin, 2026-11-28) |
+| state root | `V17_ROOT`, default `/models/glm53-hyperflare-v17`: `flare-home/` (shared by both variants), `core-<variant>-<prefill>.txt`, export logs |
+| checkpoints | `CKPT_ROOT`, default `/models/glm53-hyperflare` (v16's). On desktop now `/models/nvme2/glm53-hyperflare` |
 | pins | `scripts/inference/glm53/glm53-v17-hyperflare/pins.sh`, the only place a commit is written |
 | contract | `tests/glm53-flash-hyperflare-tp2-v17-contract.sh`, `tests/glm53-v17-hyperflare-unit.sh` |
 
@@ -43,15 +54,14 @@ Nothing about v17 touches the primaries:
 
 | source | commit | why |
 |---|---|---|
-| NVIDIA/hyperflare-inference (ignition, heliopause, `flare`) | `c99358879813f22557ac619044af514fafacecc6` | the commit PR #55 was validated with (upstream main 2026-11-28 06:23Z); carries #555 (batch capacities 6/12/24), #556 (lock-free TP DispatchRing), #557 (PreparedAllToAll) |
-| local-inference-lab/hyperflare-recipes | `71c9830c5720e19bc6bb6b53c028810edc09fab0` | PR #55 head, open, rebased onto main `d1376bb4` (has recipes #46/#49, the 11-27 GLM decode and prefill wins) |
-| local-inference-lab/flashinfer | `6d2f90c8670691c168d762cda294dcf2f4eb6dc6` | PR #151 head, open, rebased onto main `5d2a7107` (has #146–#149), the commit PR #55's lock pins |
+| NVIDIA/hyperflare-inference (ignition, heliopause, `flare`) | `19c098c8a21d342444cd3475d9053ac54e36da3e` | main 2026-11-28 21:25Z. Over the second pin's `c9935887` it adds #550, #568, #212, the `70e0f4a8` deadlock fixes and #573 (see "Third pin") |
+| local-inference-lab/hyperflare-recipes | `724948137bd6b23eaea04ca72b3e460a33cf559e` | main 2026-11-28 21:20Z: PR #55 merged (`91f21d69`, the second pin's tree), #43 (opt-in KV codec layout, unused), lock on FlashInfer `335459b2` |
+| local-inference-lab/flashinfer | `335459b2c72e6f86dde193762dffc86e99502556` | main 2026-11-28 21:12Z: PR #151 squashed (`0ddf1a46`) plus #154 (PCIe collective epoch ordering), #155, #156 |
 
-Both PRs were **open** when pinned. The pins above are the second set (2026-11-28); the
-first set and why it was replaced are in "Re-pin" below. Pinning head SHAs means a later force-push cannot
-change what this profile builds. Moving to a newer head, or to the merged commits once
-they land, is a pins.sh edit plus a rebuild. The contract then fails until the new
-commits are also written into it, which is deliberate.
+The pins above are the third set. The first two and why each was replaced are in
+"Re-pin" and "Third pin" below. Pinning commits, not branches, means upstream moving on
+cannot change what this profile builds. A move is a pins.sh edit plus a rebuild. The
+contract then fails until the new commits are also written into it, which is deliberate.
 
 ### The stale recipes lock (finding)
 
@@ -92,12 +102,12 @@ are. So the Dockerfile re-locks:
 
 | | v16 | v17 |
 |---|---|---|
-| engine | AzallazA fork `ac9136b0` (+ tp3 patches, b12x overlay `85ea6e76`) | upstream `c9935887`, recipes PR #55, FlashInfer PR #151 |
+| engine | AzallazA fork `ac9136b0` (+ tp3 patches, b12x overlay `85ea6e76`, which lacks FlashInfer #113) | upstream mains `19c098c8` / `72494813` / `335459b2` (PRs #55 and #151 merged; carries #113 and #154) |
 | export entry | vendored `export-glm-tp2.sh` | `ignition export` straight from the recipes' venv |
 | prefill | head-sharded, 4096-token chunks | `PREFILL=rowshard` (default): row-shard flags, 12288 chunks; `PREFILL=baseline`: no flags, 4096 chunks (what would be served otherwise, so the chunk size is part of the comparison) |
 | scheduler | `interactive` (the fork's TTFT guard) | `balanced` (default) or `throughput`. Upstream has no `interactive`; the run script refuses it |
 | host embedding / vision staging | fork-only, keeps them out of VRAM | upstream keeps embedding and vision tower in VRAM, so KV room is unknown at TP2/96 GB. `VISION=0` (`--language-model-only`) is the fallback |
-| core naming | receipt `package-<variant>.txt`, `model@gb202-tp2-<stamp>` | receipt `core-<mode>.txt`, whatever `model@<version>` the exporter printed (`Exported cache entry:` line) |
+| core naming | receipt `package-<variant>.txt`, `model@gb202-tp2-<stamp>` | receipt `core-<variant>-<prefill>.txt`, whatever `model@<version>` the exporter printed (`Exported cache entry:` line) |
 | signing key | minted by the first export | the same key: the v17 export seeds `V17_ROOT/flare-home/.config/flare` from v16's (`install -m 600`, never overwrites, `cmp`-checked), so the pinned fingerprint `f2bca6f9…` the operator accepted on 2026-11-14 still applies |
 | metrics | `:8011` bridge | the same bridge: upstream Helios still exports every `flare_*` series it reads |
 
@@ -115,17 +125,23 @@ so a fix to acceptance reaches both profiles.
 
 ## Procedure
 
-### Blocker: disk (2026-11-27)
+### Disk (resolved 2026-11-28)
 
-The export needs about **350 GiB** at peak:
-- ~165 GiB checkpoint (v16's shards were deleted on 2026-11-16, see
-  `archive-receipt-fp4-local-shards.json`, and must be re-downloaded)
+Each variant's export needs about **350 GiB** at peak:
+- ~165 GiB checkpoint (both variants' shards were deleted on 2026-11-16, see
+  `archive-receipt-*-shards.json`, and must be rebuilt)
 - ~170 GiB core
 - ~20 GiB image
 
-Desktop's `rpool` had **39 GiB** free. A new NVMe is arriving. Until it is mounted, only
-step 1 can run. Both roots are overridable, so the checkpoint and v17 state can live
-entirely on the new disk.
+Desktop's `rpool` had 31 GiB free. The second NVMe (`/models/nvme2`, XFS, 1.2 TiB free
+after the Store replicas) takes everything:
+
+```
+export CKPT_ROOT=/models/nvme2/glm53-hyperflare V17_ROOT=/models/nvme2/glm53-hyperflare-v17
+```
+
+XFS has reflinks (`reflink=1`), so the converter clones the shards it does not change,
+as it did on ZFS.
 
 ### Steps
 
@@ -135,36 +151,43 @@ entirely on the new disk.
    - Caches live in tmpfs mounts and never land in a layer.
    - It ends `IMAGE OK: <image>` after checking the three labels against pins.sh and
      running `flare --version`.
-2. **NVMe**: mount the new disk, for example at `/models2`, and choose roots on it:
-   `export CKPT_ROOT=/models2/glm53-hyperflare V17_ROOT=/models2/glm53-hyperflare-v17`.
+2. **Roots** on the second NVMe (above).
 3. **Re-download the checkpoint** (no GPU):
    `ROOT_HOST="$CKPT_ROOT" scripts/inference/glm53/download-glm53-flash-hyperflare-tp2-v16-checkpoint.sh --wait`.
    It is the same pinned revision and the same verifier v16 uses. Pointing v16 at it
    later is a `ROOT_HOST` away.
-4. **Export both cores** (needs **both GPUs idle**: stop the primary first; the script
+   - For `uncensored`, also download and convert its source (no GPU; "Variant:
+     uncensored" below).
+4. **Export the cores** (needs **both GPUs idle**: stop the primary first; the script
    never stops anything):
 
    ```
    PREFILL=rowshard scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v17.sh
    PREFILL=baseline scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v17.sh
+   VARIANT=uncensored PREFILL=<the A/B's winner> scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v17.sh
    ```
+
+   The row-shard A/B runs on `v16` only: the prefill path does not depend on the
+   weights. `uncensored` is then exported in the winning mode.
 
    Gates, in order:
    - uid 1000
-   - checkpoint `--verify`
+   - the checkpoint: `--verify` for `v16`, `config.json` plus `convert-receipt.json`
+     for `uncensored`
    - image labels
    - free disk ≥ 1.1× checkpoint size
    - signing key seeded and identical to v16's
    - GPUs idle
 
-   Each export writes `V17_ROOT/core-<mode>.txt` and ends with `CORE OK: …`.
+   Each export writes `V17_ROOT/core-<variant>-<prefill>.txt` and ends with `CORE OK: …`.
    `CONC=8` is the release capacity. If kernel tuning runs out of VRAM, export once with
    `CONC=4` to fill the tuning cache, as with v16. Use `VISION=0` if the vision tower
    leaves too little KV. v16's first cold export took ~45 min. Expect the first v17 export
    to tune kernels from cold too: its store is new.
-5. **Serve**: `PREFILL=rowshard scripts/inference/glm53/switch-glm53-hyperflare-tp2-v17.sh start`.
+5. **Serve**: `PREFILL=rowshard scripts/inference/glm53/switch-glm53-hyperflare-tp2-v17.sh start`
+   (add `VARIANT=uncensored` for the uncensored core).
    This is the same transaction as v16. The boot receipt is
-   `~/.local/state/glm53/flash-hyperflare-tp2-v17-<mode>-boot-receipt.txt`.
+   `~/.local/state/glm53/flash-hyperflare-tp2-v17-<variant>-<prefill>-boot-receipt.txt`.
    `--preflight` on the run script checks image, receipt and core without touching the
    GPUs. `SCHEDULER=throughput` and `PREFIX_CACHE` are run-time knobs.
 6. **Benchmark** each mode with the same probe and settings used for v16:
@@ -247,9 +270,71 @@ Not taken: PR #55's optional MXFP8 attention. It needs an offline-quantized chec
 (`scripts/quantize_glm53_attention.py`), and it is a third variable. A later mode, if the
 row-shard A/B is worth pursuing.
 
+## Third pin (2026-11-28 evening)
+
+Both PRs merged that afternoon:
+- recipes #55 as merge `91f21d69`, the second pin's tree
+- FlashInfer #151 squashed as `0ddf1a46`
+
+The second-pin image was never exported from, so v17 moved to the three mains (table
+above) before its first core. A core bakes these in, so they need a re-export to reach
+a server:
+
+| source | change | why it matters here |
+|---|---|---|
+| FlashInfer | **#154**: GPU-scope epoch read-before-advance ordering in the PCIe graph collectives | the oneshot/twoshot AllReduce GLM's TP2 decode runs on; a missed epoch is a deadlock |
+| FlashInfer | #155 (DS4.1 MXFP4 indexer scratch), #156 (RoCE proxy CPU pinning) | inert for GLM on PCIe |
+| Hyperflare | **#550**: restore prefix checkpoints on catalogs without terminal prefill | a repeated long prompt resumes from its checkpoint instead of a full prefill |
+| Hyperflare | #568: prefix eviction by age-discounted marginal gain | recent large prefixes survive |
+| Hyperflare | #212: checkpoint context ceilings | |
+| Hyperflare | `70e0f4a8`: TP startup drain hang, VLM teardown deadlock, InitialState hash bypass | TP2 with the vision tower |
+| Hyperflare | #573: tool calls whose closing tag is cut at EOS | |
+| Hyperflare | #566, #561: Engram disk lanes | inert for GLM |
+
+All three pins carry FlashInfer **#113**, the GLM DCP decode-pool fix (`482f29a8`: a -1
+slot wrote page 0). v16's b12x base `85ea6e76` lacks it, and so does every core exported
+with it, `uncensored` included.
+
+Lock: recipes main locks Hyperflare `d3d0e783555c023ba742d53ce7c77833df55d0d0` (#212,
+before #550). The Dockerfile
+re-locks onto `19c098c8` as before, and `V17_RECIPES_LOCKED_HYPERFLARE_INFERENCE_COMMIT`
+records `d3d0e783`. The two in-image checks still hold at the new pins:
+- `kda_prefill` exports `segment_summarize` and `segment_finalize`
+- `glm53/stack.py` has `ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE = 12288` and the row-shard
+  parameters
+
+## Variant: uncensored (2026-11-28)
+
+`VARIANT=uncensored` exports the converted dealignai checkpoint the v16 `uncensored`
+primary serves. The procedure and the converter's design are in the v16 runbook, under
+"Variant: uncensored". On v17:
+
+- **Container and id:** `glm53-flash-hyperflare-tp2-v17-uncensored` and
+  `glm-5.3-flash-hyperflare-tp2-v17-uncensored`. They are in the profile catalog, so
+  the switchers stop them, but not in `switch-primary.sh` or Pi's catalog.
+- **Loader:** upstream recipes keep the fork's `glm53/weights.py _expert_scales`, which
+  requires one gate/up global per expert. That is the invariant the converter folds
+  for, so the converted storage targets the same loader contract.
+- **Rebuild on the second NVMe.** The 11-16 archive deleted the shards; the receipt chain
+  is `convert-receipt.json` v2 ← v1 ← dealignai `745aac2f`.
+  1. `ROOT_HOST=/models/nvme2/glm53-hyperflare download-glm53-uncensored-source.sh --wait`
+     (~181 GiB). On desktop it is queued behind the base download
+     (`~/.local/state/nvme2/queue-uncensored-source.sh`), so the two never share the
+     Wi-Fi link.
+  2. `glm53-uncensored-convert.py plan | build | verify` with
+     `--source …/sources/dealign-uncensored-nvfp4 --base …/glm53-fp4-local
+     --out …/glm53-uncensored`. The source is the download, the base is the freshly
+     verified v16 checkpoint, and it runs in the v16 image as before. A single build
+     from the download yields the current output: the converter is a fixed point, and
+     its unit test proves builds from either source byte-identical.
+  3. Once `verify` passes, the download can go.
+
 ## Not yet qualified (as of 2026-11-28)
 
-- Export, serve and every benchmark wait on the NVMe.
+- Export, serve and every benchmark wait on the checkpoint download (started
+  2026-11-28 ~22:40, about 4 h over Wi-Fi). The uncensored source follows it.
+- Whether the converted uncensored checkpoint exports on upstream ignition: same
+  storage, same expert loader, but not yet run.
 - Whether PR #55 and PR #151 work together at TP2 on PCIe. The PRs were developed
   together, but not on this hardware.
 - KV room at TP2 with upstream's in-VRAM embedding and vision tower.

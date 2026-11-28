@@ -4,50 +4,62 @@
 # pinned. The build script passes the commits to the Dockerfile as required
 # build arguments, the image records them as labels, and the export and run
 # scripts refuse an image whose labels differ (v17_image_matches_pins). Source
-# it; it defines values and pure functions only.
+# it; it defines values and pure functions only (and sources hyperflare-variants.sh,
+# which does the same).
 # tests/glm53-flash-hyperflare-tp2-v17-contract.sh pins the values and
 # tests/glm53-v17-hyperflare-unit.sh the functions.
 #
-# v17 is upstream Hyperflare instead of the AzallazA fork v16 runs, plus the two
-# open Local Inference Lab PRs that add sequence-parallel row-sharded prefill
-# for GLM-5.3 Flash. Both PRs were open, not merged, when pinned; these are
-# their head commits then, so a later force-push cannot change what this
-# profile builds. Re-pinned 2026-11-28: both PRs were rebased onto main (so v17
-# carries main's 11-27 GLM decode and prefill wins, recipes #46/#49 and
-# flashinfer #146-#149), and #55's new head fixes a ZeRO-3 KDA template
-# corruption the first pin (3009ec52) still had.
+# v17 is upstream Hyperflare instead of the AzallazA fork v16 runs, with the Local
+# Inference Lab work that adds sequence-parallel row-sharded prefill for GLM-5.3
+# Flash (recipes #55, FlashInfer #151). Third pin (2026-11-28 evening): both PRs
+# merged that afternoon with the trees the second pin had, so v17 now pins the
+# three mains, which add fixes a v17 core bakes in:
+#   - FlashInfer #154: GPU-scope epoch read-before-advance ordering in the PCIe
+#     graph collectives (a deadlock in the oneshot/twoshot AllReduce GLM's TP2
+#     decode runs on), and #155 (DS4.1's MXFP4 indexer; inert for GLM)
+#   - Hyperflare #550: a repeated long prompt resumes from its prefix checkpoint on
+#     cores without terminal-prefill graphs instead of a full prefill; #568 (prefix
+#     eviction keeps recent large prefixes); #212 (checkpoint context ceilings);
+#     70e0f4a8 (TP startup drain hang, VLM teardown deadlock); #573 (tool calls
+#     whose closing tag is cut at EOS)
+# Every pin also carries FlashInfer #113 (the GLM DCP decode-pool negative-slot fix
+# v16's b12x base lacks). Pinning commits, not branches, means upstream moving on
+# cannot change what this profile builds. History: the first pin (PR heads
+# 3009ec52 / 82f23e5e on old bases) had a ZeRO-3 KDA template bug; the second
+# (PR heads 71c9830c / 6d2f90c8 on main, with Hyperflare c9935887) is what the
+# merges took unchanged.
 
-# NVIDIA/hyperflare-inference: ignition (preparation), heliopause and the
-# native flare server, all three from this one commit: the one PR #55 was
-# validated with ("paired with flashinfer#151 and hyperflare-inference@c9935887"),
-# upstream main on 2026-11-28 06:23Z. It carries #555 (batch capacities 6/12/24),
-# #556 (lock-free same-process TP DispatchRing) and #557 (PreparedAllToAll).
-# NOT the commit the recipes' uv.lock names (below); the Dockerfile re-locks onto
-# this one. History: the first pin's recipes lock named 425ab2d4, which had no
-# ignition.parameters at all.
-V17_HYPERFLARE_INFERENCE_COMMIT="c99358879813f22557ac619044af514fafacecc6"
-# What PR #55's own lock pins (main 2026-11-27 20:43Z, four commits before the
-# validated one), kept so the contract can show the override.
-V17_RECIPES_LOCKED_HYPERFLARE_INFERENCE_COMMIT="5adb27f259d340231c384ed668bd68e2abc313c5"
-# local-inference-lab/hyperflare-recipes PR #55 head: "GLM-5.3 TP2/TP4
-# row-sharded prefill, ZeRO-3 weight gather & MXFP8 attention"
-# (--row-shard-prefill, --row-shard-attention), rebased onto main d1376bb4.
-V17_RECIPES_COMMIT="71c9830c5720e19bc6bb6b53c028810edc09fab0"
-# local-inference-lab/flashinfer PR #151 head: the b12x kernels PR #55 needs
-# (KDA segment summarize/finalize, GLM ARBITRARY_FP32 prefill MLA fusion, the
-# cooperative MoE SM reservation, high-priority PCIe DMA streams), rebased onto
-# main 5d2a7107, the commit PR #55's own lock pins.
-V17_FLASHINFER_COMMIT="6d2f90c8670691c168d762cda294dcf2f4eb6dc6"
+# NVIDIA/hyperflare-inference: ignition (preparation), heliopause and the native
+# flare server, all three from this one commit: upstream main 2026-11-28 21:25Z.
+# Newer than the commit recipes main locks (below), for #550 and the deadlock
+# fixes above; the Dockerfile re-locks onto this one.
+V17_HYPERFLARE_INFERENCE_COMMIT="19c098c8a21d342444cd3475d9053ac54e36da3e"
+# What recipes main's own lock pins (Hyperflare main 2026-11-28 14:57Z, #212, before
+# #550), kept so the contract can show the override.
+V17_RECIPES_LOCKED_HYPERFLARE_INFERENCE_COMMIT="d3d0e783555c023ba742d53ce7c77833df55d0d0"
+# local-inference-lab/hyperflare-recipes main 2026-11-28 21:20Z: #55 merged
+# (91f21d69: --row-shard-prefill, --row-shard-attention), #43 (the GLM lossless KV
+# codec layout, opt-in and not used here), the lock moved to FlashInfer 335459b2.
+V17_RECIPES_COMMIT="724948137bd6b23eaea04ca72b3e460a33cf559e"
+# local-inference-lab/flashinfer main 2026-11-28 21:12Z: #151 squashed (0ddf1a46:
+# KDA segment summarize/finalize, GLM ARBITRARY_FP32 prefill MLA fusion, the
+# cooperative MoE SM reservation, high-priority PCIe DMA streams) and #154/#155/#156
+# on top; the commit recipes main locks.
+V17_FLASHINFER_COMMIT="335459b2c72e6f86dde193762dffc86e99502556"
 
 # The image tag names all three sources (short ids) and the CUDA toolkit.
 V17_IMAGE="peterstorm/glm53-hyperflare-upstream:hfi${V17_HYPERFLARE_INFERENCE_COMMIT:0:8}-hfr${V17_RECIPES_COMMIT:0:8}-fi${V17_FLASHINFER_COMMIT:0:8}-cu131"
 
-# The served identity. v17 exports the v16 checkpoint (nvidia/GLM-5.3-Flash-FP4-Local),
-# so its model name is v16's checkpoint directory; its container, served id and
-# state root (and so its core store) are its own.
-V17_CONTAINER="glm53-flash-hyperflare-tp2-v17"
-V17_SERVED_MODEL="glm-5.3-flash-hyperflare-tp2-v17"
-V17_MODEL="glm53-fp4-local"
+# The checkpoints. v17 exports the Hyperflare GLM-5.3 variants v16's profiles
+# serve. hyperflare-variants.sh owns what a variant is: its checkpoint directory
+# (which ignition uses as the model name), the build receipt a built one carries,
+# its provenance. v16 is nvidia/GLM-5.3-Flash-FP4-Local as downloaded; uncensored
+# is dealignai's build converted into v16's storage. Each variant gets its own v17
+# container and served id (v17_variant_container, v17_variant_served); the state
+# root, and so the core store, is shared, and receipts are per variant and mode.
+# shellcheck source=scripts/inference/glm53/hyperflare-variants.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../hyperflare-variants.sh"
+V17_VARIANTS=(v16 uncensored)
 V17_CHECKPOINT="nvidia/GLM-5.3-Flash-FP4-Local@76348ddb2be2e35e39ecfc00e75dc07703f4f3d5"
 # The default state root (flare-home/, core receipts, logs). Export and run take it
 # from here, so they cannot disagree about where cores live; V17_ROOT overrides it.
@@ -131,6 +143,37 @@ v17_resolve_prefill() {
     return 2
   }
   echo "$1"
+}
+
+# v17_resolve_variant VARIANT: VARIANT itself when v17 serves it, else status 2
+# with the variants it serves on stderr (the form every launcher's top level wants).
+v17_resolve_variant() {
+  local known
+  for known in "${V17_VARIANTS[@]}"; do
+    if [ "$1" = "$known" ]; then echo "$1"; return 0; fi
+  done
+  echo "error: unknown VARIANT '$1' (known: ${V17_VARIANTS[*]})" >&2
+  return 2
+}
+
+# v17_variant_container VARIANT / v17_variant_served VARIANT: the container and
+# served id. v16 keeps the profile's plain names; another variant appends its
+# own, as v16's profiles name glm53-flash-hyperflare-tp2-uncensored. Status 1 for
+# a variant v17 does not serve. Pure.
+v17_variant_container() {
+  v17_resolve_variant "$1" >/dev/null 2>&1 || return 1
+  if [ "$1" = v16 ]; then echo glm53-flash-hyperflare-tp2-v17; else echo "glm53-flash-hyperflare-tp2-v17-$1"; fi
+}
+v17_variant_served() {
+  v17_resolve_variant "$1" >/dev/null 2>&1 || return 1
+  if [ "$1" = v16 ]; then echo glm-5.3-flash-hyperflare-tp2-v17; else echo "glm-5.3-flash-hyperflare-tp2-v17-$1"; fi
+}
+
+# v17_profile VARIANT PREFILL: "<variant>-<prefill>", the name a core receipt, a
+# boot receipt and an export log carry; status 1 unless both exist. Pure.
+v17_profile() {
+  { v17_resolve_variant "$1" && v17_prefill_chunk "$2"; } >/dev/null 2>&1 || return 1
+  echo "$1-$2"
 }
 
 # v17_entry_from_export_log MODEL < LOG: the cache entry an ignition export
