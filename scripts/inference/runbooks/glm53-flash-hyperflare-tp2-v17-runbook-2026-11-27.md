@@ -30,8 +30,9 @@ The question v17 answers: does row-sharded prefill speed up long-context TTFT on
 2× RTX PRO 6000 PCIe TP2 box, and at what cost in decode and KV room? The PRs' numbers
 are for other hardware. **Answer (2026-11-29, "Results" below):** yes. The default
 `PREFILL=pipelined` with the host embedding prefills **+19–20% faster than v16** with
-equal decode and 5% more KV. Full row-sharded attention is a further +6–8%, but at TP2
-it only fits as an experiment, without images and at half the slots.
+equal decode and 5% more KV. Full row-sharded attention (`PREFILL=rowshard`, with the
+local patch 0002) is a further +6–8%, but at TP2 it fits only without images and at four
+slots, the most that tune (CONC=5, 6 and 8 do not).
 
 Nothing about v17 touches the primaries:
 - It is not in `hyperflare-variants.sh`, `switch-primary.sh` or `pi/models.json`.
@@ -108,7 +109,7 @@ are. So the Dockerfile re-locks:
 |---|---|---|
 | engine | AzallazA fork `ac9136b0` (+ tp3 patches, b12x overlay `85ea6e76`, which lacks FlashInfer #113) | upstream mains `19c098c8` / `72494813` / `335459b2` (PRs #55 and #151 merged; carries #113 and #154) |
 | export entry | vendored `export-glm-tp2.sh` | `python -m hyperflare_recipes.cli export` from the recipes' venv (not `.venv/bin/ignition`; see "Export entry point") |
-| prefill | head-sharded, 4096-token chunks | `PREFILL=pipelined` (default): `--row-shard-prefill` alone, 8192 chunks; `PREFILL=rowshard`: both row-shard flags, 12288 chunks (does not export at TP2 as released); `PREFILL=baseline`: no flags, 4096 chunks |
+| prefill | head-sharded, 4096-token chunks | `PREFILL=pipelined` (default): `--row-shard-prefill` alone, 8192 chunks; `PREFILL=rowshard`: both row-shard flags plus `--row-shard-headroom` (patch 0002), 12288 chunks, text-only at four slots (`VISION=0 CONC=4` by default); `PREFILL=baseline`: no flags, 4096 chunks |
 | scheduler | `interactive` (the fork's TTFT guard) | `balanced` (default) or `throughput`. Upstream has no `interactive`; the run script refuses it |
 | host embedding | fork feature | the local recipes patch 0001, `EMBEDDING=host` (default): the same 1.18 GiB/GPU out of VRAM |
 | vision staging | fork-only, keeps the tower out of VRAM | upstream keeps the vision tower in VRAM. `VISION=0` (`--language-model-only`) is the fallback |
@@ -187,8 +188,9 @@ as it did on ZFS.
    - GPUs idle
 
    Each export writes `V17_ROOT/core-<variant>-<prefill>.txt` and ends with `CORE OK: …`.
-   `CONC=8` is the release capacity. Use `VISION=0` if the vision tower leaves too little
-   KV. A cold export took ~40 min on desktop; with the tuning cache warm, a re-export of
+   `CONC=8` is the release capacity of `pipelined` and `baseline`; `rowshard` defaults to
+   `VISION=0 CONC=4`, the largest that tunes (`v17_prefill_capacity`). Use `VISION=0`
+   if the vision tower leaves too little KV. A cold export took ~40 min on desktop; with the tuning cache warm, a re-export of
    the same shapes takes ~11 min.
 5. **Serve**: `PCIE_PERF_CHECK=bypass scripts/inference/glm53/switch-glm53-hyperflare-tp2-v17.sh start`
    (add `VARIANT=uncensored` for the uncensored core, `PREFILL=` for another mode).
@@ -348,7 +350,7 @@ aggregate tok/s. Receipts are in `/models/nvme2/bench/v17/`.
 | v17 baseline (4096 chunks) | 10,042 | 9,963 | 9,637 | 181.1 | 360.3 | 484.1 | 1,993,728 |
 | v17 pipelined, device embedding | 11,539 | 11,432 | 11,180 | 173.6 | 354.2 | 490.3 | 1,969,664 |
 | **v17 pipelined, host embedding (default)** | **11,398** | **11,333** | **11,092** | **184.4** | **364.8** | **495.5** | **2,342,912** |
-| v17 full rowshard, host embedding, VISION=0 CONC=4 (experiment) | 12,320 | 12,046 | 11,787 | 173.4 | 349.6 | — | 1,914,368 |
+| v17 full rowshard, host embedding, VISION=0 CONC=4 (`PREFILL=rowshard`) | 12,320 | 12,046 | 11,787 | 173.4 | 349.6 | — | 1,914,368 |
 
 - **The default beats v16 everywhere it counts:** prefill +18.6% / +19.9% / +20.3%,
   KV +4.6%, c8 decode +14%. c1 and c4 are within MTP-acceptance noise (accept 0.60–0.75
@@ -358,8 +360,8 @@ aggregate tok/s. Receipts are in `/models/nvme2/bench/v17/`.
   8192-token chunk.
 - **Full row-sharded attention** adds 6–8% prefill over the default, but it loses images
   and half the slots, 18% of the KV and 4–6% of decode, and it exports only with the
-  headroom experiment below. Not worth it at TP2. TP4 is the configuration upstream
-  qualified.
+  headroom patch below. It is an opt-in mode, not the default. TP4 is the configuration
+  upstream qualified.
 
 ## Export entry point (finding, 2026-11-29)
 
@@ -444,17 +446,34 @@ chunks) **does not export on 2 × 96 GB**. Per GPU:
 
   Tuning, warm-up, graph measurement and a 26-minute cold forward compile passed. The
   core (`glm53-fp4-local@gb202-tp2-202611291235`) served through the switch transaction
-  and ran the benchmarks above. Its hand-written receipt `core-v16-rowshard.txt` says
-  `experiment=` so it is never mistaken for an export.
-- **Why the experiment is not shipped:** the reduction is not justified in theory. The
-  catalog also holds 10,752- and 9,216-token prefill graphs, under the attention
-  threshold, and on those graphs every rank runs attention over all their tokens. The
-  principled headroom is `max(12288 / 2, 10752)` tokens, 1.81 GiB, which saves only
-  192 MiB. The 22K and 160K benchmarks ended on such a remainder graph without an OOM.
-  That is evidence the headroom over-reserves, not proof; serve-time transients outside
-  the captured graphs are what it guards. Shipping it needs an upstream answer on what
-  the 128 KiB/token covers under row-sharding, and the gain (+6–8%) does not pay for
-  the lost images and slots anyway.
+  and ran the benchmarks above. Its hand-written receipt is now
+  `core-v16-rowshard-experiment.txt` and says `experiment=`.
+- **The patch that ships it:** `patches/recipes/0002-glm53-row-shard-headroom.patch` adds
+  `--row-shard-headroom` to the recipe (deployment scope; it requires
+  `--row-shard-attention`). Through the recipe's `adjust_headroom_bytes` hook, not an
+  ignition edit, it prices the chunk headroom at `prefill_chunk / world_size` rows and
+  keeps the smaller of that and the planner's own figure. `PREFILL=rowshard` passes it.
+  The headroom is **measured, not derived**, and the caveat stands:
+  - The catalog also holds 10,752- and 9,216-token prefill graphs, under the attention
+    threshold, where every rank runs attention over all their tokens. The principled
+    headroom is `max(12288 / 2, 10752)` tokens, 1.81 GiB, which saves only 192 MiB and
+    does not tune.
+  - The 22K and 160K benchmarks ended on such a remainder graph without an OOM. That is
+    evidence the planner's figure over-reserves, not proof: serve-time transients
+    outside the captured graphs are what it guards.
+  - An upstream answer on what the 128 KiB/token covers under row-sharding would settle
+    it. That is why the mode is opt-in and the default stays `pipelined`.
+- **Production export (image `rpd4551650`):** `PREFILL=rowshard`, no overrides, gave
+  `glm53-fp4-local@gb202-tp2-202611291332` (receipt `core-v16-rowshard.txt`):
+  - tuning OK in 117 s, 4,791 MiB free per GPU after measurement
+  - served through the switch transaction: 1,914,368 KV tokens and 74 snapshot slots,
+    identical to the experiment
+  - "09:40 → 13:15 in minutes" → `215`, `finish=stop`
+- **Capacity:** with the headroom fixed, the tuning limit no longer moves with slots. It
+  is 304 MiB (319,220,420 bytes) at CONC=5, 6 and 8 alike. What grows with slots is
+  `sequence.kda_prefill.segment`'s own scratch: no candidate fits at CONC=5, 6 or 8
+  (each failing at "Prepare and tune kernels", 21 s in), and CONC=4 tunes. So four slots
+  is the ceiling at TP2, and `v17_prefill_capacity rowshard` defaults to `0 4`.
 
 ## Not yet qualified (as of 2026-11-29)
 
@@ -462,6 +481,7 @@ chunks) **does not export on 2 × 96 GB**. Per GPU:
   collectives, and whether it passes `flare doctor` without the bypass.
 - PR #55's MXFP8 attention: this checkpoint's attention is already FP8 (`F8_E4M3`,
   5.4 GiB in total), so converting it saves no memory. Its speed is unmeasured.
-- Full rowshard as a release mode (above).
+- Full rowshard's headroom (patch 0002) against serve-time transients beyond the
+  benchmarks: a long soak at four concurrent long prompts.
 - Whether the boot receipt's Plan/Allocate grep matches upstream's log lines. The
   receipt is informational, not a gate; the container log has the `Allocate cache` line.
