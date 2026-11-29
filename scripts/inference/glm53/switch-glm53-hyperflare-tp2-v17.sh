@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Safely start/stop the GLM-5.3 v17 Hyperflare TP2 test profile (upstream
 # Hyperflare + hyperflare-recipes PR #55 + FlashInfer PR #151). PREFILL picks the
-# core (rowshard, default, or the baseline control) and is exported to the run
-# script. The transaction is v16's (hyperflare-switch.sh): launch at restart=no,
+# core (pipelined, default; rowshard; or the baseline control) and is exported to
+# the run script. The transaction is v16's (hyperflare-switch.sh): launch at restart=no,
 # accept only a boot that is healthy, authenticated, serves exactly the v17 id,
 # decodes the asked-for word and shows on the :8011 bridge, then promote; on any
 # failure restore whatever profile set ran before (normally a primary).
@@ -30,7 +30,7 @@ source "$SCRIPT_DIR/hyperflare-switch.sh"
 
 # Exported: the run script this starts must serve the same core.
 VARIANT="$(v17_resolve_variant "${VARIANT:-v16}")" || exit 2
-PREFILL="$(v17_resolve_prefill "${PREFILL:-rowshard}")" || exit 2
+PREFILL="$(v17_resolve_prefill "${PREFILL:-pipelined}")" || exit 2
 export VARIANT PREFILL
 PROFILE="$(v17_profile "$VARIANT" "$PREFILL")"
 TARGET="$(v17_variant_container "$VARIANT")"

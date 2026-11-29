@@ -20,29 +20,67 @@ check() {
 }
 
 HFI="$V17_HYPERFLARE_INFERENCE_COMMIT" HFR="$V17_RECIPES_COMMIT" FI="$V17_FLASHINFER_COMMIT"
+RP="$V17_RECIPES_PATCHES_DIGEST"
 OTHER="0123456789abcdef0123456789abcdef01234567"
+OTHER_DIGEST="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 # --- image labels ----------------------------------------------------------------
-check "the pinned labels match" 'v17_image_matches_pins "$HFI $HFR $FI" >/dev/null'
-check "a match prints nothing" '[ -z "$(v17_image_matches_pins "$HFI $HFR $FI")" ]'
-for slot in 1 2 3; do
-  set -- "$HFI" "$HFR" "$FI"
+check "the pinned labels match" 'v17_image_matches_pins "$HFI $HFR $FI $RP" >/dev/null'
+check "a match prints nothing" '[ -z "$(v17_image_matches_pins "$HFI $HFR $FI $RP")" ]'
+for slot in 1 2 3 4; do
+  set -- "$HFI" "$HFR" "$FI" "$RP"
   labels=("$@"); labels[slot - 1]="$OTHER"
-  check "a different commit in slot $slot is refused" '! v17_image_matches_pins "${labels[*]}" >/dev/null'
+  check "a different value in slot $slot is refused" '! v17_image_matches_pins "${labels[*]}" >/dev/null'
   labels[slot - 1]=""
   check "a missing label in slot $slot is refused" '! v17_image_matches_pins "${labels[*]}" >/dev/null'
 done
-out="$(v17_image_matches_pins "$HFI $OTHER $FI")" || true
+out="$(v17_image_matches_pins "$HFI $OTHER $FI $RP")" || true
 check "a mismatch names the source and both commits" '[[ "$out" == "hyperflare-recipes $OTHER, expected $HFR" ]]'
+out="$(v17_image_matches_pins "$HFI $HFR $FI $OTHER_DIGEST")" || true
+check "a patch-set mismatch names both digests" '[[ "$out" == "recipes patches $OTHER_DIGEST, expected $RP" ]]'
+out="$(v17_image_matches_pins "$HFI $HFR $FI")" || true
+check "an image built before the patch set is refused by name" '[[ "$out" == "recipes patches <none>, expected $RP" ]]'
 out="$(v17_image_matches_pins "")" || true
 check "an unlabelled image names the first missing source" '[[ "$out" == "hyperflare-inference <none>, expected $HFI" ]]'
-check "trailing label text is refused" '! v17_image_matches_pins "$HFI $HFR $FI extra" >/dev/null'
-check "the inspect format names the three label keys in order" \
-  '[ "$(v17_image_labels_format)" = "{{index .Config.Labels \"$V17_LABEL_HFI\"}} {{index .Config.Labels \"$V17_LABEL_HFR\"}} {{index .Config.Labels \"$V17_LABEL_FI\"}}" ]'
-check "the image tag names all three sources" \
-  '[[ "$V17_IMAGE" == *"hfi${HFI:0:8}"*"hfr${HFR:0:8}"*"fi${FI:0:8}"* ]]'
+check "trailing label text is refused" '! v17_image_matches_pins "$HFI $HFR $FI $RP extra" >/dev/null'
+check "the inspect format names the four label keys in order" \
+  '[ "$(v17_image_labels_format)" = "{{index .Config.Labels \"$V17_LABEL_HFI\"}} {{index .Config.Labels \"$V17_LABEL_HFR\"}} {{index .Config.Labels \"$V17_LABEL_FI\"}} {{index .Config.Labels \"$V17_LABEL_RP\"}}" ]'
+check "the image tag names all three sources and the patch set" \
+  '[[ "$V17_IMAGE" == *"hfi${HFI:0:8}"*"hfr${HFR:0:8}"*"fi${FI:0:8}"*"rp${RP:0:8}"* ]]'
 for pin in "$HFI" "$HFR" "$FI"; do
   check "pin $pin is a full commit id" '[[ "$pin" =~ ^[0-9a-f]{40}$ ]]'
+done
+check "the patch-set pin is a sha256" '[[ "$RP" =~ ^[0-9a-f]{64}$ ]]'
+
+# --- patch-set digest ------------------------------------------------------------
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/two" "$tmp/empty" "$tmp/other"
+printf 'second\n' >"$tmp/two/0002-b.patch"
+printf 'first\n' >"$tmp/two/0001-a.patch"
+printf 'not a patch\n' >"$tmp/two/README"
+check "the digest is over the patches' bytes in name order" \
+  '[ "$(v17_patches_digest "$tmp/two")" = "$(printf "first\nsecond\n" | sha256sum | cut -d" " -f1)" ]'
+check "the digest ignores files that are not patches" \
+  '[ "$(v17_patches_digest "$tmp/two")" = "$(cat "$tmp/two/0001-a.patch" "$tmp/two/0002-b.patch" | sha256sum | cut -d" " -f1)" ]'
+check "a directory without patches has no digest" '! v17_patches_digest "$tmp/empty" >/dev/null 2>&1'
+check "a missing directory has no digest" '! v17_patches_digest "$tmp/absent" >/dev/null 2>&1'
+printf 'first\n' >"$tmp/other/0001-a.patch"; printf 'changed\n' >"$tmp/other/0002-b.patch"
+check "changing a patch changes the digest" '[ "$(v17_patches_digest "$tmp/two")" != "$(v17_patches_digest "$tmp/other")" ]'
+check "the profile's own patch set matches its pin" '[ "$(v17_patches_digest "$V17_RECIPES_PATCHES_DIR")" = "$RP" ]'
+
+# --- embedding placement ---------------------------------------------------------
+check "the placements are host and device" '[ "${V17_EMBEDDINGS[*]}" = "host device" ]'
+check "host adds --host-embedding" '[ "$(v17_embedding_flags host)" = "--host-embedding" ]'
+check "device adds no flags" '[ -z "$(v17_embedding_flags device)" ]'
+for bogus in "" HOST cpu "host " ../host; do
+  check "unknown placement '$bogus' has no flags" '! v17_embedding_flags "$bogus" >/dev/null 2>&1'
+  status=0; out="$(v17_resolve_embedding "$bogus" 2>&1 >/dev/null)" || status=$?
+  check "resolve refuses placement '$bogus' with status 2" '[ "$status" = 2 ]'
+  check "resolve names the known placements for '$bogus'" '[[ "$out" == *"known: host device"* ]]'
+done
+for placement in "${V17_EMBEDDINGS[@]}"; do
+  check "resolve returns known placement $placement" '[ "$(v17_resolve_embedding "$placement")" = "$placement" ]'
 done
 
 # --- prefill modes ----------------------------------------------------------------

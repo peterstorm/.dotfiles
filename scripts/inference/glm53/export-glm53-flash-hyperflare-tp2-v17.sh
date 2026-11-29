@@ -7,8 +7,14 @@
 #   v16         (default) nvidia/GLM-5.3-Flash-FP4-Local, the directory glm53-fp4-local
 #   uncensored  dealignai's build converted into v16's storage, glm53-uncensored
 # PREFILL picks the prefill path (glm53-v17-hyperflare/pins.sh):
-#   rowshard  (default) PR #55's row-sharded prefill and attention, 12288-token chunks
+#   pipelined (default) --row-shard-prefill alone, 8192-token chunks: PR #55's
+#             two-microbatch pipelined prefill
+#   rowshard  PR #55's row-sharded prefill and attention, 12288-token chunks. It does
+#             not export at TP2 on 96 GB GPUs (kernel tuning runs out of memory, even
+#             with VISION=0 CONC=4 and the host embedding; the runbook has the numbers)
 #   baseline  upstream's head-sharded prefill, 4096-token chunks: the A/B control
+# EMBEDDING picks where the token embedding lives (pins.sh): host (default, the
+# image's patches/recipes/0001, --host-embedding) or device (upstream's).
 # Each variant and mode writes its own receipt (core-<variant>-<prefill>.txt), so
 # every core can sit in the store and the run script serves any of them without
 # another export.
@@ -42,11 +48,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/glm53-v17-hyperflare/pins.sh"
 
 VARIANT="$(v17_resolve_variant "${VARIANT:-v16}")" || exit 2
-PREFILL="$(v17_resolve_prefill "${PREFILL:-rowshard}")" || exit 2
+PREFILL="$(v17_resolve_prefill "${PREFILL:-pipelined}")" || exit 2
+EMBEDDING="$(v17_resolve_embedding "${EMBEDDING:-host}")" || exit 2
 MODEL="$(hyperflare_variant_model "$VARIANT")"
 PROFILE="$(v17_profile "$VARIANT" "$PREFILL")"
 CHUNK="$(v17_prefill_chunk "$PREFILL")"
 mapfile -t PREFILL_FLAGS < <(v17_prefill_flags "$PREFILL")
+mapfile -t EMBEDDING_FLAGS < <(v17_embedding_flags "$EMBEDDING")
 V17_ROOT="${V17_ROOT:-$V17_DEFAULT_ROOT}"
 CKPT_ROOT="${CKPT_ROOT:-/models/glm53-hyperflare}"
 CKPT_HOST="$CKPT_ROOT/$MODEL"
@@ -109,7 +117,7 @@ for mib in "${used[@]}"; do
 done
 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
-echo "Exporting $MODEL as v17 $PROFILE (chunk $CHUNK, VISION=$VISION CONC=$CONC) — log: $LOG"
+echo "Exporting $MODEL as v17 $PROFILE (chunk $CHUNK, VISION=$VISION CONC=$CONC EMBEDDING=$EMBEDDING) — log: $LOG"
 # HF_HUB_OFFLINE: the checkpoint and its chat template are local; a cache miss
 # must fail, not download into a full disk.
 # shellcheck disable=SC2054 # "0,1" is ignition's single --gpus value
@@ -125,7 +133,8 @@ docker run --rm --name "$NAME" \
   --entrypoint /opt/hyperflare-recipes/.venv/bin/python "$V17_IMAGE" \
   -m hyperflare_recipes.cli export "/ckpt/$MODEL" --gpus 0,1 --max-concurrency "$CONC" \
   --prefill-chunk-size "$CHUNK" --mtp-draft-tokens 5 --mtp-only \
-  "${MODALITY[@]}" ${PREFILL_FLAGS[@]+"${PREFILL_FLAGS[@]}"} --verbose 2>&1 | tee "$LOG"
+  "${MODALITY[@]}" ${PREFILL_FLAGS[@]+"${PREFILL_FLAGS[@]}"} ${EMBEDDING_FLAGS[@]+"${EMBEDDING_FLAGS[@]}"} \
+  --verbose 2>&1 | tee "$LOG"
 status="${PIPESTATUS[0]}"
 [ "$status" -eq 0 ] || die "export exited $status; see $LOG"
 
@@ -136,8 +145,8 @@ entry="$(v17_entry_from_export_log "$MODEL" <"$LOG")" \
 core="$(v17_core_of_entry "$entry")"
 plan_line="$(grep -E 'Plan cache\.|Graph catalog' "$LOG" | tail -2 | tr '\n' ' ')"
 tmp="$(mktemp "$V17_ROOT/.core-$PROFILE.XXXXXX")"
-printf 'variant=%s\nmodel=%s\ncore=%s\nentry=%s\nprefill=%s\nchunk=%s\nimage=%s\nhyperflare_inference=%s\nrecipes=%s\nflashinfer=%s\nvision=%s\nconc=%s\nexported_at=%s\nlog=%s\nplan=%s\n' \
-  "$VARIANT" "$MODEL" "$core" "$entry" "$PREFILL" "$CHUNK" "$V17_IMAGE" "$V17_HYPERFLARE_INFERENCE_COMMIT" \
-  "$V17_RECIPES_COMMIT" "$V17_FLASHINFER_COMMIT" "$VISION" "$CONC" "$(date -Is)" "$LOG" "$plan_line" >"$tmp"
+printf 'variant=%s\nmodel=%s\ncore=%s\nentry=%s\nprefill=%s\nchunk=%s\nembedding=%s\nimage=%s\nhyperflare_inference=%s\nrecipes=%s\nrecipes_patches=%s\nflashinfer=%s\nvision=%s\nconc=%s\nexported_at=%s\nlog=%s\nplan=%s\n' \
+  "$VARIANT" "$MODEL" "$core" "$entry" "$PREFILL" "$CHUNK" "$EMBEDDING" "$V17_IMAGE" "$V17_HYPERFLARE_INFERENCE_COMMIT" \
+  "$V17_RECIPES_COMMIT" "$V17_RECIPES_PATCHES_DIGEST" "$V17_FLASHINFER_COMMIT" "$VISION" "$CONC" "$(date -Is)" "$LOG" "$plan_line" >"$tmp"
 mv -f "$tmp" "$CORE_RECEIPT"
 echo "CORE OK: $core ($PROFILE) — receipt $CORE_RECEIPT"

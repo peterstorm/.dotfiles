@@ -47,8 +47,19 @@ V17_RECIPES_COMMIT="724948137bd6b23eaea04ca72b3e460a33cf559e"
 # on top; the commit recipes main locks.
 V17_FLASHINFER_COMMIT="335459b2c72e6f86dde193762dffc86e99502556"
 
-# The image tag names all three sources (short ids) and the CUDA toolkit.
-V17_IMAGE="peterstorm/glm53-hyperflare-upstream:hfi${V17_HYPERFLARE_INFERENCE_COMMIT:0:8}-hfr${V17_RECIPES_COMMIT:0:8}-fi${V17_FLASHINFER_COMMIT:0:8}-cu131"
+# Local patches the image applies over the recipes commit, in name order, from
+# patches/recipes/ beside this file (the build context). The pin is the sha256 of
+# their concatenated bytes (v17_patches_digest): the build script, the Dockerfile and
+# the image label all check it, and the unit test recomputes it, so a patch cannot
+# change without this line, the tag and the label changing with it.
+#   0001-glm53-host-embedding.patch  --host-embedding: the 1.18 GiB/GPU token
+#     embedding in core-mapped host memory (the patch header has the why and the
+#     measurement); exported by default (EMBEDDING=host)
+V17_RECIPES_PATCHES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/patches/recipes"
+V17_RECIPES_PATCHES_DIGEST="ed891f1295c78db7610f14e3608e3a154cc79334388b54f0556ab6cad194744b"
+
+# The image tag names all three sources (short ids), the patch set and the CUDA toolkit.
+V17_IMAGE="peterstorm/glm53-hyperflare-upstream:hfi${V17_HYPERFLARE_INFERENCE_COMMIT:0:8}-hfr${V17_RECIPES_COMMIT:0:8}-fi${V17_FLASHINFER_COMMIT:0:8}-rp${V17_RECIPES_PATCHES_DIGEST:0:8}-cu131"
 
 # The checkpoints. v17 exports the Hyperflare GLM-5.3 variants v16's profiles
 # serve. hyperflare-variants.sh owns what a variant is: its checkpoint directory
@@ -74,19 +85,21 @@ V17_SIGNING_KEY_FINGERPRINT="f2bca6f9fd072391b10fc6fbd7c2cafd2e0e518fde57e0b05f2
 V17_LABEL_HFI="ai.peterstorm.inference.hyperflare-commit"
 V17_LABEL_HFR="ai.peterstorm.inference.recipes-commit"
 V17_LABEL_FI="ai.peterstorm.inference.flashinfer-commit"
+V17_LABEL_RP="ai.peterstorm.inference.recipes-patches"
 
 # v17_image_labels_format: the docker inspect --format string that prints the
-# three source labels on one line, space-separated.
+# three source labels and the patch-set label on one line, space-separated.
 v17_image_labels_format() {
-  printf '{{index .Config.Labels "%s"}} {{index .Config.Labels "%s"}} {{index .Config.Labels "%s"}}' \
-    "$V17_LABEL_HFI" "$V17_LABEL_HFR" "$V17_LABEL_FI"
+  printf '{{index .Config.Labels "%s"}} {{index .Config.Labels "%s"}} {{index .Config.Labels "%s"}} {{index .Config.Labels "%s"}}' \
+    "$V17_LABEL_HFI" "$V17_LABEL_HFR" "$V17_LABEL_FI" "$V17_LABEL_RP"
 }
 
-# v17_image_matches_pins "HFI HFR FI": status 0 when an image's three labels are
-# exactly the pins; otherwise status 1 and the first mismatch on stdout. Pure.
+# v17_image_matches_pins "HFI HFR FI RP": status 0 when an image's four labels are
+# exactly the pins; otherwise status 1 and the first mismatch on stdout. An image
+# built before the patch set has no fourth label and is refused by name. Pure.
 v17_image_matches_pins() {
-  local hfi hfr flashinfer extra
-  read -r hfi hfr flashinfer extra <<<"$1"
+  local hfi hfr flashinfer patches extra
+  read -r hfi hfr flashinfer patches extra <<<"$1"
   if [ -n "$extra" ]; then echo "unexpected label text '$extra'"; return 1; fi
   if [ "$hfi" != "$V17_HYPERFLARE_INFERENCE_COMMIT" ]; then
     echo "hyperflare-inference ${hfi:-<none>}, expected $V17_HYPERFLARE_INFERENCE_COMMIT"; return 1
@@ -97,6 +110,45 @@ v17_image_matches_pins() {
   if [ "$flashinfer" != "$V17_FLASHINFER_COMMIT" ]; then
     echo "flashinfer ${flashinfer:-<none>}, expected $V17_FLASHINFER_COMMIT"; return 1
   fi
+  if [ "$patches" != "$V17_RECIPES_PATCHES_DIGEST" ]; then
+    echo "recipes patches ${patches:-<none>}, expected $V17_RECIPES_PATCHES_DIGEST"; return 1
+  fi
+}
+
+# v17_patches_digest DIR: the sha256 of DIR's *.patch files concatenated in byte
+# order of their names (the order the Dockerfile applies them); status 1 when DIR
+# has none. Reads the files, nothing else.
+v17_patches_digest() {
+  local LC_ALL=C
+  local files=("$1"/*.patch)
+  [ -f "${files[0]}" ] || return 1
+  cat -- "${files[@]}" | sha256sum | cut -d' ' -f1
+}
+
+# Where a v17 export keeps the token embedding (patches/recipes/0001):
+#   host    (default) core-mapped host memory, --host-embedding: 1.18 GiB more
+#           KV room per GPU at TP2
+#   device  upstream's placement, replicated in each GPU's memory
+V17_EMBEDDINGS=(host device)
+
+# v17_embedding_flags PLACEMENT: the export flags the placement adds, one per line;
+# status 1 for an unknown placement. Pure.
+v17_embedding_flags() {
+  case "$1" in
+    host) echo --host-embedding ;;
+    device) ;;
+    *) return 1 ;;
+  esac
+}
+
+# v17_resolve_embedding PLACEMENT: PLACEMENT itself when known, else status 2 with
+# the known placements on stderr (the form every launcher's top level wants).
+v17_resolve_embedding() {
+  v17_embedding_flags "$1" >/dev/null 2>&1 || {
+    echo "error: unknown EMBEDDING '$1' (known: ${V17_EMBEDDINGS[*]})" >&2
+    return 2
+  }
+  echo "$1"
 }
 
 # The three prefill modes a v17 core is exported in. Each is its own core and

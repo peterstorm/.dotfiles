@@ -3,8 +3,9 @@
 # exported with hyperflare-recipes PR #55 + FlashInfer PR #151
 # (glm53-v17-hyperflare/pins.sh): TP2/DCP2, 8 slots, MTP 5 drafts with adaptive
 # verification, images, the 1,048,576-token prepared context, and in
-# PREFILL=rowshard (default) the sequence-parallel row-sharded prefill.
-# PREFILL=baseline serves the head-sharded control core from the same image.
+# PREFILL=pipelined (default) PR #55's two-microbatch pipelined prefill.
+# PREFILL=baseline serves the head-sharded control core from the same image;
+# PREFILL=rowshard serves a full row-sharded core where one could be exported.
 # VARIANT picks the checkpoint the core was exported from: v16 (default,
 # nvidia/GLM-5.3-Flash-FP4-Local) or uncensored (dealignai's, converted); each
 # has its own container and served id (v17_variant_container/_served).
@@ -15,9 +16,11 @@
 # Differences from v16 that are upstream's, not choices made here:
 #   - SCHEDULER is balanced (default) or throughput. Upstream has no
 #     `interactive` policy: v16's TTFT guard is a fork feature.
-#   - The token embedding and vision tower stay in VRAM: host-memory embedding and
-#     staged vision are fork features too. v17's KV room is whatever upstream's
-#     planner leaves; the boot receipt records it.
+#   - The vision tower stays in VRAM: staged vision is a fork feature. The token
+#     embedding is in host memory when the core was exported with EMBEDDING=host
+#     (the image's local recipes patch, patches/recipes/0001); the receipt says
+#     which, and the container carries it as a label. v17's KV room is whatever
+#     the planner leaves; the boot receipt records it.
 # Kept from v16: PREFIX_CACHE 16G (desktop has 96 GB of RAM), 400 W per GPU, the
 # API key as a read-only file, the pinned signing key, and the fail-closed
 # workstation gates (hyperflare-workstation.sh).
@@ -34,7 +37,7 @@ source "$SCRIPT_DIR/glm53-v17-hyperflare/pins.sh"
 source "$SCRIPT_DIR/hyperflare-workstation.sh"
 
 VARIANT="$(v17_resolve_variant "${VARIANT:-v16}")" || exit 2
-PREFILL="$(v17_resolve_prefill "${PREFILL:-rowshard}")" || exit 2
+PREFILL="$(v17_resolve_prefill "${PREFILL:-pipelined}")" || exit 2
 MODEL="$(hyperflare_variant_model "$VARIANT")"
 PROFILE="$(v17_profile "$VARIANT" "$PREFILL")"
 CONTAINER="$(v17_variant_container "$VARIANT")"
@@ -95,6 +98,9 @@ CORE="$(v17_receipt_core "$MODEL" "$PREFILL" <"$CORE_RECEIPT")" || {
   exit 1
 }
 ENTRY="$(sed -n 's/^entry=//p' "$CORE_RECEIPT")"
+# Informational (a label): where the core keeps the token embedding. A receipt from
+# before the host-embedding patch has no line, and its core keeps it on the device.
+EMBEDDING="$(sed -n 's/^embedding=//p' "$CORE_RECEIPT")"
 [[ "$ENTRY" == /flare-home/* && "$(v17_core_of_entry "$ENTRY")" == "$CORE" && -d "$FLARE_HOME${ENTRY#/flare-home}" ]] || {
   echo "error: core $CORE is not in the store at $FLARE_HOME${ENTRY#/flare-home}" >&2
   exit 1
@@ -139,9 +145,11 @@ docker run -d --init \
   --label "$V17_LABEL_HFI=$V17_HYPERFLARE_INFERENCE_COMMIT" \
   --label "$V17_LABEL_HFR=$V17_RECIPES_COMMIT" \
   --label "$V17_LABEL_FI=$V17_FLASHINFER_COMMIT" \
+  --label "$V17_LABEL_RP=$V17_RECIPES_PATCHES_DIGEST" \
   --label ai.peterstorm.inference.checkpoint="$CHECKPOINT" \
   --label ai.peterstorm.inference.package="$CORE" \
   --label ai.peterstorm.inference.prefill="$PREFILL" \
+  --label ai.peterstorm.inference.embedding="${EMBEDDING:-device}" \
   --label ai.peterstorm.inference.parallelism=tp2-dcp2 \
   --label ai.peterstorm.inference.speculation=mtp5-adaptive \
   --label ai.peterstorm.inference.scheduler="$SCHEDULER" \

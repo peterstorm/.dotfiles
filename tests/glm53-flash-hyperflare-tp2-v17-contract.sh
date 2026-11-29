@@ -4,7 +4,8 @@
 # v17 serves v16's two Hyperflare checkpoints (v16, nvidia/GLM-5.3-Flash-FP4-Local,
 # and uncensored, dealignai's converted) through upstream NVIDIA Hyperflare with
 # hyperflare-recipes PR #55 (row-sharded prefill) and FlashInfer PR #151 (its
-# kernels), in two prefill modes (rowshard, baseline).
+# kernels), in three prefill modes (pipelined, the default; rowshard; baseline),
+# with the image's one local recipes patch (the host embedding) pinned by digest.
 # The contract proves, without Docker or a GPU, that every source is pinned once
 # (glm53-v17-hyperflare/pins.sh) and checked by label everywhere it is used,
 # that the image re-locks the recipes onto those pins and verifies the result,
@@ -74,11 +75,19 @@ source "$PINS"
 contains "$V16_DL" 'REV="76348ddb2be2e35e39ecfc00e75dc07703f4f3d5"'
 # The signing key v17 pins is the one v16 pins (the export seeds v16's key).
 contains "$V16_RUN" "SIGNING_KEY_FINGERPRINT=\"$V17_SIGNING_KEY_FINGERPRINT\""
-# No script carries its own copy of a commit: the pins file is the only home.
+# No script carries its own copy of a commit or of the patch-set digest: the pins
+# file is the only home.
 for script in "$DOCKERFILE" "$BUILD" "$EXPORT" "$RUN" "$SWITCH"; do
-  for pin in "$HFI" "$HFR" "$FI"; do absent "$script" "$pin"; done
+  for pin in "$HFI" "$HFR" "$FI" "$V17_RECIPES_PATCHES_DIGEST"; do absent "$script" "$pin"; done
   absent "$script" "${HFI:0:8}"
 done
+# The patch set is the files beside the Dockerfile, pinned by digest.
+[ "$V17_RECIPES_PATCHES_DIR" = "$OVERLAY/patches/recipes" ] || fail "the patch set must live in the build context"
+[ "$(v17_patches_digest "$V17_RECIPES_PATCHES_DIR")" = "$V17_RECIPES_PATCHES_DIGEST" ] ||
+  fail "patches/recipes/ no longer matches V17_RECIPES_PATCHES_DIGEST; re-pin it in pins.sh"
+[ -f "$V17_RECIPES_PATCHES_DIR/0001-glm53-host-embedding.patch" ] || fail "the host-embedding patch is missing"
+grep -Fq "Applies to local-inference-lab/hyperflare-recipes $HFR." "$V17_RECIPES_PATCHES_DIR/0001-glm53-host-embedding.patch" ||
+  fail "the host-embedding patch must name the recipes commit it applies to"
 bash "$ROOT/tests/glm53-v17-hyperflare-unit.sh" >/dev/null || fail "pins.sh failed its unit tests"
 
 # --- image ---------------------------------------------------------------------------
@@ -89,11 +98,21 @@ grep -Eq '^FROM ghcr\.io/astral-sh/uv:0\.11\.29@sha256:[0-9a-f]{64} AS uv$' "$DO
 grep -Eq '^ARG RUSTUP_INIT_SHA256=[0-9a-f]{64}$' "$DOCKERFILE" || fail "rustup-init is not sha256-pinned"
 contains "$DOCKERFILE" 'echo "$RUSTUP_INIT_SHA256  /tmp/rustup-init" | sha256sum -c -'
 absent "$DOCKERFILE" 'sh.rustup.rs'
-# The three sources are required build arguments with no default to fall back on.
-for arg in HYPERFLARE_INFERENCE_COMMIT RECIPES_COMMIT FLASHINFER_COMMIT; do
+# The three sources and the patch-set digest are required build arguments with no
+# default to fall back on.
+for arg in HYPERFLARE_INFERENCE_COMMIT RECIPES_COMMIT FLASHINFER_COMMIT RECIPES_PATCHES_DIGEST; do
   grep -Eq "^ARG $arg\$" "$DOCKERFILE" || fail "ARG $arg must be declared without a default"
   contains "$BUILD" "--build-arg \"$arg=\$V17_"
 done
+# The patches: checked against the pin before the build and inside it, applied with
+# --check first, in name order, and the patched parameter is proven present.
+contains "$BUILD" '[ "$(v17_patches_digest "$V17_RECIPES_PATCHES_DIR")" = "$V17_RECIPES_PATCHES_DIGEST" ]'
+contains "$DOCKERFILE" 'COPY patches/recipes/ /tmp/recipes-patches/'
+contains "$DOCKERFILE" 'test "$(LC_ALL=C cat -- /tmp/recipes-patches/*.patch | sha256sum | cut -d'"' '"' -f1)" = "$RECIPES_PATCHES_DIGEST"'
+contains "$DOCKERFILE" 'git apply --check "$patch" && git apply "$patch"'
+contains "$DOCKERFILE" "'host_embedding' in f"
+grep -Fq "grep -Eqx '[0-9a-f]{64}' <<<\"\$RECIPES_PATCHES_DIGEST\"" "$DOCKERFILE" ||
+  fail "the Dockerfile must refuse a patch digest that is not a sha256"
 contains "$DOCKERFILE" "grep -Eqx '[0-9a-f]{40}'"
 contains "$DOCKERFILE" 'test "$(git rev-parse HEAD)" = "$HYPERFLARE_INFERENCE_COMMIT"'
 contains "$DOCKERFILE" 'test "$(git rev-parse HEAD)" = "$RECIPES_COMMIT"'
@@ -120,7 +139,7 @@ contains "$BUILD" 'MIN_FREE_GIB="${MIN_FREE_GIB:-30}"'
 # flare (Rust) finds its store via getpwuid, the exporter (Python) via $HOME.
 contains "$DOCKERFILE" 'usermod -d /flare-home ubuntu'
 contains "$DOCKERFILE" 'liburing-dev ninja-build'
-for label in hyperflare-commit recipes-commit flashinfer-commit; do
+for label in hyperflare-commit recipes-commit flashinfer-commit recipes-patches; do
   contains "$DOCKERFILE" "ai.peterstorm.inference.$label=\$"
 done
 for script in "$BUILD" "$EXPORT" "$RUN"; do
@@ -130,7 +149,20 @@ done
 
 # --- export --------------------------------------------------------------------------
 contains "$EXPORT" 'VARIANT="$(v17_resolve_variant "${VARIANT:-v16}")" || exit 2'
-contains "$EXPORT" 'PREFILL="$(v17_resolve_prefill "${PREFILL:-rowshard}")" || exit 2'
+# pipelined is the default: full rowshard does not export at TP2 on 96 GB GPUs.
+for script in "$EXPORT" "$RUN" "$SWITCH"; do
+  contains "$script" 'PREFILL="$(v17_resolve_prefill "${PREFILL:-pipelined}")" || exit 2'
+  absent "$script" '${PREFILL:-rowshard}'
+done
+# The embedding placement: host by default, its flag from pins.sh, recorded in the
+# receipt and labelled on the container.
+contains "$EXPORT" 'EMBEDDING="$(v17_resolve_embedding "${EMBEDDING:-host}")" || exit 2'
+contains "$EXPORT" 'mapfile -t EMBEDDING_FLAGS < <(v17_embedding_flags "$EMBEDDING")'
+contains "$EXPORT" '${EMBEDDING_FLAGS[@]+"${EMBEDDING_FLAGS[@]}"}'
+contains "$EXPORT" 'embedding=%s'
+contains "$RUN" "EMBEDDING=\"\$(sed -n 's/^embedding=//p' \"\$CORE_RECEIPT\")\""
+contains "$RUN" '--label ai.peterstorm.inference.embedding="${EMBEDDING:-device}"'
+contains "$RUN" '--label "$V17_LABEL_RP=$V17_RECIPES_PATCHES_DIGEST"'
 contains "$EXPORT" 'MODEL="$(hyperflare_variant_model "$VARIANT")"'
 # A built variant is gated on its build receipt, the downloaded one on --verify.
 contains "$EXPORT" 'if BUILD_RECEIPT="$(hyperflare_variant_build_receipt "$VARIANT")"; then'

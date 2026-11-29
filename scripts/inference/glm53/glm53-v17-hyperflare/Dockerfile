@@ -11,7 +11,8 @@
 #
 # Every source is a required build argument, passed by
 # build-glm53-flash-hyperflare-tp2-v17-image.sh from glm53-v17-hyperflare/pins.sh
-# and recorded as a label the export and run scripts check. Base images are
+# and recorded as a label the export and run scripts check; so is the digest of the
+# local recipes patches (patches/recipes/) applied over the recipes commit. Base images are
 # pinned by digest, Python dependencies by the recipes' uv.lock re-locked onto
 # the pinned git sources (asserted below), Rust dependencies by Cargo.lock
 # (--locked), rustc by version and rustup-init by version and sha256.
@@ -79,12 +80,27 @@ RUN --mount=type=tmpfs,target=/tmp/cargo-target --mount=type=tmpfs,target=/opt/c
     && install -Dm755 /tmp/cargo-target/release/flare /usr/local/bin/flare \
     && flare --version
 
-# The recipes at PR #55's head.
+# The recipes at the pinned commit.
 WORKDIR /opt/hyperflare-recipes
 RUN git init -q . \
     && git fetch -q --depth 1 https://github.com/local-inference-lab/hyperflare-recipes.git "$RECIPES_COMMIT" \
     && git checkout -q FETCH_HEAD \
     && test "$(git rev-parse HEAD)" = "$RECIPES_COMMIT"
+
+# The profile's local patches (patches/recipes/, pins.sh says what each is), applied
+# in name order after their bytes match the pinned digest. --check first, so a patch
+# that no longer fits the pinned commit fails the build instead of applying in part.
+# The ARG is declared here, not with the commits: a build argument keys the cache of
+# every later RUN, and the flare build above must not rebuild for a patch change.
+ARG RECIPES_PATCHES_DIGEST
+COPY patches/recipes/ /tmp/recipes-patches/
+RUN { grep -Eqx '[0-9a-f]{64}' <<<"$RECIPES_PATCHES_DIGEST" \
+      || { echo "build argument RECIPES_PATCHES_DIGEST must be a sha256 (use build-glm53-flash-hyperflare-tp2-v17-image.sh)" >&2; exit 1; }; } \
+    && test "$(LC_ALL=C cat -- /tmp/recipes-patches/*.patch | sha256sum | cut -d' ' -f1)" = "$RECIPES_PATCHES_DIGEST" \
+    && for patch in /tmp/recipes-patches/*.patch; do \
+         git apply --check "$patch" && git apply "$patch" || exit 1; \
+       done \
+    && rm -rf /tmp/recipes-patches
 
 # Re-lock onto the pinned sources. The recipes' own lock resolves ignition (and
 # with it heliopause, a path dependency inside hyperflare-inference) to a commit
@@ -134,7 +150,7 @@ RUN --mount=type=tmpfs,target=/tmp/uv-cache --mount=type=tmpfs,target=/tmp/cargo
 # `.venv/bin/ignition export --help`, then refused the first export with "no model
 # recipes are registered in this CLI" (2026-11-29).
 RUN .venv/bin/python -c "import flashinfer.experimental.b12x.sequence.kda_prefill as k; k.segment_summarize; k.segment_finalize" \
-    && .venv/bin/python -c "import dataclasses as d; from hyperflare_recipes.recipes.glm53.recipe import Glm53Parameters as P; f = {x.name for x in d.fields(P)}; assert {'row_shard_prefill', 'row_shard_attention'} <= f, sorted(f)" \
+    && .venv/bin/python -c "import dataclasses as d; from hyperflare_recipes.recipes.glm53.recipe import Glm53Parameters as P; f = {x.name for x in d.fields(P)}; assert {'row_shard_prefill', 'row_shard_attention'} <= f, sorted(f); assert 'host_embedding' in f, sorted(f)" \
     && .venv/bin/python -c "from hyperflare_recipes.recipes import recipes; n = {getattr(r, 'name', str(r)) for r in recipes()}; assert 'glm53' in n, sorted(n)" \
     && .venv/bin/python -m hyperflare_recipes.cli export --help >/dev/null
 
@@ -150,4 +166,5 @@ LABEL ai.peterstorm.inference.profile=glm53-flash-hyperflare-tp2-v17 \
       ai.peterstorm.inference.hyperflare-commit=$HYPERFLARE_INFERENCE_COMMIT \
       ai.peterstorm.inference.recipes-commit=$RECIPES_COMMIT \
       ai.peterstorm.inference.flashinfer-commit=$FLASHINFER_COMMIT \
+      ai.peterstorm.inference.recipes-patches=$RECIPES_PATCHES_DIGEST \
       ai.peterstorm.inference.cuda=13.1.1
