@@ -99,27 +99,41 @@ v17_image_matches_pins() {
   fi
 }
 
-# The two prefill modes a v17 core is exported in. Each is its own core and
+# The three prefill modes a v17 core is exported in. Each is its own core and
 # receipt, so the A/B is the same image, checkpoint and capacities with only the
 # prefill path changed:
-#   rowshard  PR #55: --row-shard-prefill --row-shard-attention with 12288-token
-#             chunks. Over PCIe (this box) row-sharded attention engages only for
-#             prefill graphs of 12288+ tokens (glm53/stack.py
-#             ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE; 4096 and 8192 are RoCE's), and
-#             12288 is the size the PR was validated at; smaller chunks would
-#             silently keep head-sharded attention
-#   baseline  upstream's default: head-sharded prefill, 4096-token chunks (what
-#             would be served otherwise; the chunk size is part of the comparison)
-V17_PREFILL_MODES=(rowshard baseline)
+#   rowshard   PR #55: --row-shard-prefill --row-shard-attention with 12288-token
+#              chunks. Over PCIe (this box) row-sharded attention engages only for
+#              prefill graphs of 12288+ tokens (glm53/stack.py
+#              ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE; 4096 and 8192 are RoCE's), and
+#              12288 is the size the PR was validated at; smaller chunks would
+#              silently keep head-sharded attention. It also loads replicated
+#              attention weights and a chunk-sized RowShardExchangeScratch on every
+#              rank, which upstream sized at TP4 (the only GLM shape it qualifies):
+#              at TP2, with the embedding and vision tower in VRAM, the export runs
+#              out of device memory (2026-11-29; the runbook has the numbers)
+#   pipelined  --row-shard-prefill alone, 8192-token chunks: each prefill graph
+#              splits into two halves whose reduce-scatter/all-gather overlap the
+#              other half's compute (stack.py _prefill_pipelined; the PCIe MoE
+#              reserves 8 SMs for it). No attention replicas and no exchange
+#              scratch, so it fits where rowshard does not; 8192 keeps the chunk
+#              below the row-sharded attention threshold and splits into TP2 halves
+#              of whole 128-row tiles
+#   baseline   upstream's default: head-sharded prefill, 4096-token chunks (what
+#              would be served otherwise; the chunk size is part of the comparison)
+V17_PREFILL_MODES=(rowshard pipelined baseline)
 
-# The smallest prefill graph that runs row-sharded attention over PCIe (PR #55).
+# The smallest prefill graph that runs row-sharded attention over PCIe (PR #55),
+# and the smallest that pipelines (glm53/stack.py PIPELINED_PREFILL_TOKENS).
 V17_ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE=12288
+V17_PIPELINED_PREFILL_MIN_TOKENS=2048
 
 # v17_prefill_chunk MODE: the prefill chunk size the mode exports with; status 1
 # for an unknown mode. Pure.
 v17_prefill_chunk() {
   case "$1" in
     rowshard) echo "$V17_ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE" ;;
+    pipelined) echo 8192 ;;
     baseline) echo 4096 ;;
     *) return 1 ;;
   esac
@@ -130,6 +144,7 @@ v17_prefill_chunk() {
 v17_prefill_flags() {
   case "$1" in
     rowshard) printf '%s\n' --row-shard-prefill --row-shard-attention ;;
+    pipelined) printf '%s\n' --row-shard-prefill ;;
     baseline) ;;
     *) return 1 ;;
   esac

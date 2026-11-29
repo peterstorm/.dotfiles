@@ -46,12 +46,21 @@ for pin in "$HFI" "$HFR" "$FI"; do
 done
 
 # --- prefill modes ----------------------------------------------------------------
-check "the modes are rowshard and baseline" '[ "${V17_PREFILL_MODES[*]}" = "rowshard baseline" ]'
+check "the modes are rowshard, pipelined and baseline" '[ "${V17_PREFILL_MODES[*]}" = "rowshard pipelined baseline" ]'
 check "rowshard exports 12288-token chunks" '[ "$(v17_prefill_chunk rowshard)" = 12288 ]'
+check "pipelined exports 8192-token chunks" '[ "$(v17_prefill_chunk pipelined)" = 8192 ]'
 check "baseline exports upstream's 4096-token chunks" '[ "$(v17_prefill_chunk baseline)" = 4096 ]'
 check "rowshard adds both row-shard flags" \
   '[ "$(v17_prefill_flags rowshard | paste -sd" ")" = "--row-shard-prefill --row-shard-attention" ]'
+check "pipelined adds only --row-shard-prefill" '[ "$(v17_prefill_flags pipelined | paste -sd" ")" = "--row-shard-prefill" ]'
 check "baseline adds no flags" '[ -z "$(v17_prefill_flags baseline)" ]'
+# glm53/stack.py _prefill_pipelined: a graph pipelines when it has >= 2048 tokens
+# split into two halves of whole 128-row tiles per rank (tokens % (2*128*TP) == 0).
+check "pipelined chunks reach the pipelined prefill minimum" '(( $(v17_prefill_chunk pipelined) >= V17_PIPELINED_PREFILL_MIN_TOKENS ))'
+check "the pipelined minimum is stack.py's 2048" '[ "$V17_PIPELINED_PREFILL_MIN_TOKENS" = 2048 ]'
+check "pipelined chunks split into TP2 halves of whole tiles" '(( $(v17_prefill_chunk pipelined) % (2 * 128 * 2) == 0 ))'
+check "pipelined chunks stay below row-sharded attention, so it never engages" \
+  '(( $(v17_prefill_chunk pipelined) < V17_ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE ))'
 check "rowshard chunks reach PR #55's PCIe row-sharded attention threshold" '(( $(v17_prefill_chunk rowshard) >= V17_ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE ))'
 check "the PCIe threshold is PR #55's 12288" '[ "$V17_ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE" = 12288 ]'
 check "rowshard chunks fit the quarter-MLP prefill shape at TP2" '(( $(v17_prefill_chunk rowshard) % (4 * 128 * 2) == 0 ))'
@@ -60,7 +69,7 @@ for bogus in "" ROWSHARD row-shard v16 "rowshard " ../rowshard; do
   check "unknown mode '$bogus' has no flags" '! v17_prefill_flags "$bogus" >/dev/null 2>&1'
   status=0; out="$(v17_resolve_prefill "$bogus" 2>&1 >/dev/null)" || status=$?
   check "resolve refuses '$bogus' with status 2" '[ "$status" = 2 ]'
-  check "resolve names the known modes for '$bogus'" '[[ "$out" == *"known: rowshard baseline"* ]]'
+  check "resolve names the known modes for '$bogus'" '[[ "$out" == *"known: rowshard pipelined baseline"* ]]'
 done
 for mode in "${V17_PREFILL_MODES[@]}"; do
   check "resolve returns known mode $mode" '[ "$(v17_resolve_prefill "$mode")" = "$mode" ]'
