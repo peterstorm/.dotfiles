@@ -8,7 +8,8 @@
 # Every input is pinned: base images by digest, the fork by full commit,
 # Python deps by the fork's uv.lock (--locked), Rust deps by Cargo.lock
 # (--locked), rustc by version, rustup-init by version and sha256. The FlashInfer patches are the fork's own
-# tp3-patches/, byte-identical (git blob ids) to the recipe folder's copy.
+# tp3-patches/, byte-identical (git blob ids) to the recipe folder's copy, plus one
+# fix of this profile's own: FlashInfer #113 (flashinfer-patches/).
 FROM ghcr.io/astral-sh/uv:0.11.29@sha256:eb2843a1e56fd9e30c7276ce1a52cba86e64c7b385f5e3279a0e08e02dd058fc AS uv
 
 FROM nvidia/cuda:13.1.1-devel-ubuntu24.04@sha256:9cf8694a27722418a1f175d90f85d5afb5a728fd4a9907d7f0565efecfa14d32
@@ -56,9 +57,17 @@ RUN cargo build --locked --release --manifest-path flare-cli/Cargo.toml \
 
 # EXPORT.md step 2: FlashInfer patches into the venv, then the b12x overlay
 # (built from the patched copy; at two GPUs it compiles upstream's push gather).
+# After the fork's tp3-patches, this profile's one FlashInfer fix (flashinfer-patches/:
+# #113, the GLM DCP decode-pool negative-slot write, 2026-11-29), so the overlay is
+# built from a copy that has it; the grep proves the overlay flare loads carries it.
+# The COPY sits here, not earlier, so the uv and cargo layers above stay cached.
+COPY flashinfer-patches/ /tmp/flashinfer-patches/
 RUN SP="$(.venv/bin/python -c 'import flashinfer, pathlib; print(pathlib.Path(flashinfer.__file__).parents[1])')" \
     && for p in tp3-patches/*.patch; do patch -p1 --forward -d "$SP" < "$p"; done \
+    && for p in /tmp/flashinfer-patches/*.patch; do patch -p1 --forward -d "$SP" < "$p"; done \
+    && rm -rf /tmp/flashinfer-patches \
     && bash tp3-tools/make-b12x-overlay.sh /opt/flare/.b12x-overlay \
+    && grep -Fq "Validate the slot before converting it" /opt/flare/.b12x-overlay/b12x_tree/attention/dsa_indexer/_glm_pool_kernels.py \
     && .venv/bin/ignition export --help >/dev/null
 
 # Export-time JIT prerequisites the recipe's Ubuntu host had and this image did
@@ -85,4 +94,5 @@ RUN apt-get update \
 
 LABEL ai.peterstorm.inference.profile=glm53-flash-hyperflare-tp2-v16 \
       ai.peterstorm.inference.hyperflare-commit=$FORK_COMMIT \
+      ai.peterstorm.inference.flashinfer-fixes=fi113 \
       ai.peterstorm.inference.cuda=13.1.1

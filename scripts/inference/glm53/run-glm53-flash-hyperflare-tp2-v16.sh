@@ -37,8 +37,11 @@ source "$SCRIPT_DIR/../shared/inference-profile-catalog.sh"
 # shellcheck source=scripts/inference/glm53/hyperflare-variants.sh
 source "$SCRIPT_DIR/hyperflare-variants.sh"
 
-IMAGE="peterstorm/glm53-hyperflare:ac9136b-cu131"
+IMAGE="peterstorm/glm53-hyperflare:ac9136b-fi113-cu131"
 HYPERFLARE_COMMIT="ac9136b02c7c523f12d6e628e9d94f41006312ea"
+# FlashInfer #113 (the GLM DCP decode-pool negative-slot write) is compiled into
+# the package, so a package exported before it is refused, not served.
+FLASHINFER_FIXES="fi113"
 CHECKPOINT="nvidia/GLM-5.3-Flash-FP4-Local@76348ddb2be2e35e39ecfc00e75dc07703f4f3d5"
 # MODEL is the checkpoint directory Hyperflare exported (and its model name), derived from VARIANT.
 VARIANT="${VARIANT:-v16}"
@@ -73,13 +76,18 @@ esac
   exit 2
 }
 
-label="$(docker image inspect "$IMAGE" \
-  --format '{{index .Config.Labels "ai.peterstorm.inference.hyperflare-commit"}}' 2>/dev/null)" || {
+labels="$(docker image inspect "$IMAGE" \
+  --format '{{index .Config.Labels "ai.peterstorm.inference.hyperflare-commit"}} {{index .Config.Labels "ai.peterstorm.inference.flashinfer-fixes"}}' 2>/dev/null)" || {
   echo "error: image $IMAGE is absent; run scripts/inference/glm53/build-glm53-flash-hyperflare-tp2-v16-image.sh" >&2
   exit 1
 }
+read -r label fixes <<<"$labels"
 [ "$label" = "$HYPERFLARE_COMMIT" ] || {
   echo "error: image $IMAGE was built from $label, expected $HYPERFLARE_COMMIT" >&2
+  exit 1
+}
+[ "$fixes" = "$FLASHINFER_FIXES" ] || {
+  echo "error: image $IMAGE carries FlashInfer fixes '${fixes:-<none>}', expected $FLASHINFER_FIXES" >&2
   exit 1
 }
 
@@ -92,6 +100,11 @@ label="$(docker image inspect "$IMAGE" \
 PACKAGE="$(sed -n 's/^package=//p' "$PACKAGE_RECEIPT")"
 [[ "$PACKAGE" =~ ^"$MODEL"@gb202-tp2-[0-9]+$ ]] || {
   echo "error: package receipt names '$PACKAGE', expected $MODEL@gb202-tp2-<timestamp>" >&2
+  exit 1
+}
+PACKAGE_FIXES="$(sed -n 's/^flashinfer_fixes=//p' "$PACKAGE_RECEIPT")"
+[ "$PACKAGE_FIXES" = "$FLASHINFER_FIXES" ] || {
+  echo "error: package $PACKAGE was exported with FlashInfer fixes '${PACKAGE_FIXES:-<none>}', expected $FLASHINFER_FIXES; re-export it with VARIANT=$VARIANT scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v16.sh" >&2
   exit 1
 }
 # The fork stores exports as "cores" (config key core_cache; EXPORT.md's
@@ -178,6 +191,7 @@ docker run -d --init \
   --label ai.peterstorm.inference.profile="$NAME" \
   --label ai.peterstorm.inference.engine=hyperflare \
   --label ai.peterstorm.inference.hyperflare-commit="$HYPERFLARE_COMMIT" \
+  --label ai.peterstorm.inference.flashinfer-fixes="$FLASHINFER_FIXES" \
   --label ai.peterstorm.inference.checkpoint="$CHECKPOINT_LABEL" \
   --label ai.peterstorm.inference.package="$PACKAGE" \
   --label ai.peterstorm.inference.parallelism=tp2-dcp2 \

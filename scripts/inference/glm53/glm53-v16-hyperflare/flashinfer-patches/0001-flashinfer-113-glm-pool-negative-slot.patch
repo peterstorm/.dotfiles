@@ -1,0 +1,41 @@
+FlashInfer #113 (local-inference-lab/flashinfer, merged 2026-11-18 as 482f29a8),
+kernel half only: "Fix GLM decode pooling writes for negative main-cache slots".
+
+_decode_update_kernel converted a main-cache slot to a packed pool address before
+checking it, and the conversion maps -1 (no slot) to page 0: an empty decode row
+wrote its pooled index block into page 0 of the GLM DCP decode pool. The fix
+validates the slot first. v16's FlashInfer (the fork's b12x base 85ea6e76) predates
+it. Applied with patch -p1 from site-packages after the fork's tp3-patches/, before
+the b12x overlay is built from that copy. The PR's other half is a test file
+(tests/experimental/b12x/attention/test_glm_pool.py), which the installed package
+does not ship.
+
+diff --git a/flashinfer/experimental/b12x/attention/dsa_indexer/_glm_pool_kernels.py b/flashinfer/experimental/b12x/attention/dsa_indexer/_glm_pool_kernels.py
+index 82e86314949..a9f0901b373 100644
+--- a/flashinfer/experimental/b12x/attention/dsa_indexer/_glm_pool_kernels.py
++++ b/flashinfer/experimental/b12x/attention/dsa_indexer/_glm_pool_kernels.py
+@@ -161,7 +161,10 @@ def _decode_update_kernel(
+             gate + row * gate_stride_0 + dim, mask=dim_mask, other=0.0
+         ).to(tl.float32)
+         cache_location = tl.load(slot_mapping + row).to(tl.int64)
++        # Validate the slot before converting it: the conversion maps -1 to page 0.
++        write_pool = (cache_location >= 0) & (state_slot >= 0)
+         if PACKED_MAIN_SLOTS:
++            write_pool &= position % POOL_SIZE == POOL_SIZE - 1
+             parent_page = cache_location // model_block_size
+             model_page_offset = cache_location - parent_page * model_block_size
+             pool_offset = model_page_offset // POOL_SIZE
+@@ -170,13 +173,6 @@ def _decode_update_kernel(
+             cache_location = (
+                 parent_page * parent_stride_pages + child_page
+             ) * PAGE_SIZE + child_offset
+-            write_pool = (
+-                (position % POOL_SIZE == POOL_SIZE - 1)
+-                & (cache_location >= 0)
+-                & (state_slot >= 0)
+-            )
+-        else:
+-            write_pool = (cache_location >= 0) & (state_slot >= 0)
+         pool_mask = (dim < HEAD_DIM) & write_pool
+         maximum = tl.full((BLOCK_D,), -float("inf"), tl.float32)
+         for slot in tl.static_range(0, POOL_SIZE):

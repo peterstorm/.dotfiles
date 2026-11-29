@@ -13,7 +13,14 @@
 # (~/.cache/flare/cores), the shared kernel-tuning cache
 # (~/.cache/flare/kernels), FlashInfer/Triton JIT caches and the local
 # package-signing key (~/.config/flare) survive between export and serve;
-# brrr-ext/ keeps the torch extension builds.
+# brrr-ext/ keeps the torch extension builds. The checkpoints are read from
+# CKPT_ROOT (default ROOT_HOST); since 2026-11-29 they live on the second NVMe,
+# so exports there pass CKPT_ROOT=/models/nvme2/glm53-hyperflare.
+#
+# The image is the fork's plus FlashInfer #113 (the GLM DCP decode-pool
+# negative-slot write); the kernel is compiled into the package, so the receipt
+# records the fixes it was exported with and the run script refuses a package
+# exported without them.
 #
 # Requires both GPUs idle (stop the serving profile first; this script never
 # stops anything). Export at the power limit you serve with: kernel tuning
@@ -32,15 +39,17 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/inference/glm53/hyperflare-variants.sh
 source "$SCRIPT_DIR/hyperflare-variants.sh"
-IMAGE="peterstorm/glm53-hyperflare:ac9136b-cu131"
+IMAGE="peterstorm/glm53-hyperflare:ac9136b-fi113-cu131"
 HYPERFLARE_COMMIT="ac9136b02c7c523f12d6e628e9d94f41006312ea"
+FLASHINFER_FIXES="fi113"
 RECIPE_EXPORT="$SCRIPT_DIR/glm53-v16-hyperflare/export-glm-tp2.sh"
 RECIPE_EXPORT_BLOB="f2bcc006e3b63c0add107396bfe8f85f4832e502"
 ROOT_HOST="${ROOT_HOST:-/models/glm53-hyperflare}"
+CKPT_ROOT="${CKPT_ROOT:-$ROOT_HOST}"
 # MODEL is the checkpoint directory, which Hyperflare also uses as the model name.
 VARIANT="${VARIANT:-v16}"
 MODEL="$(hyperflare_resolve_model "$VARIANT")" || exit 2
-CKPT_HOST="$ROOT_HOST/$MODEL"
+CKPT_HOST="$CKPT_ROOT/$MODEL"
 FLARE_HOME="$ROOT_HOST/flare-home"
 BRRR_EXT="$ROOT_HOST/brrr-ext"
 NAME="glm53-flash-hyperflare-tp2-$VARIANT-export"
@@ -64,13 +73,15 @@ if BUILD_RECEIPT="$(hyperflare_variant_build_receipt "$VARIANT")"; then
   [ -r "$CKPT_HOST/config.json" ] && [ -r "$CKPT_HOST/$BUILD_RECEIPT" ] \
     || die "no built checkpoint (config.json + $BUILD_RECEIPT) at $CKPT_HOST"
 else
-  "$SCRIPT_DIR/download-glm53-flash-hyperflare-tp2-v16-checkpoint.sh" --verify
+  ROOT_HOST="$CKPT_ROOT" "$SCRIPT_DIR/download-glm53-flash-hyperflare-tp2-v16-checkpoint.sh" --verify
 fi
 
-label="$(docker image inspect "$IMAGE" \
-  --format '{{index .Config.Labels "ai.peterstorm.inference.hyperflare-commit"}}' 2>/dev/null)" \
+labels="$(docker image inspect "$IMAGE" \
+  --format '{{index .Config.Labels "ai.peterstorm.inference.hyperflare-commit"}} {{index .Config.Labels "ai.peterstorm.inference.flashinfer-fixes"}}' 2>/dev/null)" \
   || die "image $IMAGE is absent; run build-glm53-flash-hyperflare-tp2-v16-image.sh"
+read -r label fixes <<<"$labels"
 [ "$label" = "$HYPERFLARE_COMMIT" ] || die "image $IMAGE was built from $label, expected $HYPERFLARE_COMMIT"
+[ "$fixes" = "$FLASHINFER_FIXES" ] || die "image $IMAGE carries FlashInfer fixes '${fixes:-<none>}', expected $FLASHINFER_FIXES"
 
 mapfile -t used < <(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits)
 [ "${#used[@]}" -eq 2 ] || die "expected two GPUs, found ${#used[@]}"
@@ -87,7 +98,7 @@ docker run --rm --name "$NAME" \
   --security-opt seccomp=unconfined \
   --user "$(id -u):$(id -g)" \
   -e HOME=/flare-home -e CUDA_HOME=/usr/local/cuda \
-  -e CKPT=/ckpt/$MODEL -e VISION="$VISION" -e CONC="$CONC" \
+  -e CKPT="/ckpt/$MODEL" -e VISION="$VISION" -e CONC="$CONC" \
   -v "$CKPT_HOST:/ckpt/$MODEL:ro" \
   -v "$FLARE_HOME:/flare-home" \
   -v "$BRRR_EXT:/opt/flare/.brrr-ext" \
@@ -102,7 +113,7 @@ entry="$(sed -nE "s|^Exported cache entry: .*/($MODEL/gb202-tp2-[0-9]+)$|\1|p" "
 package="${entry%%/*}@${entry##*/}"
 plan_line="$(grep -E 'Plan cache\.|Graph catalog' "$LOG" | tail -2 | tr '\n' ' ')"
 tmp="$(mktemp "$ROOT_HOST/.package-$VARIANT.XXXXXX")"
-printf 'model=%s\npackage=%s\nhyperflare_commit=%s\nvision=%s\nconc=%s\nexported_at=%s\nlog=%s\nplan=%s\n' \
-  "$MODEL" "$package" "$HYPERFLARE_COMMIT" "$VISION" "$CONC" "$(date -Is)" "$LOG" "$plan_line" >"$tmp"
+printf 'model=%s\npackage=%s\nhyperflare_commit=%s\nflashinfer_fixes=%s\nvision=%s\nconc=%s\nexported_at=%s\nlog=%s\nplan=%s\n' \
+  "$MODEL" "$package" "$HYPERFLARE_COMMIT" "$FLASHINFER_FIXES" "$VISION" "$CONC" "$(date -Is)" "$LOG" "$plan_line" >"$tmp"
 mv -f "$tmp" "$PACKAGE_RECEIPT"
 echo "PACKAGE OK: $package — receipt $PACKAGE_RECEIPT"
