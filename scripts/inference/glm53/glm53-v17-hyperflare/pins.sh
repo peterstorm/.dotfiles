@@ -211,7 +211,9 @@ v17_prefill_flags() {
 
 # v17_prefill_capacity MODE: "VISION CONC", the image input (1 or 0) and slot count
 # the mode exports at unless VISION/CONC say otherwise; status 1 for an unknown mode.
-# rowshard fits TP2 on 96 GB GPUs only text-only at four slots. Pure.
+# rowshard fits TP2 on 96 GB GPUs only text-only at four slots: at CONC=5, 6 and 8
+# sequence.kda_prefill.segment has no configuration within the 304 MiB tuning
+# scratch the headroom patch leaves (measured 2026-11-29). Pure.
 v17_prefill_capacity() {
   case "$1" in
     rowshard) echo "0 4" ;;
