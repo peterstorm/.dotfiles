@@ -39,8 +39,8 @@ the container label `ai.peterstorm.inference.served-model` is what the switcher 
 | `hf-1017-mtp/` | DeepSeek's released MTP shards (the DSpark head: `model-00044/45/46-of-00048`) + tokenizer | DSpark input; drafts are verified so any head in this layout only changes speed |
 | `baseline/maya-expert-profile.bin` | the expert-profile prior for the RAM tier | built from real Maya traffic (`tools/expert-profile`) |
 | `native/serve/` | rewritten-at-launch `ds4-native.json` config, tokenizer export, engine log | the config is generated, hand-edits are lost |
-| `native/bin/` | `ds4n-serve-<commit>` + `.commit` stamp; `ds4n-engram-copy-<commit>` when `ENGRAM` is set | produced by `--install` |
-| `ENGRAM` (off `/models/ds41`) | optional Engram copy: the GGUF's two Engram tables (~190 GiB), in a file or on a partition of its own. Here a file on the second NVMe, `/models/nvme2/ds41/engram.ds4n`, beside the Store replica (that drive is one XFS partition; O_DIRECT skips the page cache either way) | written by `--write-engram`; checked against the GGUF by the engine at every load and by `--preflight` |
+| `native/bin/` | `ds4n-serve-<commit>` + `.commit` stamp; `ds4n-engram-copy-<commit>` when `ENGRAM` is set (the default while `/models/nvme2` is mounted) | produced by `--install` |
+| `ENGRAM` (off `/models/ds41`) | the Engram copy: the GGUF's two Engram tables (188.8 GiB), in a file or on a partition of its own. Served by default from a file on the second NVMe, `/models/nvme2/ds41/engram.ds4n`, beside the Store replica (that drive is one XFS partition; O_DIRECT skips the page cache either way) | written by `--write-engram` (2026-11-29: 315 s); checked against the GGUF by the engine at every load and by `--preflight` |
 
 ## Operating
 
@@ -52,9 +52,9 @@ scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh --preflight 
 scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh --install     # build engine + server at pinned commits
 scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh --launch      # gated launch + acceptance
 scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh --stop
-# Engram copy, once per drive (the engine pin must have it; GPUs not needed):
-ENGRAM=/models/nvme2/ds41/engram.ds4n scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh --install
-ENGRAM=/models/nvme2/ds41/engram.ds4n scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh --write-engram
+# Engram copy, once per drive (GPUs not needed; ENGRAM defaults to /models/nvme2/ds41/engram.ds4n):
+scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh --write-engram
+ENGRAM= scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh --launch   # rows from the GGUF instead
 ```
 
 - **Gates (fail closed):** image present, `/models/ds41` mounted, Maya commit in history + `.venv`,
@@ -70,7 +70,11 @@ ENGRAM=/models/nvme2/ds41/engram.ds4n scripts/inference/deepseek/ds41-1017-nativ
   (K=V engine experiments, passed through).
   - `STORE_REPLICAS`: copies of `experts.ds4n` on other drives, as absolute paths.
   - `REPLICA_DEPTH`: only with replicas.
-  - `ENGRAM`: the Engram copy (a partition or a file; empty means the rows come from the GGUF).
+  - `ENGRAM`: the Engram copy, a partition or a file. Unset takes `/models/nvme2/ds41/engram.ds4n`
+    while that drive is mounted (otherwise a warning, and rows from the GGUF); empty means the rows
+    come from the GGUF. Measured 2026-11-29 with the replicas on: a fresh 60K prompt 19.2 → 11.1 s
+    (+70 %), real text +6.5 %, decode unchanged, outputs bit-identical (ds4-native
+    `docs/bench/engram-copy/2026-11-29-report.md`).
 
   The preflight refuses an `ENGRAM` that is any of these:
   - relative;

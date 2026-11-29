@@ -55,8 +55,10 @@ source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
 source "$SCRIPT_DIR/../../shared/inference-store-replicas.sh"
 
 IMAGE="ds4-native-dev:2"
-# 3583e5a (2026-11-24): d3274aa (served from 2026-11-16) plus Store replicas and nothing else on DS4.1's side.
-DS4N_COMMIT="${DS4N_COMMIT:-3583e5aee75d756298f15e73a2f9fd6a12e732b8}"
+# 0023a8f (2026-11-25, merged 2026-11-29 as c9eba3a): 3583e5a (Store replicas, served from 2026-11-24)
+# plus the Engram copy (--engram, ds4n-engram-copy) and nothing else on DS4.1's side. Benched
+# 2026-11-29 (ds4-native docs/bench/engram-copy): outputs bit-identical, fresh 60K prefill +70 %.
+DS4N_COMMIT="${DS4N_COMMIT:-0023a8fa2a29274e0f04468a2e1164666da6b8ad}"
 DS4N_SRC="${DS4N_SRC:-$HOME/dev/ds4-native}"
 MAYA_COMMIT="b3fa99ec244e7885ec04ef456eac0d52474dba95"
 MODELS_DIR="${MODELS_DIR:-/models/ds41}"
@@ -128,8 +130,19 @@ GGUF="$MODELS_DIR/engram/DeepSeek-V4.1-Flash-1017-MXFP4.gguf"
 # --write-engram writes the copy once, using the pinned engine's ds4n-engram-copy (ENGRAM_TOOL,
 # which --install builds when ENGRAM is set). Both the engine at each load and --preflight check
 # it against the GGUF: the header, the size, and sampled rows.
-# Empty: the rows come from the GGUF.
-ENGRAM="${ENGRAM:-}"
+# Measured 2026-11-29 with the replicas on: a fresh 60K prompt 19.2 -> 11.1 s (+70 %), real text
+# +6.5 %, decode unchanged, every output bit-identical (ds4-native docs/bench/engram-copy).
+# As with STORE_REPLICAS: unset takes the desktop's copy, but only while the second drive is mounted
+# (nofail: without it the launch warns and reads rows from the GGUF); ENGRAM, once set, is what is
+# served (empty: rows from the GGUF), and a copy it names must exist and check.
+if [ -z "${ENGRAM+set}" ]; then
+  if mountpoint -q /models/nvme2 2>/dev/null; then
+    ENGRAM=/models/nvme2/ds41/engram.ds4n
+  else
+    echo "warning: /models/nvme2 is not mounted; Engram rows from the GGUF (default copy: /models/nvme2/ds41/engram.ds4n)" >&2
+    ENGRAM=
+  fi
+fi
 [[ -z "$ENGRAM" || ("$ENGRAM" == /* && "$ENGRAM" != *:*) ]] || { echo "error: ENGRAM is an absolute path without colons: $ENGRAM" >&2; exit 2; }
 ENGRAM_TOOL="$NATIVE/bin/ds4n-engram-copy-${DS4N_COMMIT:0:12}"
 HF="$MODELS_DIR/hf-1017-mtp"

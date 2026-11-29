@@ -68,20 +68,23 @@ case "$1" in
 esac
 EOF
 printf '#!/bin/sh\nexit 0\n' >"$stubs/git"
-printf '#!/bin/sh\nexit 0\n' >"$stubs/mountpoint"
+# Everything is mounted, except the path STUB_UNMOUNTED names.
+printf '#!/bin/sh\nfor a; do [ "$a" = "${STUB_UNMOUNTED:-}" ] && exit 1; done\nexit 0\n' >"$stubs/mountpoint"
 chmod +x "$stubs"/*
 
-# run ENV... -- ARGS: the launcher's output in $out, its status in $status, the docker runs in $runs.
+# run [--engram-default] ENV... -- ARGS: the launcher's output in $out, its status in $status, the
+# docker runs in $runs. STORE_REPLICAS= and ENGRAM= unless a case names them: the mountpoint stub
+# would make the desktop's defaults (on /models/nvme2) named ones. --engram-default leaves ENGRAM
+# unset, so the launcher's default is what is tested.
 run() {
-  local env=()
+  local defaults=(STORE_REPLICAS= ENGRAM=) env=()
+  [ "$1" != --engram-default ] || { defaults=(STORE_REPLICAS=); shift; }
   while [ "$1" != -- ]; do env+=("$1"); shift; done
   shift
   : >"$log"
   status=0
-  # STORE_REPLICAS= unless a case names some: the mountpoint stub would make the desktop's default
-  # replica (/models/nvme2) a named one.
-  out="$(env PATH="$stubs:$PATH" STUB_LOG="$log" MODELS_DIR="$models" DS4N_COMMIT="$commit" WEIGHTS=deepseek \
-    STORE_REPLICAS= "${env[@]}" bash "$RUN" "$@" 2>&1)" || status=$?
+  out="$(env -u ENGRAM PATH="$stubs:$PATH" STUB_LOG="$log" MODELS_DIR="$models" DS4N_COMMIT="$commit" WEIGHTS=deepseek \
+    "${defaults[@]}" "${env[@]}" bash "$RUN" "$@" 2>&1)" || status=$?
   runs="$(cat "$log")"
 }
 passes() { run "$@"; [ "$status" = 0 ] || fail "expected success for $*: ($status) $out"; }
@@ -97,6 +100,12 @@ dies() { # PATTERN ENV... -- ARGS: exit 1 or 2 with the message
 passes -- --preflight
 [[ "$out" == *"Engram rows from the GGUF"* ]] || fail "preflight without ENGRAM: $out"
 [ -z "$runs" ] || fail "preflight without ENGRAM ran a container: $runs"
+
+# --- ENGRAM unset: the desktop's copy while the second drive is mounted, else the GGUF, warned --------
+dies "missing /models/nvme2/ds41/engram.ds4n" --engram-default -- --preflight
+passes --engram-default STUB_UNMOUNTED=/models/nvme2 -- --preflight
+[[ "$out" == *"warning: /models/nvme2 is not mounted; Engram rows from the GGUF"* && "$out" == *"Engram rows from the GGUF)"* ]] ||
+  fail "ENGRAM unset without the second drive: $out"
 
 # --- a file copy -------------------------------------------------------------------------------------
 copy="$native/engram.copy"
