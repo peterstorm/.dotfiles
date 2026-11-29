@@ -32,7 +32,10 @@ RUNBOOK="$ROOT/scripts/inference/runbooks/glm53-flash-hyperflare-tp2-v16-runbook
 DESKTOP="$ROOT/machines/desktop/default.nix"
 
 FORK_COMMIT="ac9136b02c7c523f12d6e628e9d94f41006312ea"
-IMAGE="peterstorm/glm53-hyperflare:ac9136b-cu131"
+# The fork image plus FlashInfer #113 (the GLM DCP decode-pool negative-slot fix),
+# 2026-11-29. The tag names the fix so no script can pick up the image without it.
+IMAGE="peterstorm/glm53-hyperflare:ac9136b-fi113-cu131"
+FI113_PATCH="$OVERLAY/flashinfer-patches/0001-flashinfer-113-glm-pool-negative-slot.patch"
 REPO="nvidia/GLM-5.3-Flash-FP4-Local"
 REVISION="76348ddb2be2e35e39ecfc00e75dc07703f4f3d5"
 SERVED_MODEL="glm-5.3-flash-hyperflare-tp2-v16"
@@ -101,6 +104,38 @@ contains "$DOCKERFILE" 'cargo build --locked --release --manifest-path flare-cli
 contains "$DOCKERFILE" 'for p in tp3-patches/*.patch'
 contains "$DOCKERFILE" 'tp3-tools/make-b12x-overlay.sh'
 contains "$DOCKERFILE" 'ai.peterstorm.inference.hyperflare-commit=$FORK_COMMIT'
+# FlashInfer #113 and only it: the kernel half of 482f29a8, applied after the fork's
+# tp3-patches and before the overlay is built from the patched copy, and proven
+# present in the overlay tree flare loads. The tag and a label name it.
+[ -f "$FI113_PATCH" ] || fail "missing ${FI113_PATCH#"$ROOT"/}"
+[ "$(find "$OVERLAY/flashinfer-patches" -name '*.patch' | wc -l)" = 1 ] || fail "v16 carries exactly one FlashInfer fix (#113)"
+contains "$FI113_PATCH" '482f29a8'
+contains "$FI113_PATCH" '+        write_pool = (cache_location >= 0) & (state_slot >= 0)'
+absent "$FI113_PATCH" '+++ b/tests/'
+contains "$DOCKERFILE" 'COPY flashinfer-patches/ /tmp/flashinfer-patches/'
+contains "$DOCKERFILE" 'for p in /tmp/flashinfer-patches/*.patch; do patch -p1 --forward -d "$SP" < "$p"; done'
+contains "$DOCKERFILE" 'grep -Fq "Validate the slot before converting it" /opt/flare/.b12x-overlay/b12x_tree/attention/dsa_indexer/_glm_pool_kernels.py'
+contains "$DOCKERFILE" 'ai.peterstorm.inference.flashinfer-fixes=fi113'
+contains "$BUILD" 'FLASHINFER_FIXES="fi113"'
+# The kernel is compiled into the package: the image's label is checked at export
+# and serve, the receipt records the fixes, and a package exported without them
+# (every package before 2026-11-29) is refused rather than served.
+for script in "$EXPORT" "$RUN"; do
+  contains "$script" 'FLASHINFER_FIXES="fi113"'
+  contains "$script" '[ "$fixes" = "$FLASHINFER_FIXES" ]'
+done
+contains "$EXPORT" 'flashinfer_fixes=%s'
+contains "$RUN" 'PACKAGE_FIXES="$(sed -n '"'"'s/^flashinfer_fixes=//p'"'"' "$PACKAGE_RECEIPT")"'
+contains "$RUN" '[ "$PACKAGE_FIXES" = "$FLASHINFER_FIXES" ]'
+contains "$RUN" '--label ai.peterstorm.inference.flashinfer-fixes="$FLASHINFER_FIXES"'
+# The checkpoints live on the second NVMe since 2026-11-29 (rpool keeps the store):
+# the export reads them from CKPT_ROOT and verifies them there.
+contains "$EXPORT" 'CKPT_ROOT="${CKPT_ROOT:-$ROOT_HOST}"'
+contains "$EXPORT" 'CKPT_HOST="$CKPT_ROOT/$MODEL"'
+contains "$EXPORT" 'ROOT_HOST="$CKPT_ROOT" "$SCRIPT_DIR/download-glm53-flash-hyperflare-tp2-v16-checkpoint.sh" --verify'
+contains "$RUNBOOK" 'CKPT_ROOT=/models/nvme2/glm53-hyperflare'
+contains "$RUNBOOK" '## FlashInfer #113: the decode-pool negative-slot fix (2026-11-29)'
+contains "$RUNBOOK" "$IMAGE"
 grep -Eq '^FROM nvidia/cuda:13\.1\.1-devel-ubuntu24\.04@sha256:[0-9a-f]{64}$' "$DOCKERFILE" ||
   fail "CUDA base image is not digest-pinned 13.1.1-devel"
 grep -Eq '^FROM ghcr\.io/astral-sh/uv:0\.11\.29@sha256:[0-9a-f]{64} AS uv$' "$DOCKERFILE" ||
