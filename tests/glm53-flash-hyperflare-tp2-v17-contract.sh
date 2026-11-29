@@ -85,9 +85,11 @@ done
 [ "$V17_RECIPES_PATCHES_DIR" = "$OVERLAY/patches/recipes" ] || fail "the patch set must live in the build context"
 [ "$(v17_patches_digest "$V17_RECIPES_PATCHES_DIR")" = "$V17_RECIPES_PATCHES_DIGEST" ] ||
   fail "patches/recipes/ no longer matches V17_RECIPES_PATCHES_DIGEST; re-pin it in pins.sh"
-[ -f "$V17_RECIPES_PATCHES_DIR/0001-glm53-host-embedding.patch" ] || fail "the host-embedding patch is missing"
-grep -Fq "Applies to local-inference-lab/hyperflare-recipes $HFR." "$V17_RECIPES_PATCHES_DIR/0001-glm53-host-embedding.patch" ||
-  fail "the host-embedding patch must name the recipes commit it applies to"
+for patch in 0001-glm53-host-embedding.patch 0002-glm53-row-shard-headroom.patch; do
+  [ -f "$V17_RECIPES_PATCHES_DIR/$patch" ] || fail "patches/recipes/$patch is missing"
+  grep -Fq "Applies to local-inference-lab/hyperflare-recipes $HFR" "$V17_RECIPES_PATCHES_DIR/$patch" ||
+    fail "$patch must name the recipes commit it applies to"
+done
 bash "$ROOT/tests/glm53-v17-hyperflare-unit.sh" >/dev/null || fail "pins.sh failed its unit tests"
 
 # --- image ---------------------------------------------------------------------------
@@ -110,7 +112,7 @@ contains "$BUILD" '[ "$(v17_patches_digest "$V17_RECIPES_PATCHES_DIR")" = "$V17_
 contains "$DOCKERFILE" 'COPY patches/recipes/ /tmp/recipes-patches/'
 contains "$DOCKERFILE" 'test "$(LC_ALL=C cat -- /tmp/recipes-patches/*.patch | sha256sum | cut -d'"' '"' -f1)" = "$RECIPES_PATCHES_DIGEST"'
 contains "$DOCKERFILE" 'git apply --check "$patch" && git apply "$patch"'
-contains "$DOCKERFILE" "'host_embedding' in f"
+contains "$DOCKERFILE" "{'host_embedding', 'row_shard_headroom'} <= f"
 grep -Fq "grep -Eqx '[0-9a-f]{64}' <<<\"\$RECIPES_PATCHES_DIGEST\"" "$DOCKERFILE" ||
   fail "the Dockerfile must refuse a patch digest that is not a sha256"
 contains "$DOCKERFILE" "grep -Eqx '[0-9a-f]{40}'"
@@ -170,7 +172,11 @@ contains "$EXPORT" '[ -r "$CKPT_HOST/config.json" ] && [ -r "$CKPT_HOST/$BUILD_R
 contains "$EXPORT" 'mapfile -t PREFILL_FLAGS < <(v17_prefill_flags "$PREFILL")'
 contains "$EXPORT" '--prefill-chunk-size "$CHUNK" --mtp-draft-tokens 5 --mtp-only'
 contains "$EXPORT" '--gpus 0,1 --max-concurrency "$CONC"'
-contains "$EXPORT" 'CONC="${CONC:-8}"'
+# The capacity defaults are the mode's (rowshard fits TP2 only text-only at 4 slots).
+contains "$EXPORT" 'read -r DEFAULT_VISION DEFAULT_CONC < <(v17_prefill_capacity "$PREFILL")'
+contains "$EXPORT" 'VISION="${VISION:-$DEFAULT_VISION}"'
+contains "$EXPORT" 'CONC="${CONC:-$DEFAULT_CONC}"'
+absent "$EXPORT" 'CONC="${CONC:-8}"'
 contains "$EXPORT" 'ROOT_HOST="$CKPT_ROOT" "$SCRIPT_DIR/download-glm53-flash-hyperflare-tp2-v16-checkpoint.sh" --verify'
 contains "$EXPORT" '-v "$CKPT_HOST:/ckpt/$MODEL:ro"'
 contains "$EXPORT" '-e HOME=/flare-home -e HF_HUB_OFFLINE=1'
@@ -266,7 +272,10 @@ contains "$BRIDGE" 'flare_prefill_tokens_total'
 
 # --- runbook ---------------------------------------------------------------------------
 for fact in "$HFI" "$HFR" "$FI" "$HFI_STALE_LOCK" 'PR #55' 'PR #151' 'rowshard' 'baseline' \
-            'V17_ROOT' 'NVMe' 'interactive' 'switch-primary.sh' 'probe-hyperflare-throughput.py'; do
+            'V17_ROOT' 'NVMe' 'interactive' 'switch-primary.sh' 'probe-hyperflare-throughput.py' \
+            'pipelined' 'EMBEDDING=device' 'V17_RECIPES_PATCHES_DIGEST' 'PCIE_PERF_CHECK=bypass' \
+            "rp${V17_RECIPES_PATCHES_DIGEST:0:8}" 'systemctl --user stop reclaw.service' \
+            'ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE'; do
   contains "$RUNBOOK" "$fact"
 done
 

@@ -55,8 +55,12 @@ V17_FLASHINFER_COMMIT="335459b2c72e6f86dde193762dffc86e99502556"
 #   0001-glm53-host-embedding.patch  --host-embedding: the 1.18 GiB/GPU token
 #     embedding in core-mapped host memory (the patch header has the why and the
 #     measurement); exported by default (EMBEDDING=host)
+#   0002-glm53-row-shard-headroom.patch  --row-shard-headroom: the planner's chunk
+#     headroom priced at prefill_chunk / TP rows under row-sharded attention, the
+#     opt-in that lets PREFILL=rowshard export at TP2 (measured, not derived: the
+#     header says why)
 V17_RECIPES_PATCHES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/patches/recipes"
-V17_RECIPES_PATCHES_DIGEST="ed891f1295c78db7610f14e3608e3a154cc79334388b54f0556ab6cad194744b"
+V17_RECIPES_PATCHES_DIGEST="d4551650cb6eb3ecfc0b4aaed6c5f8de93fe250a4835851bace70f049d101109"
 
 # The image tag names all three sources (short ids), the patch set and the CUDA toolkit.
 V17_IMAGE="peterstorm/glm53-hyperflare-upstream:hfi${V17_HYPERFLARE_INFERENCE_COMMIT:0:8}-hfr${V17_RECIPES_COMMIT:0:8}-fi${V17_FLASHINFER_COMMIT:0:8}-rp${V17_RECIPES_PATCHES_DIGEST:0:8}-cu131"
@@ -161,9 +165,12 @@ v17_resolve_embedding() {
 #              12288 is the size the PR was validated at; smaller chunks would
 #              silently keep head-sharded attention. It also loads replicated
 #              attention weights and a chunk-sized RowShardExchangeScratch on every
-#              rank, which upstream sized at TP4 (the only GLM shape it qualifies):
-#              at TP2, with the embedding and vision tower in VRAM, the export runs
-#              out of device memory (2026-11-29; the runbook has the numbers)
+#              rank, which upstream sized at TP4 (the only GLM shape it qualifies).
+#              At TP2 kernel tuning runs out of device memory even with VISION=0,
+#              CONC=2 and the host embedding, because the planner's 2 GiB chunk
+#              headroom leaves it no scratch; the mode therefore adds
+#              --row-shard-headroom (patches/recipes/0002) and exports text-only at
+#              four slots (2026-11-29; the runbook has the numbers)
 #   pipelined  --row-shard-prefill alone, 8192-token chunks: each prefill graph
 #              splits into two halves whose reduce-scatter/all-gather overlap the
 #              other half's compute (stack.py _prefill_pipelined; the PCIe MoE
@@ -195,9 +202,20 @@ v17_prefill_chunk() {
 # (none for baseline); status 1 for an unknown mode. Pure.
 v17_prefill_flags() {
   case "$1" in
-    rowshard) printf '%s\n' --row-shard-prefill --row-shard-attention ;;
+    rowshard) printf '%s\n' --row-shard-prefill --row-shard-attention --row-shard-headroom ;;
     pipelined) printf '%s\n' --row-shard-prefill ;;
     baseline) ;;
+    *) return 1 ;;
+  esac
+}
+
+# v17_prefill_capacity MODE: "VISION CONC", the image input (1 or 0) and slot count
+# the mode exports at unless VISION/CONC say otherwise; status 1 for an unknown mode.
+# rowshard fits TP2 on 96 GB GPUs only text-only at four slots. Pure.
+v17_prefill_capacity() {
+  case "$1" in
+    rowshard) echo "0 4" ;;
+    pipelined | baseline) echo "1 8" ;;
     *) return 1 ;;
   esac
 }

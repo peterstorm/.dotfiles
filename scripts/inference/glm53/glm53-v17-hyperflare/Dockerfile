@@ -144,13 +144,14 @@ RUN --mount=type=tmpfs,target=/tmp/uv-cache --mount=type=tmpfs,target=/tmp/cargo
 
 # The installed sources are the pinned ones and fit together: PR #151's KDA
 # segment kernels import, the recipes import the ignition they need, the GLM
-# recipe declares PR #55's two row-shard parameters, and the export CLI is the
+# recipe declares PR #55's two row-shard parameters and the local patches' two
+# (host_embedding, row_shard_headroom), and the export CLI is the
 # recipes' and registers glm53. That last check is by registry, not by `export
 # --help`, which upstream's bare CLI passes too: the third-pin image passed
 # `.venv/bin/ignition export --help`, then refused the first export with "no model
 # recipes are registered in this CLI" (2026-11-29).
 RUN .venv/bin/python -c "import flashinfer.experimental.b12x.sequence.kda_prefill as k; k.segment_summarize; k.segment_finalize" \
-    && .venv/bin/python -c "import dataclasses as d; from hyperflare_recipes.recipes.glm53.recipe import Glm53Parameters as P; f = {x.name for x in d.fields(P)}; assert {'row_shard_prefill', 'row_shard_attention'} <= f, sorted(f); assert 'host_embedding' in f, sorted(f)" \
+    && .venv/bin/python -c "import dataclasses as d; from hyperflare_recipes.recipes.glm53.recipe import Glm53Parameters as P; f = {x.name for x in d.fields(P)}; assert {'row_shard_prefill', 'row_shard_attention'} <= f, sorted(f); assert {'host_embedding', 'row_shard_headroom'} <= f, sorted(f)" \
     && .venv/bin/python -c "from hyperflare_recipes.recipes import recipes; n = {getattr(r, 'name', str(r)) for r in recipes()}; assert 'glm53' in n, sorted(n)" \
     && .venv/bin/python -m hyperflare_recipes.cli export --help >/dev/null
 

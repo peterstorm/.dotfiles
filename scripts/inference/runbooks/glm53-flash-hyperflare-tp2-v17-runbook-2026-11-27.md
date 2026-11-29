@@ -28,7 +28,10 @@ and merged on 2026-11-28; the third pin is the three mains.
 
 The question v17 answers: does row-sharded prefill speed up long-context TTFT on our
 2× RTX PRO 6000 PCIe TP2 box, and at what cost in decode and KV room? The PRs' numbers
-are for other hardware. Ours are unmeasured until the A/B below has run.
+are for other hardware. **Answer (2026-11-29, "Results" below):** yes. The default
+`PREFILL=pipelined` with the host embedding prefills **+19–20% faster than v16** with
+equal decode and 5% more KV. Full row-sharded attention is a further +6–8%, but at TP2
+it only fits as an experiment, without images and at half the slots.
 
 Nothing about v17 touches the primaries:
 - It is not in `hyperflare-variants.sh`, `switch-primary.sh` or `pi/models.json`.
@@ -44,10 +47,11 @@ Nothing about v17 touches the primaries:
 
 | | |
 |---|---|
-| image | `peterstorm/glm53-hyperflare-upstream:hfi19c098c8-hfr72494813-fi335459b2-cu131` (third pin, 2026-11-28) |
+| image | `peterstorm/glm53-hyperflare-upstream:hfi19c098c8-hfr72494813-fi335459b2-rpd4551650-cu131` (third pin plus local patches 0001–0002, set `d4551650`, 2026-11-29; the 0001-only image was `rped891f12`) |
 | state root | `V17_ROOT`, default `/models/glm53-hyperflare-v17`: `flare-home/` (shared by both variants), `core-<variant>-<prefill>.txt`, export logs |
 | checkpoints | `CKPT_ROOT`, default `/models/glm53-hyperflare` (v16's). On desktop now `/models/nvme2/glm53-hyperflare` |
-| pins | `scripts/inference/glm53/glm53-v17-hyperflare/pins.sh`, the only place a commit is written |
+| pins | `scripts/inference/glm53/glm53-v17-hyperflare/pins.sh`, the only place a commit or the patch-set digest is written |
+| local patches | `glm53-v17-hyperflare/patches/recipes/*.patch`, applied over the recipes pin, pinned by sha256 (see "Local patch: host embedding") |
 | contract | `tests/glm53-flash-hyperflare-tp2-v17-contract.sh`, `tests/glm53-v17-hyperflare-unit.sh` |
 
 ## Pins, and why each is what it is
@@ -103,10 +107,12 @@ are. So the Dockerfile re-locks:
 | | v16 | v17 |
 |---|---|---|
 | engine | AzallazA fork `ac9136b0` (+ tp3 patches, b12x overlay `85ea6e76`, which lacks FlashInfer #113) | upstream mains `19c098c8` / `72494813` / `335459b2` (PRs #55 and #151 merged; carries #113 and #154) |
-| export entry | vendored `export-glm-tp2.sh` | `ignition export` straight from the recipes' venv |
-| prefill | head-sharded, 4096-token chunks | `PREFILL=rowshard` (default): row-shard flags, 12288 chunks; `PREFILL=baseline`: no flags, 4096 chunks (what would be served otherwise, so the chunk size is part of the comparison) |
+| export entry | vendored `export-glm-tp2.sh` | `python -m hyperflare_recipes.cli export` from the recipes' venv (not `.venv/bin/ignition`; see "Export entry point") |
+| prefill | head-sharded, 4096-token chunks | `PREFILL=pipelined` (default): `--row-shard-prefill` alone, 8192 chunks; `PREFILL=rowshard`: both row-shard flags, 12288 chunks (does not export at TP2 as released); `PREFILL=baseline`: no flags, 4096 chunks |
 | scheduler | `interactive` (the fork's TTFT guard) | `balanced` (default) or `throughput`. Upstream has no `interactive`; the run script refuses it |
-| host embedding / vision staging | fork-only, keeps them out of VRAM | upstream keeps embedding and vision tower in VRAM, so KV room is unknown at TP2/96 GB. `VISION=0` (`--language-model-only`) is the fallback |
+| host embedding | fork feature | the local recipes patch 0001, `EMBEDDING=host` (default): the same 1.18 GiB/GPU out of VRAM |
+| vision staging | fork-only, keeps the tower out of VRAM | upstream keeps the vision tower in VRAM. `VISION=0` (`--language-model-only`) is the fallback |
+| PCIe preflight | none | `flare run` refuses TP>1 unless `flare doctor` passes; desktop needs `PCIE_PERF_CHECK=bypass` (see "PCIe performance preflight") |
 | core naming | receipt `package-<variant>.txt`, `model@gb202-tp2-<stamp>` | receipt `core-<variant>-<prefill>.txt`, whatever `model@<version>` the exporter printed (`Exported cache entry:` line) |
 | signing key | minted by the first export | the same key: the v17 export seeds `V17_ROOT/flare-home/.config/flare` from v16's (`install -m 600`, never overwrites, `cmp`-checked), so the pinned fingerprint `f2bca6f9…` the operator accepted on 2026-11-14 still applies |
 | metrics | `:8011` bridge | the same bridge: upstream Helios still exports every `flare_*` series it reads |
@@ -149,8 +155,9 @@ as it did on ZFS.
    `scripts/inference/glm53/build-glm53-flash-hyperflare-tp2-v17-image.sh`.
    - It refuses when the Docker root has under `MIN_FREE_GIB` (30) free.
    - Caches live in tmpfs mounts and never land in a layer.
-   - It ends `IMAGE OK: <image>` after checking the three labels against pins.sh and
-     running `flare --version`.
+   - It refuses when `patches/recipes/` does not hash to `V17_RECIPES_PATCHES_DIGEST`.
+   - It ends `IMAGE OK: <image>` after checking the four labels (three commits and the
+     patch-set digest) against pins.sh and running `flare --version`.
 2. **Roots** on the second NVMe (above).
 3. **Re-download the checkpoint** (no GPU):
    `ROOT_HOST="$CKPT_ROOT" scripts/inference/glm53/download-glm53-flash-hyperflare-tp2-v16-checkpoint.sh --wait`.
@@ -162,13 +169,13 @@ as it did on ZFS.
    never stops anything):
 
    ```
-   PREFILL=rowshard scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v17.sh
-   PREFILL=baseline scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v17.sh
-   VARIANT=uncensored PREFILL=<the A/B's winner> scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v17.sh
+   scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v17.sh                 # v16, pipelined, host embedding
+   VARIANT=uncensored scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v17.sh
+   PREFILL=baseline scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v17.sh # the A/B control
    ```
 
-   The row-shard A/B runs on `v16` only: the prefill path does not depend on the
-   weights. `uncensored` is then exported in the winning mode.
+   The prefill A/B runs on `v16` only: the prefill path does not depend on the weights.
+   `EMBEDDING=device` exports upstream's placement, for an A/B of the patch.
 
    Gates, in order:
    - uid 1000
@@ -180,31 +187,31 @@ as it did on ZFS.
    - GPUs idle
 
    Each export writes `V17_ROOT/core-<variant>-<prefill>.txt` and ends with `CORE OK: …`.
-   `CONC=8` is the release capacity. If kernel tuning runs out of VRAM, export once with
-   `CONC=4` to fill the tuning cache, as with v16. Use `VISION=0` if the vision tower
-   leaves too little KV. v16's first cold export took ~45 min. Expect the first v17 export
-   to tune kernels from cold too: its store is new.
-5. **Serve**: `PREFILL=rowshard scripts/inference/glm53/switch-glm53-hyperflare-tp2-v17.sh start`
-   (add `VARIANT=uncensored` for the uncensored core).
+   `CONC=8` is the release capacity. Use `VISION=0` if the vision tower leaves too little
+   KV. A cold export took ~40 min on desktop; with the tuning cache warm, a re-export of
+   the same shapes takes ~11 min.
+5. **Serve**: `PCIE_PERF_CHECK=bypass scripts/inference/glm53/switch-glm53-hyperflare-tp2-v17.sh start`
+   (add `VARIANT=uncensored` for the uncensored core, `PREFILL=` for another mode).
    This is the same transaction as v16. The boot receipt is
    `~/.local/state/glm53/flash-hyperflare-tp2-v17-<variant>-<prefill>-boot-receipt.txt`.
    `--preflight` on the run script checks image, receipt and core without touching the
    GPUs. `SCHEDULER=throughput` and `PREFIX_CACHE` are run-time knobs.
-6. **Benchmark** each mode with the same probe and settings used for v16:
+6. **Benchmark** each mode with the same probe and settings used for v16. Stop reclaw
+   first (`systemctl --user stop reclaw.service` on the homelab host: a user unit), or
+   its traffic lands in the numbers:
 
    ```
-   scripts/inference/shared/probe-hyperflare-throughput.py --rounds c1,c4,c8,prefill \
-     --prefill-sentences 750 --out ~/glm53-v17-rowshard.json
+   P=scripts/inference/shared/probe-hyperflare-throughput.py
+   python3 $P --rounds c1,c4,c8,prefill --prefill-sentences 750 --retries 12 --out <dir>/<mode>-22k.json
+   python3 $P --rounds prefill --prefill-sentences 2800 --retries 8 --out <dir>/<mode>-80k.json
+   python3 $P --rounds prefill --prefill-sentences 5600 --retries 8 --out <dir>/<mode>-160k.json
    ```
 
-   - Repeat with `--prefill-sentences` around 2,800 (~80K tokens) and around 5,600
-     (~160K tokens). Over PCIe row-sharded attention only engages on 12,288-token
-     graphs, so a 22K prompt is the floor, not the case it is for.
-   - Then `switch-glm53-hyperflare-tp2-v17.sh stop`, export or switch to the other mode
+   - Then `switch-glm53-hyperflare-tp2-v17.sh stop`, switch to the other mode
      (`PREFILL=baseline … start`), and rerun the same probe commands.
-   - Compare prefill tok/s and TTFT (the PR's claim) against c1/c4/c8 decode tok/s and
-     MTP acceptance. Neither of those should regress. Also compare the `Allocate` KV lines
-     in the two boot receipts: 12,288-token chunks cost activation memory.
+   - Compare prefill tok/s (the PR's claim) against c1/c4/c8 decode tok/s and MTP
+     acceptance, and the `Allocate cache` KV lines in the container logs.
+   - The receipts of the 2026-11-29 runs are in `/models/nvme2/bench/v17/` on desktop.
 7. **Back to a primary**: `switch-glm53-hyperflare-tp2-v17.sh stop`, then
    `scripts/inference/switch-primary.sh glm` (or `uncensored`). `switch-primary.sh`
    refuses while v17 runs, so the stop is never implied.
@@ -329,17 +336,132 @@ primary serves. The procedure and the converter's design are in the v16 runbook,
      its unit test proves builds from either source byte-identical.
   3. Once `verify` passes, the download can go.
 
-## Not yet qualified (as of 2026-11-28)
+## Results (2026-11-29, desktop, `v16` variant)
 
-- Export, serve and every benchmark wait on the checkpoint download (started
-  2026-11-28 ~22:40, about 4 h over Wi-Fi). The uncensored source follows it.
-- Whether the converted uncensored checkpoint exports on upstream ignition: same
-  storage, same expert loader, but not yet run.
-- Whether PR #55 and PR #151 work together at TP2 on PCIe. The PRs were developed
-  together, but not on this hardware.
-- KV room at TP2 with upstream's in-VRAM embedding and vision tower.
-- The exact version string upstream's exporter gives a core. The receipt parser accepts
-  any one path segment of `[A-Za-z0-9._-]`.
-- Whether upstream `flare run` parses `--prefix-cache-memory 16G` as the fork did.
-- Whether the boot receipt's Plan/Allocate grep still matches upstream's log lines. The
-  receipt is informational, not a gate.
+All runs are TP2, 400 W per GPU, `SCHEDULER=balanced`, `PCIE_PERF_CHECK=bypass`, with
+reclaw stopped. Prefill is prompt tokens over time to first token, in tok/s; decode is
+aggregate tok/s. Receipts are in `/models/nvme2/bench/v17/`.
+
+| profile | prefill ~22K | ~80K | ~160K | decode c1 | c4 | c8 | KV tokens |
+|---|---|---|---|---|---|---|---|
+| v16 (fork, head-sharded) | 9,610 | 9,451 | 9,220 | 178.8 | 382.1 | 433.9 | 2,240,000 |
+| v17 baseline (4096 chunks) | 10,042 | 9,963 | 9,637 | 181.1 | 360.3 | 484.1 | 1,993,728 |
+| v17 pipelined, device embedding | 11,539 | 11,432 | 11,180 | 173.6 | 354.2 | 490.3 | 1,969,664 |
+| **v17 pipelined, host embedding (default)** | **11,398** | **11,333** | **11,092** | **184.4** | **364.8** | **495.5** | **2,342,912** |
+| v17 full rowshard, host embedding, VISION=0 CONC=4 (experiment) | 12,320 | 12,046 | 11,787 | 173.4 | 349.6 | — | 1,914,368 |
+
+- **The default beats v16 everywhere it counts:** prefill +18.6% / +19.9% / +20.3%,
+  KV +4.6%, c8 decode +14%. c1 and c4 are within MTP-acceptance noise (accept 0.60–0.75
+  across runs).
+- **The host embedding costs ~1% of prefill and buys 19% of KV** (+373K tokens; shared
+  snapshot slots 76 → 90): the gather reads 8 KB per token over PCIe, about 64 MB per
+  8192-token chunk.
+- **Full row-sharded attention** adds 6–8% prefill over the default, but it loses images
+  and half the slots, 18% of the KV and 4–6% of decode, and it exports only with the
+  headroom experiment below. Not worth it at TP2. TP4 is the configuration upstream
+  qualified.
+
+## Export entry point (finding, 2026-11-29)
+
+The first export ran `.venv/bin/ignition export`. Both hyperflare-inference's ignition and
+the recipes package declare an `ignition` console script, and the venv's is upstream's
+bare CLI, which registers no recipes. It fails to find `glm53`. The export now runs the
+recipes' CLI by module (`python -m hyperflare_recipes.cli export`), and the image build
+proves that module's registry holds `glm53`.
+
+## PCIe performance preflight (finding, 2026-11-29)
+
+Upstream `flare run` refuses PCIe TP>1 unless `flare doctor`'s performance checks pass.
+Desktop fails one: `NVreg_EnablePCIERelaxedOrderingMode=0`. The NVIDIA options in
+`machines/desktop/default.nix` set ForceP2P and friends, not relaxed ordering. v16 runs
+the same way, so `PCIE_PERF_CHECK=bypass` passes `--bypass-performance-check`, and every
+number above compares the two engines at the same PCIe settings. The default stays
+`enforce`, and the container carries the choice as a label
+(`ai.peterstorm.inference.pcie-perf-check`). Enabling relaxed ordering is a host change
+(modprobe option and reboot) and its own A/B. Desktop has an Xid 79 history, so test it
+deliberately.
+
+## Local patch: host embedding (2026-11-29)
+
+`patches/recipes/0001-glm53-host-embedding.patch` adds `--host-embedding` to the GLM-5.3
+recipe. GLM replicates its 154,880 × 4096 BF16 token embedding on every rank, which is
+1.18 GiB per GPU. v16's fork kept it in host memory; upstream has no such option.
+
+- **How:** the loader reads the embedding straight from the checkpoint file into a
+  `core_storage.host_allocate` region. That is mapped, pinned host memory at one address
+  for CPU and GPU. The decoder and MTP embedding gathers bind its device view.
+- **Why it needs no runtime change:** export snapshots mapped-host allocations into the
+  core (heliopause `export/capture.rs`), and `flare run` maps them back at the recorded
+  address. The boot log shows it as `Allocate model memory … 2.4 GiB host`: the two
+  ranks' embeddings.
+- **Why the CPU reads the rows:** `load_tensor` goes through the b12x direct-transfer
+  session. That session writes only CUDA device allocations ("batch destination exceeds
+  CUDA device allocation"), and its targets come from the persistent device arena.
+- **Pinning:** the patch names the recipes commit it applies to. The Dockerfile applies
+  every `patches/recipes/*.patch` in name order, with `git apply --check` first, after
+  their bytes match `V17_RECIPES_PATCHES_DIGEST`. The digest is a build argument, an
+  image label (`ai.peterstorm.inference.recipes-patches`) and part of the tag (`rp<8>`).
+  export and run refuse an image without the label; the unit test recomputes the digest.
+- **Validated:**
+  - served through the switch transaction
+  - exact echo of rare tokens across the vocabulary: `Zyx-8841 qwerty Ångström façade
+    naïve 東京 🙂`
+  - correct code and arithmetic
+  - the benchmarks above
+- **Placement knob:** `EMBEDDING=device` exports upstream's placement. The receipt
+  records `embedding=`, and the container carries it as a label.
+
+## Full rowshard at TP2 (2026-11-29)
+
+As released, `PREFILL=rowshard` (`--row-shard-prefill --row-shard-attention`, 12,288
+chunks) **does not export on 2 × 96 GB**. Per GPU:
+
+| run | free after catalog | failed at |
+|---|---|---|
+| VISION=1 CONC=8 | (catalog OOM) | Construct graph catalog |
+| VISION=0 CONC=8 | 1,403 MiB | tuning `norm.mhc`, scratch limit 0 |
+| VISION=0 CONC=4 | 1,959 MiB | tuning `norm.mhc`, limit 0 |
+| VISION=0 CONC=4, host embedding | 3,167 MiB | tuning `sequence.kda_prefill.segment`, limit 94 MiB |
+| VISION=0 CONC=2, host embedding | 3,361 MiB | the same, limit 288 MiB |
+
+- **Why:** the row-shard machinery is sized by the chunk. RowShardExchangeScratch, the
+  DMA peer storage, and the MLA/KDA row-shard scratch cost about +3.1 GiB of model state
+  and +2.8 GiB of catalog per GPU against the baseline. A smaller chunk does not help:
+  under 12,288 tokens PCIe keeps attention head-sharded
+  (`ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE`), and that is the pipelined mode.
+- **The tuning limit:** `free − headroom − 1 GiB tuning growth − pending persistent`.
+  The planner's headroom (ignition `planning.py`) is
+  `1 GiB + (chunk − 4096) × 128 KiB`, which is 2 GiB at 12,288. That headroom, not
+  concurrency, is why the limit barely moved from CONC=4 to 2.
+- **The experiment that exports:** priced the headroom at `chunk / 2` tokens, the rows
+  each rank holds under row-sharded attention. It ran as a measurement-only overlay of
+  `ignition/planning.py` (the line below), with VISION=0 and CONC=4:
+
+  ```
+  -        base = HEADROOM_BYTES + max(0, self.prefill_chunk - HEADROOM_CHUNK_TOKENS) * HEADROOM_CHUNK_TOKEN_BYTES
+  +        base = HEADROOM_BYTES + max(0, self.prefill_chunk // 2 - HEADROOM_CHUNK_TOKENS) * HEADROOM_CHUNK_TOKEN_BYTES
+  ```
+
+  Tuning, warm-up, graph measurement and a 26-minute cold forward compile passed. The
+  core (`glm53-fp4-local@gb202-tp2-202611291235`) served through the switch transaction
+  and ran the benchmarks above. Its hand-written receipt `core-v16-rowshard.txt` says
+  `experiment=` so it is never mistaken for an export.
+- **Why the experiment is not shipped:** the reduction is not justified in theory. The
+  catalog also holds 10,752- and 9,216-token prefill graphs, under the attention
+  threshold, and on those graphs every rank runs attention over all their tokens. The
+  principled headroom is `max(12288 / 2, 10752)` tokens, 1.81 GiB, which saves only
+  192 MiB. The 22K and 160K benchmarks ended on such a remainder graph without an OOM.
+  That is evidence the headroom over-reserves, not proof; serve-time transients outside
+  the captured graphs are what it guards. Shipping it needs an upstream answer on what
+  the 128 KiB/token covers under row-sharding, and the gain (+6–8%) does not pay for
+  the lost images and slots anyway.
+
+## Not yet qualified (as of 2026-11-29)
+
+- Relaxed ordering (`NVreg_EnablePCIERelaxedOrderingMode=1`): its effect on v17's PCIe
+  collectives, and whether it passes `flare doctor` without the bypass.
+- PR #55's MXFP8 attention: this checkpoint's attention is already FP8 (`F8_E4M3`,
+  5.4 GiB in total), so converting it saves no memory. Its speed is unmeasured.
+- Full rowshard as a release mode (above).
+- Whether the boot receipt's Plan/Allocate grep matches upstream's log lines. The
+  receipt is informational, not a gate; the container log has the `Allocate cache` line.

@@ -9,9 +9,10 @@
 # PREFILL picks the prefill path (glm53-v17-hyperflare/pins.sh):
 #   pipelined (default) --row-shard-prefill alone, 8192-token chunks: PR #55's
 #             two-microbatch pipelined prefill
-#   rowshard  PR #55's row-sharded prefill and attention, 12288-token chunks. It does
-#             not export at TP2 on 96 GB GPUs (kernel tuning runs out of memory, even
-#             with VISION=0 CONC=4 and the host embedding; the runbook has the numbers)
+#   rowshard  PR #55's row-sharded prefill and attention, 12288-token chunks, with
+#             --row-shard-headroom (the image's patches/recipes/0002), without which
+#             kernel tuning runs out of memory at TP2. Exports text-only at four slots
+#             by default (VISION=0 CONC=4, the capacity that fits; the runbook has why)
 #   baseline  upstream's head-sharded prefill, 4096-token chunks: the A/B control
 # EMBEDDING picks where the token embedding lives (pins.sh): host (default, the
 # image's patches/recipes/0001, --host-embedding) or device (upstream's).
@@ -64,9 +65,11 @@ NAME="$(v17_variant_container "$VARIANT")-export"
 CORE_RECEIPT="$V17_ROOT/core-$PROFILE.txt"
 LOG="$V17_ROOT/export-$PROFILE-$(date +%Y%m%d%H%M%S).log"
 # VISION=1 keeps image input like v16 (vision tower replicated on both GPUs);
-# VISION=0 exports text-only (--language-model-only), more KV.
-VISION="${VISION:-1}"
-CONC="${CONC:-8}"
+# VISION=0 exports text-only (--language-model-only), more KV. Both default to the
+# mode's capacity (v17_prefill_capacity: 1 and 8, rowshard 0 and 4).
+read -r DEFAULT_VISION DEFAULT_CONC < <(v17_prefill_capacity "$PREFILL")
+VISION="${VISION:-$DEFAULT_VISION}"
+CONC="${CONC:-$DEFAULT_CONC}"
 DISK_MARGIN_PERCENT="${DISK_MARGIN_PERCENT:-10}"
 
 die() { echo "error: $*" >&2; exit 1; }

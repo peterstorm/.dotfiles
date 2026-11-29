@@ -88,8 +88,17 @@ check "the modes are rowshard, pipelined and baseline" '[ "${V17_PREFILL_MODES[*
 check "rowshard exports 12288-token chunks" '[ "$(v17_prefill_chunk rowshard)" = 12288 ]'
 check "pipelined exports 8192-token chunks" '[ "$(v17_prefill_chunk pipelined)" = 8192 ]'
 check "baseline exports upstream's 4096-token chunks" '[ "$(v17_prefill_chunk baseline)" = 4096 ]'
-check "rowshard adds both row-shard flags" \
-  '[ "$(v17_prefill_flags rowshard | paste -sd" ")" = "--row-shard-prefill --row-shard-attention" ]'
+check "rowshard adds both row-shard flags and the row-sharded headroom (patch 0002)" \
+  '[ "$(v17_prefill_flags rowshard | paste -sd" ")" = "--row-shard-prefill --row-shard-attention --row-shard-headroom" ]'
+# The capacity each mode exports at by default ("VISION CONC"): rowshard is the one
+# that fits TP2 only text-only at four slots (2026-11-29).
+check "rowshard defaults to text-only, four slots" '[ "$(v17_prefill_capacity rowshard)" = "0 4" ]'
+check "pipelined defaults to images, eight slots" '[ "$(v17_prefill_capacity pipelined)" = "1 8" ]'
+check "baseline defaults to images, eight slots" '[ "$(v17_prefill_capacity baseline)" = "1 8" ]'
+for mode in "${V17_PREFILL_MODES[@]}"; do
+  check "mode $mode's capacity is a vision bit and a positive slot count" \
+    '[[ "$(v17_prefill_capacity "$mode")" =~ ^[01]\ [1-9][0-9]*$ ]]'
+done
 check "pipelined adds only --row-shard-prefill" '[ "$(v17_prefill_flags pipelined | paste -sd" ")" = "--row-shard-prefill" ]'
 check "baseline adds no flags" '[ -z "$(v17_prefill_flags baseline)" ]'
 # glm53/stack.py _prefill_pipelined: a graph pipelines when it has >= 2048 tokens
@@ -105,6 +114,7 @@ check "rowshard chunks fit the quarter-MLP prefill shape at TP2" '(( $(v17_prefi
 for bogus in "" ROWSHARD row-shard v16 "rowshard " ../rowshard; do
   check "unknown mode '$bogus' has no chunk" '! v17_prefill_chunk "$bogus" >/dev/null 2>&1'
   check "unknown mode '$bogus' has no flags" '! v17_prefill_flags "$bogus" >/dev/null 2>&1'
+  check "unknown mode '$bogus' has no capacity" '! v17_prefill_capacity "$bogus" >/dev/null 2>&1'
   status=0; out="$(v17_resolve_prefill "$bogus" 2>&1 >/dev/null)" || status=$?
   check "resolve refuses '$bogus' with status 2" '[ "$status" = 2 ]'
   check "resolve names the known modes for '$bogus'" '[[ "$out" == *"known: rowshard pipelined baseline"* ]]'
