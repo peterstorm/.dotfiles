@@ -78,7 +78,8 @@ V17_VARIANTS=(v16 uncensored)
 V17_CHECKPOINT="nvidia/GLM-5.3-Flash-FP4-Local@76348ddb2be2e35e39ecfc00e75dc07703f4f3d5"
 # The default state root (flare-home/, core receipts, logs). Export and run take it
 # from here, so they cannot disagree about where cores live; V17_ROOT overrides it.
-V17_DEFAULT_ROOT="/models/glm53-hyperflare-v17"
+# On the second NVMe, where every v17 core was exported (rpool has no room for them).
+V17_DEFAULT_ROOT="/models/nvme2/glm53-hyperflare-v17"
 
 # The local development signing key v16's export minted (sha256 of its ed25519
 # public key). The v17 export seeds its own state root with a copy of that key,
@@ -283,14 +284,26 @@ v17_core_of_entry() {
 
 # v17_receipt_core MODEL PREFILL < RECEIPT: the core a v17 export receipt names,
 # parsed and checked once: status 1 with the reason on stdout unless the receipt
-# names exactly one MODEL@VERSION core exported in PREFILL mode. Pure.
+# names exactly one MODEL@VERSION core exported in PREFILL mode from the three pinned
+# sources. A core carries kernels and graphs compiled from those sources, so one from
+# an earlier pin is refused rather than served under today's labels. The recipes
+# patch set is not part of it: the patches shape the export plan (host embedding,
+# row-shard headroom), and the core's plan is the core's own. Pure.
 v17_receipt_core() {
-  local receipt core prefill
+  local receipt core prefill source pinned exported
   receipt="$(cat)"
   core="$(sed -n 's/^core=//p' <<<"$receipt")"
   prefill="$(sed -n 's/^prefill=//p' <<<"$receipt")"
   if [ "$(grep -c '^core=' <<<"$receipt")" != 1 ]; then echo "the receipt must name exactly one core"; return 1; fi
   if ! [[ "$core" =~ ^"$1"@[A-Za-z0-9._-]+$ ]]; then echo "the receipt names core '$core', expected $1@<version>"; return 1; fi
   if [ "$prefill" != "$2" ]; then echo "the receipt is for prefill '${prefill:-<none>}', expected $2"; return 1; fi
+  for source in hyperflare_inference:"$V17_HYPERFLARE_INFERENCE_COMMIT" recipes:"$V17_RECIPES_COMMIT" \
+                flashinfer:"$V17_FLASHINFER_COMMIT"; do
+    pinned="${source#*:}" source="${source%%:*}"
+    exported="$(sed -n "s/^$source=//p" <<<"$receipt")"
+    if [ "$exported" != "$pinned" ]; then
+      echo "the core was exported from $source ${exported:-<none>}, expected $pinned; re-export it"; return 1
+    fi
+  done
   echo "$core"
 }

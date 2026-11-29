@@ -72,8 +72,10 @@ Conventions:
   display-manager state are checked before anything is stopped or started.
 - Monitoring never sits on the inference hot path. Engines expose Prometheus
   counters; `vllm-stats-record.py` turns per-interval deltas into the durable
-  ledger, and `ds4-native-metrics.py` polls Maya's cached `/metrics` on :8000
-  and re-exposes it model-labelled on :8010. `hyperflare-metrics.py` does the
+  ledger, and `ds4-native-metrics.py` reads Maya's `/metrics` on :8000 when
+  scraped (one read shared by the scrapes of the same second, so the switchers'
+  idle gate always sees the engine as it is) and re-exposes it model-labelled on
+  :8010. `hyperflare-metrics.py` does the
   same for Hyperflare on :8011, statelessly per scrape, adding the model label
   and the prefix-reuse tokens Hyperflare's prefill counter leaves out. None of
   them writes to an engine's stdin or asks it to compute anything, so prefill

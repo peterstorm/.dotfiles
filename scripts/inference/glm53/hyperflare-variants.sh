@@ -1,11 +1,11 @@
 # shellcheck shell=bash
 # The Hyperflare GLM-5.3 TP2 variants, and what each one is. A variant is one
-# checkpoint directory under /models/glm53-hyperflare, the package exported from
+# checkpoint directory under HYPERFLARE_CHECKPOINT_ROOT, the package exported from
 # it, the container that serves it and the id it is served as. The export, run
 # and switch launchers all derive their names from the variant here, so a
 # checkpoint, a package receipt and a container can never name different
-# variants (MODEL is derived, never passed alongside VARIANT). Functions only:
-# source it. tests/hyperflare-variants-unit.sh pins the table.
+# variants (MODEL is derived, never passed alongside VARIANT). Values and functions
+# only: source it. tests/hyperflare-variants-unit.sh pins the table.
 #
 #   v16           nvidia/GLM-5.3-Flash-FP4-Local as downloaded.
 #   uncensored    dealignai's GLM-5.3-Flash-UNCENSORED-NVFP4 (the refusal edit in
@@ -25,6 +25,12 @@
 # status, never a guess.
 
 HYPERFLARE_VARIANTS=(v16 uncensored)
+
+# Where the checkpoint directories live: the second NVMe since 2026-11-29 (rpool
+# keeps the package stores; the shards there were archived). The downloader and
+# both exports default to it; CKPT_ROOT (ROOT_HOST for the downloader) overrides it.
+# shellcheck disable=SC2034 # read by the scripts that source this
+HYPERFLARE_CHECKPOINT_ROOT="/models/nvme2/glm53-hyperflare"
 
 # hyperflare_variant_model VARIANT: the checkpoint directory, which Hyperflare
 # also uses as the model name. Status 1 for a variant that does not exist.

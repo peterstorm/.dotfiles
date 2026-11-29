@@ -6,7 +6,7 @@
 #
 #   TARGET          the container the run script starts
 #   EXPECTED_MODEL  the one id /v1/models must serve
-#   RUN             the run script (--preflight, --launch)
+#   RUN             the run script (--preflight, --identity, --launch)
 #   BOOT_RECEIPT    where an accepted boot's receipt goes
 #   PROFILE_LABEL   the profile's short name in messages (v16, uncensored, v17)
 #   MODE            status | start | stop
@@ -187,6 +187,30 @@ promote_restart_policy() {
   echo "PROMOTED: restart=unless-stopped"
 }
 
+# identity_mismatch WANT HAVE: WANT and HAVE are `label=value` lines; status 0 when
+# every WANT line is a whole line of HAVE, else status 1 and the first missing one on
+# stdout. Pure. WANT is what the run script's --identity says a launch would set.
+identity_mismatch() {
+  local line
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    grep -Fxq -- "$line" <<<"$2" || { printf '%s\n' "$line"; return 1; }
+  done <<<"$1"
+}
+
+# A running TARGET is the asked-for profile only when it carries every identity label
+# a launch would set now. One container name serves several cores (v17's PREFILL modes,
+# any re-export), so the name alone would accept a pipelined container for a baseline
+# request, or yesterday's package after a re-export.
+target_serves_request() {
+  local want have differs
+  want="$("$RUN" --identity)" || return 2
+  have="$(docker inspect "$TARGET" --format '{{range $k, $v := .Config.Labels}}{{$k}}={{$v}}{{"\n"}}{{end}}')" || return 2
+  differs="$(identity_mismatch "$want" "$have")" && return 0
+  echo "$TARGET is running, but not as asked ($differs is not on it); replacing it" >&2
+  return 1
+}
+
 restore_profiles() {
   local container failed=0
   for container in "$@"; do
@@ -205,7 +229,7 @@ hyperflare_switch_main() {
     echo "error: STARTUP_TIMEOUT_SECONDS must be a positive integer" >&2
     exit 2
   fi
-  local active_output previous_output container
+  local active_output previous_output container serves
   local -a active previous stopped
   case "$MODE" in
     status)
@@ -229,6 +253,13 @@ hyperflare_switch_main() {
       [ -z "$previous_output" ] || mapfile -t previous <<<"$previous_output"
       for container in "${previous[@]}"; do
         if [ "$container" = "$TARGET" ]; then
+          serves=0
+          target_serves_request || serves=$?
+          [ "$serves" != 2 ] || { echo "error: cannot compare running $TARGET with the request" >&2; exit 1; }
+          # Not as asked: it is replaced like any other running profile (idle gate,
+          # stop, launch). The launch reuses its name, so a failed one cannot bring
+          # the replaced container back; the other profiles are still restored.
+          [ "$serves" = 0 ] || continue
           wait_for_target
           require_generation
           require_metrics_bridge

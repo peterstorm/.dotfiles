@@ -10,8 +10,11 @@ translation once, at the edge:
 
   maya's server (:8000, bearer key)  ->  this bridge (:8010, no auth)
 
-Every scrape of `/metrics` reads the server's state live; there is no poll loop
-and no cached exposition. It never writes to `ds4n-serve`'s stdin and never asks
+A scrape of `/metrics` reads the server's state live; there is no poll loop, and
+the one read is shared only by the scrapes that arrive within `FRESH_SECONDS` of
+it (under the idle gate's 2 s sample spacing, so every gate sample still reads
+live, while Prometheus, the recorder and the gate hitting the bridge at once cost
+Maya one read, not one each). It never writes to `ds4n-serve`'s stdin and never asks
 the engine to do work, so prefill and decode are untouched. `/metrics?requests=all`
 is the same snapshot the Monitor tab reads: last finished requests, totals,
 expert-tier gauges.
@@ -53,10 +56,12 @@ import json
 import math
 import os
 import sys
+import threading
+import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 DEFAULT_SOURCE = "http://127.0.0.1:8000"
@@ -64,6 +69,9 @@ DEFAULT_LISTEN = "0.0.0.0:8010"
 DEFAULT_KEY_FILE = "~/.config/ds4-flash/api-key"
 # Below the idle gate's own 5 s curl budget for the three reads of one scrape.
 HTTP_TIMEOUT_SECONDS = 1.5
+# How long one read answers every scrape: under the idle gate's 2 s sample
+# spacing (inference_require_idle_endpoint), so no two gate samples share one.
+FRESH_SECONDS = 1.0
 
 # Maya's exposition must contain these for the server to be ds4-native rather
 # than a vLLM/SGLang container reusing port 8000.
@@ -308,18 +316,39 @@ def http_fetch(source: str, key_file: Path) -> Fetch:
     return fetch
 
 
-class EngineSource:
-    """Read Maya on every scrape; keep only the cumulative histogram state.
+# The clock port: monotonic seconds (time.monotonic; an advanceable fake in tests).
+Clock = Callable[[], float]
 
-    HTTPServer serves one request at a time, so scrapes never interleave.
+
+class EngineSource:
+    """Read Maya for a scrape, share that read for FRESH_SECONDS, and keep the
+    cumulative histogram state between reads.
+
+    Scrapes arrive on several threads (BridgeServer); the lock makes one read at
+    a time, and a scrape that waited on it gets that read's answer.
     """
 
-    def __init__(self, fetch: Fetch):
+    def __init__(self, fetch: Fetch, clock: Clock = time.monotonic, fresh_for: float = FRESH_SECONDS):
         self._fetch = fetch
+        self._clock = clock
+        self._fresh_for = fresh_for
+        self._lock = threading.Lock()
+        self._answer: tuple[float, tuple[int, str]] | None = None
         self._snapshot = None
         self._seen: set[str] = set()
         self._newest = 0.0
         self._last_error = None
+
+    def scrape(self) -> tuple[int, str]:
+        """(status, body): the exposition of a read at most FRESH_SECONDS old,
+        or 503 with why that read failed."""
+        with self._lock:
+            now = self._clock()
+            if self._answer is not None and now - self._answer[0] < self._fresh_for:
+                return self._answer[1]
+            answer = self._read()
+            self._answer = (now, answer)
+            return answer
 
     def _model(self) -> str:
         payload = json.loads(self._fetch("/v1/models"))
@@ -328,7 +357,7 @@ class EngineSource:
             raise ValueError("no served model")
         return str(models[0]["id"])
 
-    def scrape(self) -> tuple[int, str]:
+    def _read(self) -> tuple[int, str]:
         """(status, body): this read's exposition, or 503 with why it failed."""
         try:
             values = parse_gauges(self._fetch("/metrics/prometheus"))
@@ -393,6 +422,13 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("ds4-native-metrics: " + fmt % args + "\n")
 
 
+class BridgeServer(ThreadingHTTPServer):
+    """One thread per scrape, so a slow Maya read holds no other scraper's
+    connection: they wait on EngineSource's lock and share that read."""
+
+    daemon_threads = True
+
+
 def parse_listen(raw: str) -> tuple[str, int]:
     host, _, port = raw.rpartition(":")
     return (host or "0.0.0.0"), int(port)
@@ -408,8 +444,8 @@ def main() -> int:
 
     Handler.source = EngineSource(http_fetch(source, key_file))
     host, port = parse_listen(listen)
-    server = HTTPServer((host, port), Handler)
-    sys.stderr.write(f"ds4-native-metrics: {source} -> {host}:{port}, read live per scrape\n")
+    server = BridgeServer((host, port), Handler)
+    sys.stderr.write(f"ds4-native-metrics: {source} -> {host}:{port}, read live, shared for {FRESH_SECONDS:g}s\n")
     server.serve_forever()
     return 0
 

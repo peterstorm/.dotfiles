@@ -49,8 +49,10 @@ Nothing about v17 touches the primaries:
 | | |
 |---|---|
 | image | `peterstorm/glm53-hyperflare-upstream:hfi19c098c8-hfr72494813-fi335459b2-rpd4551650-cu131` (third pin plus local patches 0001–0002, set `d4551650`, 2026-11-29; the 0001-only image was `rped891f12`) |
-| state root | `V17_ROOT`, default `/models/glm53-hyperflare-v17`: `flare-home/` (shared by both variants), `core-<variant>-<prefill>.txt`, export logs |
-| checkpoints | `CKPT_ROOT`, default `/models/glm53-hyperflare` (v16's). On desktop now `/models/nvme2/glm53-hyperflare` |
+| state root | `V17_ROOT`, default `/models/nvme2/glm53-hyperflare-v17` (pins.sh `V17_DEFAULT_ROOT`; the rpool path it named before 2026-11-29 never existed): `flare-home/` (shared by both variants), `core-<variant>-<prefill>.txt`, export logs |
+| checkpoints | `CKPT_ROOT`, default `/models/nvme2/glm53-hyperflare` (v16's, `HYPERFLARE_CHECKPOINT_ROOT` in hyperflare-variants.sh) |
+| core receipts | `v17_receipt_core` refuses a core whose receipt names other Hyperflare, recipes or FlashInfer commits than the pins (a re-pin needs a re-export). An earlier recipes patch set still serves: the patches shape the export plan only, and the container's `core-recipes-patches` label names the core's |
+| switching | the switch accepts a running v17 container only when it carries every label `run-…-v17.sh --identity` prints (package, prefill, embedding, scheduler, prefix cache, PCIe check, patch sets), so `PREFILL=baseline … start` over a pipelined container replaces it instead of promoting it under the baseline receipt |
 | pins | `scripts/inference/glm53/glm53-v17-hyperflare/pins.sh`, the only place a commit or the patch-set digest is written |
 | local patches | `glm53-v17-hyperflare/patches/recipes/*.patch`, applied over the recipes pin, pinned by sha256 (see "Local patch: host embedding") |
 | contract | `tests/glm53-flash-hyperflare-tp2-v17-contract.sh`, `tests/glm53-v17-hyperflare-unit.sh` |

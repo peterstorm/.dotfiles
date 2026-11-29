@@ -58,8 +58,8 @@ PCIE_PERF_CHECK="${PCIE_PERF_CHECK:-enforce}"
 MODE="${1:---launch}"
 
 case "$MODE" in
-  --launch | --preflight) ;;
-  *) echo "usage: ${0##*/} [--launch|--preflight]" >&2; exit 2 ;;
+  --launch | --preflight | --identity) ;;
+  *) echo "usage: ${0##*/} [--launch|--preflight|--identity]" >&2; exit 2 ;;
 esac
 case "$SCHEDULER" in
   balanced | throughput) ;;
@@ -101,10 +101,31 @@ ENTRY="$(sed -n 's/^entry=//p' "$CORE_RECEIPT")"
 # Informational (a label): where the core keeps the token embedding. A receipt from
 # before the host-embedding patch has no line, and its core keeps it on the device.
 EMBEDDING="$(sed -n 's/^embedding=//p' "$CORE_RECEIPT")"
+# Informational too: the recipes patch set the core was exported with, which can be an
+# earlier one than the image's (v17_receipt_core says why that still serves).
+CORE_PATCHES="$(sed -n 's/^recipes_patches=//p' "$CORE_RECEIPT")"
 [[ "$ENTRY" == /flare-home/* && "$(v17_core_of_entry "$ENTRY")" == "$CORE" && -d "$FLARE_HOME${ENTRY#/flare-home}" ]] || {
   echo "error: core $CORE is not in the store at $FLARE_HOME${ENTRY#/flare-home}" >&2
   exit 1
 }
+
+# What this launch is, as container labels: the switch accepts a running container
+# only when it carries every one (hyperflare-switch.sh target_serves_request).
+IDENTITY_LABELS=(
+  "ai.peterstorm.inference.variant=$VARIANT"
+  "ai.peterstorm.inference.package=$CORE"
+  "ai.peterstorm.inference.prefill=$PREFILL"
+  "ai.peterstorm.inference.embedding=${EMBEDDING:-device}"
+  "ai.peterstorm.inference.core-recipes-patches=${CORE_PATCHES:-none}"
+  "$V17_LABEL_RP=$V17_RECIPES_PATCHES_DIGEST"
+  "ai.peterstorm.inference.scheduler=$SCHEDULER"
+  "ai.peterstorm.inference.prefix-cache=$PREFIX_CACHE"
+  "ai.peterstorm.inference.pcie-perf-check=$PCIE_PERF_CHECK"
+)
+if [ "$MODE" = --identity ]; then
+  printf '%s\n' "${IDENTITY_LABELS[@]}"
+  exit 0
+fi
 
 # shellcheck disable=SC2054 # "0,1" is flare's single --gpus value, not two elements
 FLARE_ARGS=(
@@ -140,21 +161,14 @@ docker run -d --init \
   --stop-timeout 120 \
   --name "$CONTAINER" \
   --label ai.peterstorm.inference.profile="$CONTAINER" \
-  --label ai.peterstorm.inference.variant="$VARIANT" \
   --label ai.peterstorm.inference.engine=hyperflare \
   --label "$V17_LABEL_HFI=$V17_HYPERFLARE_INFERENCE_COMMIT" \
   --label "$V17_LABEL_HFR=$V17_RECIPES_COMMIT" \
   --label "$V17_LABEL_FI=$V17_FLASHINFER_COMMIT" \
-  --label "$V17_LABEL_RP=$V17_RECIPES_PATCHES_DIGEST" \
   --label ai.peterstorm.inference.checkpoint="$CHECKPOINT" \
-  --label ai.peterstorm.inference.package="$CORE" \
-  --label ai.peterstorm.inference.prefill="$PREFILL" \
-  --label ai.peterstorm.inference.embedding="${EMBEDDING:-device}" \
   --label ai.peterstorm.inference.parallelism=tp2-dcp2 \
   --label ai.peterstorm.inference.speculation=mtp5-adaptive \
-  --label ai.peterstorm.inference.scheduler="$SCHEDULER" \
-  --label ai.peterstorm.inference.prefix-cache="$PREFIX_CACHE" \
-  --label ai.peterstorm.inference.pcie-perf-check="$PCIE_PERF_CHECK" \
+  "${IDENTITY_LABELS[@]/#/--label=}" \
   --gpus all \
   --network host \
   --ipc host \

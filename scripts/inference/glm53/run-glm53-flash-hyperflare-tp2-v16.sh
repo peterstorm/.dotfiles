@@ -60,8 +60,8 @@ SIGNING_KEY_FINGERPRINT="f2bca6f9fd072391b10fc6fbd7c2cafd2e0e518fde57e0b05f2d48a
 MODE="${1:---launch}"
 
 case "$MODE" in
-  --launch | --preflight) ;;
-  *) echo "usage: ${0##*/} [--launch|--preflight]" >&2; exit 2 ;;
+  --launch | --preflight | --identity) ;;
+  *) echo "usage: ${0##*/} [--launch|--preflight|--identity]" >&2; exit 2 ;;
 esac
 case "$SCHEDULER" in
   interactive | balanced) ;;
@@ -117,6 +117,20 @@ package_dir="$FLARE_HOME/.cache/flare/cores/models/${PACKAGE%@*}/${PACKAGE#*@}"
   exit 1
 }
 
+# What this launch is, as container labels: the switch accepts a running container
+# only when it carries every one (hyperflare-switch.sh target_serves_request), so a
+# re-exported package or another scheduler replaces the running one.
+IDENTITY_LABELS=(
+  "ai.peterstorm.inference.package=$PACKAGE"
+  "ai.peterstorm.inference.flashinfer-fixes=$FLASHINFER_FIXES"
+  "ai.peterstorm.inference.scheduler=$SCHEDULER"
+  "ai.peterstorm.inference.prefix-cache=$PREFIX_CACHE"
+)
+if [ "$MODE" = --identity ]; then
+  printf '%s\n' "${IDENTITY_LABELS[@]}"
+  exit 0
+fi
+
 # shellcheck disable=SC2054 # "0,1" is flare's single --gpus value, not two elements
 FLARE_ARGS=(
   run "$PACKAGE" --gpus 0,1 --host 0.0.0.0 --port 8000
@@ -158,13 +172,10 @@ docker run -d --init \
   --label ai.peterstorm.inference.profile="$NAME" \
   --label ai.peterstorm.inference.engine=hyperflare \
   --label ai.peterstorm.inference.hyperflare-commit="$HYPERFLARE_COMMIT" \
-  --label ai.peterstorm.inference.flashinfer-fixes="$FLASHINFER_FIXES" \
   --label ai.peterstorm.inference.checkpoint="$CHECKPOINT_LABEL" \
-  --label ai.peterstorm.inference.package="$PACKAGE" \
   --label ai.peterstorm.inference.parallelism=tp2-dcp2 \
   --label ai.peterstorm.inference.speculation=mtp5-adaptive \
-  --label ai.peterstorm.inference.scheduler="$SCHEDULER" \
-  --label ai.peterstorm.inference.prefix-cache="$PREFIX_CACHE" \
+  "${IDENTITY_LABELS[@]/#/--label=}" \
   --gpus all \
   --network host \
   --ipc host \
