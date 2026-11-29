@@ -505,7 +505,7 @@ unchanged: same fork commit, recipe scripts, flags, checkpoints and served ids.
 - **Image**: `peterstorm/glm53-hyperflare:ac9136b-fi113-cu131`, label
   `ai.peterstorm.inference.flashinfer-fixes=fi113`.
 - **Packages**: the kernel is compiled into the package at export, so a new image
-  alone changes nothing. Both variants are re-exported, and each receipt records
+  alone changes nothing. Both variants were re-exported, and each receipt records
   `flashinfer_fixes=fi113`. The run script refuses a receipt without it, so the
   pre-fix packages (`…202611141415`, `…202611151748`) cannot be served by mistake.
   The weights are byte-identical, so the new packages share every weight blob with
@@ -514,6 +514,37 @@ unchanged: same fork commit, recipe scripts, flags, checkpoints and served ids.
 - **Export**: `CKPT_ROOT=/models/nvme2/glm53-hyperflare VARIANT=<v16|uncensored>
   scripts/inference/glm53/export-glm53-flash-hyperflare-tp2-v16.sh`, with both GPUs
   idle.
+
+Done on 2026-11-29 (image `sha256:b79c1161…`; the build reused every cached layer
+before the patch step):
+
+| variant | package | export | KV tokens (before) | snapshot slots |
+|---|---|---|---|---|
+| v16 | `glm53-fp4-local@gb202-tp2-202611291407` | 12 min | 2,247,680 (2,240,000) | 87 |
+| uncensored | `glm53-uncensored@gb202-tp2-202611291427` | 12 min | 2,279,424 (2,271,744) | 88 |
+
+- **Acceptance:** both were accepted and promoted through `switch-primary.sh`. Each
+  answered "09:40 → 13:15 in minutes" with `215` (`finish=stop`), echoed
+  `Zyx-8841 qwerty Ångström façade naïve 東京 🙂` exactly, and called
+  `get_weather({"city":"Copenhagen"})`.
+- **Speed:** v16, same probe and fixture as the v17 A/B, reclaw stopped
+  (`/models/nvme2/bench/v16-fi113/`):
+
+  | | c1 | c4 | c8 | prefill ~22K |
+  |---|---|---|---|---|
+  | before | 178.8 | 382.1 | 433.9 | 9,610 |
+  | with #113 | 185.0 | 395.3 | 460.4 | 9,937 |
+
+  The fix costs nothing; the differences are within MTP-acceptance noise.
+- **Disk:** each package's only unshared bytes are its two per-rank
+  `initial-state.safetensors` (4.7 GiB each, 9.5 GiB together). The weights share
+  blobs with every other package of the same checkpoint. rpool, which is also `/`,
+  went 31 → 20 GiB free with the new v16 package beside the old one. By decision, the
+  pre-fix packages were then removed (`flare models remove`, `flare models gc`), the
+  old v16 before the uncensored export and the old uncensored after it. rpool ended
+  at 29 GiB free, with a watchdog ready to kill either export below 8 GiB. Rolling
+  back to a pre-fix package means re-exporting with the `ac9136b-cu131` image (still
+  on desktop) and the previous scripts.
 
 ## Not yet qualified
 
