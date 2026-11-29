@@ -45,6 +45,13 @@ FLARE_HOME="$V17_ROOT/flare-home"
 CORE_RECEIPT="$V17_ROOT/core-$PROFILE.txt"
 PREFIX_CACHE="${PREFIX_CACHE:-16G}"
 SCHEDULER="${SCHEDULER:-balanced}"
+# Upstream flare run refuses PCIe TP>1 unless the host passes `flare doctor`'s
+# performance checks. Desktop fails one: NVreg_EnablePCIERelaxedOrderingMode=0
+# (2026-11-29). v16 runs with it off too, so `bypass` measures v17's software
+# against v16 at the same PCIe settings; enabling relaxed ordering is a host change
+# (modprobe option + reboot) and its own A/B. `enforce` is the default; the
+# choice is a container label, so a bypassed boot is never mistaken for an enforced one.
+PCIE_PERF_CHECK="${PCIE_PERF_CHECK:-enforce}"
 MODE="${1:---launch}"
 
 case "$MODE" in
@@ -54,6 +61,11 @@ esac
 case "$SCHEDULER" in
   balanced | throughput) ;;
   *) echo "error: SCHEDULER must be balanced (upstream default) or throughput" >&2; exit 2 ;;
+esac
+case "$PCIE_PERF_CHECK" in
+  enforce) PERF_CHECK_ARGS=() ;;
+  bypass) PERF_CHECK_ARGS=(--bypass-performance-check) ;;
+  *) echo "error: PCIE_PERF_CHECK must be enforce (default) or bypass" >&2; exit 2 ;;
 esac
 [[ "$PREFIX_CACHE" =~ ^[1-9][0-9]*G$ ]] || {
   echo "error: PREFIX_CACHE must be whole gibibytes, e.g. 16G" >&2
@@ -99,6 +111,7 @@ FLARE_ARGS=(
   # key, which the v17 export seeds into its own state root (pins.sh).
   --dangerously-approve-key "$V17_SIGNING_KEY_FINGERPRINT"
   --dangerously-accept-publisher local-development
+  ${PERF_CHECK_ARGS[@]+"${PERF_CHECK_ARGS[@]}"}
 )
 
 if [ "$MODE" = --preflight ]; then
@@ -133,6 +146,7 @@ docker run -d --init \
   --label ai.peterstorm.inference.speculation=mtp5-adaptive \
   --label ai.peterstorm.inference.scheduler="$SCHEDULER" \
   --label ai.peterstorm.inference.prefix-cache="$PREFIX_CACHE" \
+  --label ai.peterstorm.inference.pcie-perf-check="$PCIE_PERF_CHECK" \
   --gpus all \
   --network host \
   --ipc host \

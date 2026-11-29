@@ -190,6 +190,12 @@ contains "$RUN" 'PREFIX_CACHE="${PREFIX_CACHE:-16G}"'
 contains "$RUN" 'SCHEDULER="${SCHEDULER:-balanced}"'
 contains "$RUN" '  balanced | throughput) ;;'
 absent "$RUN" 'interactive)'
+# flare doctor's PCIe performance checks are enforced unless bypassed by name,
+# and the choice is a label on the container.
+contains "$RUN" 'PCIE_PERF_CHECK="${PCIE_PERF_CHECK:-enforce}"'
+contains "$RUN" '  enforce) PERF_CHECK_ARGS=() ;;'
+contains "$RUN" '  bypass) PERF_CHECK_ARGS=(--bypass-performance-check) ;;'
+contains "$RUN" '--label ai.peterstorm.inference.pcie-perf-check="$PCIE_PERF_CHECK"'
 contains "$RUN" '--api-key-file /run/inference/api-key'
 contains "$RUN" '-v "$KEYFILE:/run/inference/api-key:ro"'
 contains "$RUN" '--restart no'
