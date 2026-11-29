@@ -56,7 +56,7 @@ ComfyUI remains loopback-only and systemd-confined.
 | Curated creative suite | 54 workflows under six task folders: 53 official adaptations plus one pinned Krea realism derivation | pinned template package; exact file manifest + model-aware adaptation + JSON gate |
 | MiniMax Music 3 workflow | Official Comfy workflow adapted to the full-quality selectors | workflow-templates commit + exact file hash + JSON/model gate |
 | MiniMax H3 Singularity action candidate | Public v1.3 checkpoint plus deterministic Ref2VA graph adaptations | exact HF revisions, sizes, SHA-256 values, role-aware graph validation, and fixed-seed A/B control |
-| Full Template Library | official Comfy workflow browser library | Comfy package 0.11.48 in the Nix closure |
+| Full Template Library | official Comfy workflow browser library | Comfy package 0.11.66 in the Nix closure |
 | Krea/edit/prompt model files | `/models/comfyui/` | HF revision + exact size + SHA-256 manifest |
 | FLUX.2 Klein 9B BF16, encoder, VAE, and two Krea LoRAs | `/models/comfyui/` | HF revisions/Civitai model versions + exact size + SHA-256 manifest |
 | Gokay Krea 2 Realism LoRA | `/models/comfyui/loras/krea2_realism_lora.safetensors` | HF revision `32f0436...` + exact 469,288,512-byte size + SHA-256 |
@@ -66,10 +66,14 @@ ComfyUI remains loopback-only and systemd-confined.
 | Comfy account/partner credits | Comfy account | external prepaid service |
 | Blackfrost Qwen bearer key | `~/.config/qwen38/api-key` | private file, never a node widget |
 
-The current flake resolves ComfyUI 0.34.0 at commit
-`12d5279438bfefc058a269eae805ceab6047777f`, frontend 1.49.6, workflow
-templates 0.11.48, comfy-kitchen 0.2.31, and PyTorch 2.11.0 with CUDA 13.2
-libraries. Music 3 native core support landed in
+`comfyui.service` runs ComfyUI 0.34.0 at commit
+`12d5279438bfefc058a269eae805ceab6047777f` (the `legacyComfyui` build: 0.37.0's
+asset-catalog migration would discard the existing assets' manual metadata), on
+the Python closure it shares with 0.37.0: frontend 1.52.7, workflow
+templates 0.11.66, comfy-kitchen 0.2.35, and PyTorch 2.11.0 with CUDA 13.2
+libraries. ComfyUI 0.37.0 (`73c9bad4d21e7addbe1d13bc92eee0f1431b017d`) runs only in
+the separate, manually started `comfyui-qwen21` unit on :8189
+(`qwen-image-2.1-bf16-krea-adaptations.md`). Music 3 native core support landed in
 `efd4e951a00e85bd92e79f1d685427912b0dad5e`, which the 0.34.0 pin contains.
 
 ## Why this architecture
@@ -1117,10 +1121,10 @@ There are three distinct workflow inventories; do not conflate them:
   separate legal gates. Other local graphs remain weightless until their own
   profile is licensed, pinned, downloaded, and qualified.
 
-The workflow browser uses Comfy's required 0.11.48 package, while the curated 54
+The workflow browser uses Comfy's required 0.11.66 package, while the curated 54
 remain sourced from the separately pinned and previously qualified JSON corpus
 0.1.37. The newer 0.1.50 JSON silently added active Turbo LoRA nodes to the H3
-T2V/I2V templates, and the browser's metadata now demands 0.1.57; the curated
+T2V/I2V templates, and the browser's metadata now demands 0.1.92; the curated
 corpus stays on the audited 0.1.37 and those graphs are not promoted into the
 production suite without a new topology audit. The curated files come from official immutable
 sources, not community workflow aggregators. They provide:
@@ -2442,7 +2446,7 @@ Do not call the stack qualified until:
       activation starts it on loopback only.
 - [ ] Comfy logs load Blackfrost Qwen plus all pinned Episode 24/29/30, Detail Daemon, and KJNodes dependencies with no failed imports.
 - [ ] Twelve BF16 Episode 24 workflows, one Krea/FLUX Klein workflow, eight Episode 29 workflows, seven Episode 30 workflows, 21 contest-production workflows, 54 curated workflows, one full-quality Music 3 workflow, and 16 unique sample inputs are present.
-- [ ] ComfyUI is exactly 0.34.0 with frontend 1.49.6, workflow templates 0.11.48, and comfy-kitchen 0.2.31.
+- [ ] ComfyUI is exactly 0.34.0 (0.37.0 only in `comfyui-qwen21`) with frontend 1.52.7, workflow templates 0.11.66, and comfy-kitchen 0.2.35.
 - [ ] Episode 24 simple, LoRA, prompt-enhancer, low-VRAM, extra-pass, and 2K graphs expose only the BF16 Krea DiT, expected standard/abliterated BF16 encoder, and pinned Qwen VAE.
 - [ ] The three abliterated-encoder graphs complete the same fixed prompts as their standard counterparts; record refusal behavior, prompt adherence, quality, and peak VRAM.
 - [ ] Every curated workflow parses and every required node type is registered.

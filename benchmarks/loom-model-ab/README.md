@@ -55,13 +55,16 @@ contract test pins every released protocol hash and fails if one is edited.
 
 ## Why this is measurable
 
-`pi/model-routing.json` routes local parents through the parent binding: its
-first rule that can match a local parent is `local-workloads-use-parent`
-(`use: {kind: parent}`), which `verify-harness.sh` asserts. When the parent Pi
-session uses a `desktop-vllm/*` model, every planning child must inherit that
-exact provider/model/thinking selector. The rendered phase-agent files carry a
-declared thinking default (e.g. `:high`); the parent rule overrides it at spawn,
-so the attested effective selector is what counts. Both ordinary subagents
+`pi/model-routing.json` gives a `desktop-vllm/*` parent's children the model
+that provider serves now, at a pinned `max` thinking level (`served-max`, since
+2026-11-17), and any other local parent's children the parent itself. A run is
+measurable only when every planning child runs on the arm's exact
+provider/model/thinking selector, so `verify-harness.sh` checks the routing
+against each local arm's own level (`scripts/local-selector-invariant.jq`): the
+`:max` arms pass, and an `:xhigh` arm (the retired Qwen ones) is refused until
+the route stops pinning max. The rendered phase-agent files carry a declared
+thinking default (e.g. `:high`); the route overrides it at spawn, so the
+attested effective selector is what counts. Both ordinary subagents
 and interactive RPC phase children are checked by
 `scripts/verify-run-models.sh`; missing or mismatched routing evidence voids the
 run.

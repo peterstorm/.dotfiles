@@ -18,8 +18,12 @@ LAUNCHERS=(
   "$ROOT/scripts/inference/qwen38/run-qwen38-27b-bf16-dspark-sglang.sh"
   "$ROOT/scripts/inference/qwen38/run-qwen38-27b-bf16-dflash2-sglang-v2.sh"
   "$ROOT/scripts/inference/qwen38/run-qwen38-27b-bf16-dflash2-vllm-v2.sh"
-  "$ROOT/scripts/inference/glm53/run-glm53-flash-nvfp4-vllm-sm120-v2.sh"
   "$ROOT/scripts/inference/qwen38/run-qwen38-27b-blackfrost-abliterated-bf16-vllm.sh"
+  # The primaries' launchers (INDEX.md).
+  "$ROOT/scripts/inference/glm53/run-glm53-flash-hyperflare-tp2-v16.sh"
+  "$ROOT/scripts/inference/glm53/run-glm53-flash-hyperflare-tp2-v17.sh"
+  "$ROOT/scripts/inference/glm53/glm53-native/run-glm53-native.sh"
+  "$ROOT/scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh"
 )
 
 fail() {
@@ -76,7 +80,9 @@ jq -e '
 
 for launcher in "${LAUNCHERS[@]}"; do
   bash -n "$launcher"
-  contains "$launcher" 'source "$SCRIPT_DIR/../shared/inference-api-key.sh"'
+  # One directory deeper for a profile with its own folder (glm53/glm53-native/).
+  grep -Eq -- '^source "\$SCRIPT_DIR/(\.\./)+shared/inference-api-key\.sh"$' "$launcher" \
+    || fail "$launcher does not source the shared inference-api-key.sh"
   contains "$launcher" 'inference_prepare_api_key'
 done
 contains "$SWITCH" 'source "$SCRIPT_DIR/../shared/inference-api-key.sh"'
