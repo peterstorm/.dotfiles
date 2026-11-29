@@ -126,7 +126,82 @@ check("histogram has an +Inf bucket", 'le="+Inf"} 2' in out)
 check("histogram has a count", 'ds4:e2e_request_latency_seconds_count{model_name="warmind-1017-native"} 1' in out)
 check("label values escape quotes", 'model_name="a\\"b"' in metrics.render(metrics.replace(snapshot, model='a"b')))
 
+# --- the shell reads the engine live, through the fetch port ---------------
+# The idle gate (inference-profile-catalog.sh) trusts the first bridge that
+# answers, so a scrape must describe :8000 as it is now: a request that started
+# since the last scrape must show, and an engine that left :8000 must turn the
+# bridge 503 at once, not after a poll interval or a staleness window
+# (2026-11-29: a 15 s poll and a 90 s stale snapshot refused one cutover and
+# read a gone engine's snapshot as the new one's load).
+
+
+class FakeEngine:
+    """The fetch port's in-memory adapter: serves whatever the test sets."""
+
+    def __init__(self):
+        self.up = True
+        self.running = 0
+        self.waiting = 0
+        self.model = "warmind-1017-native"
+        self.rows = []
+
+    def __call__(self, path):
+        if not self.up:
+            raise OSError("connection refused")
+        if path == "/metrics/prometheus":
+            return (
+                "llamacpp:prompt_tokens_total 10\nllamacpp:tokens_predicted_total 5\n"
+                f"llamacpp:requests_processing {self.running}\n"
+                f"llamacpp:requests_deferred {self.waiting}\nmaya:requests_total {len(self.rows)}\n"
+            )
+        if path == "/v1/models":
+            return '{"data": [{"id": "%s"}]}' % self.model
+        if path == "/metrics?requests=all":
+            return metrics.json.dumps({"requests": self.rows})
+        raise AssertionError(f"unexpected path {path}")
+
+
+def running_of(body):
+    return [line for line in body.splitlines() if line.startswith("ds4:requests_running{")]
+
+
+engine = FakeEngine()
+source = metrics.EngineSource(engine)
+status, body = source.scrape()
+check("a readable engine answers 200", status == 200)
+check("an idle engine reads 0 running", running_of(body) == ['ds4:requests_running{model_name="warmind-1017-native"} 0'])
+engine.running, engine.waiting = 1, 2
+status, body = source.scrape()
+check("a request that just started shows on the next scrape", running_of(body) == ['ds4:requests_running{model_name="warmind-1017-native"} 1'])
+check("waiting requests show too", 'ds4:requests_waiting{model_name="warmind-1017-native"} 2' in body)
+engine.up = False
+status, body = source.scrape()
+check("an engine that left :8000 is a 503 at once, not its last snapshot", status == 503 and "ds4:requests_running" not in body)
+check("the 503 names why", "connection refused" in body)
+engine.up, engine.running, engine.waiting = True, 0, 0
+status, body = source.scrape()
+check("an engine that arrived answers on the first scrape after it", status == 200 and running_of(body))
+
+engine.rows = rows
+source.scrape()
+status, body = source.scrape()
+check("history rows still count once across scrapes", 'ds4:time_to_first_token_seconds_count{model_name="warmind-1017-native"} 2' in body)
+engine.model = "deepseek-v4.1-flash-native"
+status, body = source.scrape()
+check("a different model restarts the cumulative series", 'ds4:time_to_first_token_seconds_count{model_name="deepseek-v4.1-flash-native"} 2' in body)
+
+
+class NotNative(FakeEngine):
+    def __call__(self, path):
+        if path == "/metrics/prometheus":
+            return "vllm:num_requests_running 0\n"
+        return super().__call__(path)
+
+
+status, body = metrics.EngineSource(NotNative()).scrape()
+check("another runtime on :8000 is a 503", status == 503 and "not a ds4-native server" in body)
+
 if failures:
     print(f"{failures} failure(s)", file=sys.stderr)
     raise SystemExit(1)
-print("PASS: ds4-native metrics functional core")
+print("PASS: ds4-native metrics functional core and live shell")
