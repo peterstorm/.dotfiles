@@ -10,10 +10,19 @@ translation once, at the edge:
 
   maya's server (:8000, bearer key)  ->  this bridge (:8010, no auth)
 
-It polls the server's cached state every `DS4_NATIVE_POLL_SECONDS`; it never
-writes to `ds4n-serve`'s stdin and never asks the engine to do work, so prefill
-and decode are untouched. `/metrics?requests=all` is the same snapshot the
-Monitor tab reads: last finished requests, totals, expert-tier gauges.
+Every scrape of `/metrics` reads the server's state live; there is no poll loop
+and no cached exposition. It never writes to `ds4n-serve`'s stdin and never asks
+the engine to do work, so prefill and decode are untouched. `/metrics?requests=all`
+is the same snapshot the Monitor tab reads: last finished requests, totals,
+expert-tier gauges.
+
+Why live: the switchers' idle gate (`inference-profile-catalog.sh`) reads
+`ds4:requests_running`/`_waiting` from the first bridge that answers. Until
+2026-11-29 this bridge polled every 15 s and served its last good snapshot for
+90 s, so right after a switch to ds4 it was still 503 (the next cutover was
+refused), right after a switch away it kept answering with the gone engine's
+snapshot (the gate read it instead of the new runtime's bridge), and a request
+started since the last poll was invisible to the gate's samples.
 
 Why the extra request for the request history: Maya exposes cumulative token
 totals but no latency histograms. Each new finished request carries prompt_ms,
@@ -36,16 +45,16 @@ Exposition contract (consumed by `tests/inference-monitoring-contract.sh`):
 plus the expert-tier gauges and `model_name` on every series.
 
 A 503 means "no native engine behind me right now" (vLLM profile active,
-container stopped, or auth failed); the recorder then skips the interval, so a
-runtime switch cannot splice counters into the wrong series.
+container stopped, or auth failed), decided by this scrape's own read; the
+recorder then skips the interval, so a runtime switch cannot splice counters
+into the wrong series.
 """
 import json
 import math
 import os
 import sys
-import threading
-import time
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -53,9 +62,8 @@ from pathlib import Path
 DEFAULT_SOURCE = "http://127.0.0.1:8000"
 DEFAULT_LISTEN = "0.0.0.0:8010"
 DEFAULT_KEY_FILE = "~/.config/ds4-flash/api-key"
-POLL_SECONDS = float(os.environ.get("DS4_NATIVE_POLL_SECONDS", "15"))
-STALE_AFTER_SECONDS = float(os.environ.get("DS4_NATIVE_STALE_SECONDS", "90"))
-HTTP_TIMEOUT_SECONDS = 5.0
+# Below the idle gate's own 5 s curl budget for the three reads of one scrape.
+HTTP_TIMEOUT_SECONDS = 1.5
 
 # Maya's exposition must contain these for the server to be ds4-native rather
 # than a vLLM/SGLang container reusing port 8000.
@@ -282,43 +290,53 @@ def render(snapshot: Snapshot) -> str:
 
 # --- imperative shell ------------------------------------------------------
 
-class SourceCache:
-    """Poll Maya once per interval; serve the last good snapshot to scrapes."""
+# The engine read port: GET path on Maya's server, the body as text; raises
+# OSError when the server cannot answer.
+Fetch = Callable[[str], str]
 
-    def __init__(self, source: str, key_file: Path):
-        self.source = source.rstrip("/")
-        self.key_file = key_file
-        self._lock = threading.Lock()
-        self._snapshot = None
-        self._seen: set[str] = set()
-        self._newest = 0.0
-        self._last_ok = 0.0
-        self._last_error = "no poll yet"
 
-    def _get(self, path: str) -> str:
-        key = self.key_file.read_text().strip()
-        request = urllib.request.Request(
-            self.source + path,
-            headers={"Authorization": f"Bearer {key}"},
-        )
+def http_fetch(source: str, key_file: Path) -> Fetch:
+    """The production adapter: Maya's server behind the shared bearer key."""
+    base = source.rstrip("/")
+
+    def fetch(path: str) -> str:
+        key = key_file.read_text().strip()
+        request = urllib.request.Request(base + path, headers={"Authorization": f"Bearer {key}"})
         with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
             return response.read().decode("utf-8")
 
+    return fetch
+
+
+class EngineSource:
+    """Read Maya on every scrape; keep only the cumulative histogram state.
+
+    HTTPServer serves one request at a time, so scrapes never interleave.
+    """
+
+    def __init__(self, fetch: Fetch):
+        self._fetch = fetch
+        self._snapshot = None
+        self._seen: set[str] = set()
+        self._newest = 0.0
+        self._last_error = None
+
     def _model(self) -> str:
-        payload = json.loads(self._get("/v1/models"))
+        payload = json.loads(self._fetch("/v1/models"))
         models = payload.get("data") or []
         if not models or not models[0].get("id"):
             raise ValueError("no served model")
         return str(models[0]["id"])
 
-    def poll(self) -> None:
+    def scrape(self) -> tuple[int, str]:
+        """(status, body): this read's exposition, or 503 with why it failed."""
         try:
-            values = parse_gauges(self._get("/metrics/prometheus"))
+            values = parse_gauges(self._fetch("/metrics/prometheus"))
             missing = [name for name in REQUIRED_GAUGES if name not in values]
             if missing:
                 raise ValueError(f"not a ds4-native server (missing {', '.join(missing)})")
             model = self._model()
-            history = json.loads(self._get("/metrics?requests=all"))
+            history = json.loads(self._fetch("/metrics?requests=all"))
             rows = history.get("requests") or []
             # The pinned Maya copy predates per-request draft counts in its
             # history rows, but the engine's live STAT snapshot carries the
@@ -328,49 +346,39 @@ class SourceCache:
             if isinstance(drafts, (int, float)) and not isinstance(drafts, bool):
                 values["maya:engine_drafts"] = float(drafts)
             newest = max((float(row.get("time") or 0.0) for row in rows), default=0.0)
-            with self._lock:
-                previous = self._snapshot
-                restarted = (
-                    previous is None
-                    or previous.model != model
-                    or gauge(values, "maya:requests_total") < gauge(previous.values, "maya:requests_total")
-                    or newest < self._newest
-                )
-                snapshot = empty_snapshot(model) if restarted else previous
-                seen = set() if restarted else self._seen
-                self._seen, fresh = unseen(seen, rows)
-                self._snapshot = accrue(replace(snapshot, values=values), fresh)
-                self._newest = newest
-                recovered = self._last_error is not None
-                self._last_ok = time.monotonic()
-                self._last_error = None
-            if recovered:
-                sys.stderr.write("ds4-native-metrics: poll recovered\n")
         except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
             message = f"{type(error).__name__}: {error}"
-            with self._lock:
-                changed = message != self._last_error
-                self._last_error = message
-            if changed:
-                sys.stderr.write(f"ds4-native-metrics: poll failed: {message}\n")
-
-    def exposition(self) -> tuple[int, str]:
-        with self._lock:
-            snapshot, last_ok, error = self._snapshot, self._last_ok, self._last_error
-        if snapshot is None or time.monotonic() - last_ok > STALE_AFTER_SECONDS:
-            return 503, f"# ds4-native bridge has no fresh snapshot: {error}\n"
-        return 200, render(snapshot)
+            if message != self._last_error:
+                sys.stderr.write(f"ds4-native-metrics: read failed: {message}\n")
+            self._last_error = message
+            return 503, f"# ds4-native bridge cannot read the engine: {message}\n"
+        previous = self._snapshot
+        restarted = (
+            previous is None
+            or previous.model != model
+            or gauge(values, "maya:requests_total") < gauge(previous.values, "maya:requests_total")
+            or newest < self._newest
+        )
+        snapshot = empty_snapshot(model) if restarted else previous
+        seen = set() if restarted else self._seen
+        self._seen, fresh = unseen(seen, rows)
+        self._snapshot = accrue(replace(snapshot, values=values), fresh)
+        self._newest = newest
+        if self._last_error is not None:
+            sys.stderr.write("ds4-native-metrics: read recovered\n")
+            self._last_error = None
+        return 200, render(self._snapshot)
 
 
 class Handler(BaseHTTPRequestHandler):
-    cache: SourceCache
+    source: EngineSource
 
     def do_GET(self):  # noqa: N802 (http.server's spelling)
         if self.path.split("?", 1)[0] != "/metrics":
             self.send_response(404)
             self.end_headers()
             return
-        status, body = self.cache.exposition()
+        status, body = self.source.scrape()
         payload = body.encode()
         self.send_response(status)
         self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -390,12 +398,6 @@ def parse_listen(raw: str) -> tuple[str, int]:
     return (host or "0.0.0.0"), int(port)
 
 
-def poll_forever(cache: SourceCache) -> None:
-    while True:
-        cache.poll()
-        time.sleep(POLL_SECONDS)
-
-
 def main() -> int:
     source = os.environ.get("DS4_NATIVE_SOURCE", DEFAULT_SOURCE)
     listen = os.environ.get("DS4_NATIVE_LISTEN", DEFAULT_LISTEN)
@@ -404,13 +406,10 @@ def main() -> int:
         sys.stderr.write(f"ds4-native-metrics: API key file missing: {key_file}\n")
         return 2
 
-    cache = SourceCache(source, key_file)
-    cache.poll()
-    threading.Thread(target=poll_forever, args=(cache,), daemon=True).start()
-    Handler.cache = cache
+    Handler.source = EngineSource(http_fetch(source, key_file))
     host, port = parse_listen(listen)
     server = HTTPServer((host, port), Handler)
-    sys.stderr.write(f"ds4-native-metrics: {source} -> {host}:{port} every {POLL_SECONDS:g}s\n")
+    sys.stderr.write(f"ds4-native-metrics: {source} -> {host}:{port}, read live per scrape\n")
     server.serve_forever()
     return 0
 
