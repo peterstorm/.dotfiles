@@ -32,7 +32,7 @@ for marker in \
 done
 
 for marker in \
-  'gpuPowerLimitWatts = 450;' \
+  'gpuPowerLimitWatts = 400;' \
   'pythonPackages.nvidia-ml-py' \
   'systemd.services.gpu-telemetry-record' \
   'StateDirectory = "gpu-telemetry";' \

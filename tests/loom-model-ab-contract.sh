@@ -135,7 +135,8 @@ contains "$RUN" 'docker inspect --format='
 contains "$RUN" 'Runtime profile mismatch:'
 contains "$RUN" 'verify-run-models.sh'
 contains "$VERIFY" '.thinkingLevelMap[$level] != null'
-contains "$VERIFY" 'Pi routing does not bind local children to the parent selector'
+contains "$VERIFY" 'Pi routing does not keep local children on $model (thinking level included)'
+contains "$VERIFY" 'jq -e --arg level "$thinking_level" -f "$BENCH_DIR/scripts/local-selector-invariant.jq" "$ROUTING"'
 contains "$GRADE" 'child_models_attested'
 contains "$GRADE" '.pi/state/active_task_graph.json'
 contains "$GRADE" '.current_phase == "execute"'
@@ -202,19 +203,27 @@ if grep -Eq -- 'curl .*Authorization: Bearer' "$RUN"; then
 fi
 
 # A local parent's children must run on the arm's selector: the parent itself, or
-# the served model at the parent's thinking level. verify-harness.sh gates every
-# attended run with the same predicate file; each mutation below must break it.
+# the model the parent's provider serves at the arm's thinking level.
+# verify-harness.sh gates every attended local arm with the same predicate file,
+# passing that arm's level; each mutation below must break it.
 LOCAL_SELECTOR="$BENCH/scripts/local-selector-invariant.jq"
-jq -e -f "$LOCAL_SELECTOR" "$ROOT/pi/model-routing.json" >/dev/null \
-  || fail "Pi routing does not keep local children on the arm's selector"
+selector_keeps() { jq -e --arg level "$1" -f "$LOCAL_SELECTOR" >/dev/null; }
+selector_keeps max <"$ROOT/pi/model-routing.json" \
+  || fail "Pi routing does not keep a :max local arm's children on its selector"
+# The served route pins max (pi/model-routing.json served-max, 2026-11-17), so an
+# :xhigh arm's desktop children would run at max: not that arm's selector.
+if selector_keeps xhigh <"$ROOT/pi/model-routing.json"; then
+  fail "local-selector predicate accepts children at max for an :xhigh arm"
+fi
 contains "$VERIFY" 'local-selector-invariant.jq'
 while IFS= read -r mutation; do
-  if jq "$mutation" "$ROOT/pi/model-routing.json" | jq -e -f "$LOCAL_SELECTOR" >/dev/null; then
+  if jq "$mutation" "$ROOT/pi/model-routing.json" | selector_keeps max; then
     fail "local-selector predicate accepts a policy that moves local children: $mutation"
   fi
 done <<'MUTATIONS'
-.targets.served.thinkingLevel = "high"
-.targets.served = {"model": "desktop-vllm/pinned-id"}
+.targets["served-max"].thinkingLevel = "high"
+.targets["served-max"] = {"model": "desktop-vllm/pinned-id"}
+.rules |= map(if .when.parentModel == "desktop-vllm/*" then .when.parentModel = "llama.cpp/*" else . end)
 .rules |= map(if .when.parentClass == "local" and .use.kind == "parent" then .use = {"kind": "named", "target": "served-max"} else . end)
 .rules |= map(select(.when.parentClass == "cloud"))
 .rules += [{"id": "any-worker-declared", "when": {"agent": "worker"}, "use": {"kind": "declared"}}]

@@ -67,8 +67,9 @@ if grep -Fq 'jq ' "$APPLY"; then
 fi
 grep -Fq 'EFI pin' "$APPLY" ||
   fail "system-apply.sh does not verify the EFI pin it wrote"
-contains_doc='a manual `switch-to-configuration` must re-pin by hand'
-grep -Fq -- "$contains_doc" "$DOC" ||
+contains_doc='manual `switch-to-configuration` must re-pin by hand'
+# Matched across line breaks: the caveat is prose, and prose gets re-wrapped.
+tr -s ' \n' '  ' <"$DOC" | grep -Fq -- "$contains_doc" ||
   fail "scripts/inference/runbooks/gaming-desktop.md lost the manual re-pin caveat"
 
 printf 'PASS: the EFI boot pin always moves to the newest generation headless entry\n'

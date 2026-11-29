@@ -10,6 +10,7 @@ LOOM="${LOOM_REPO:-$HOME/dev/claude-plugins/loom}"
 source "$BENCH_DIR/scripts/arms.sh"
 
 PI_MODELS="$ROOT/pi/models.json"
+ROUTING="$ROOT/pi/model-routing.json"
 PROFILE_CATALOG="$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
 BASELINE="$BENCH_DIR/baseline/known-failures.json"
 RUN_MODELS="$BENCH_DIR/scripts/verify-run-models.sh"
@@ -75,6 +76,14 @@ while IFS= read -r arm; do
       || fail "$arm ($label) disagrees with pi/models.json or pins an unsupported thinking level"
     grep -Fqx "  $profile" "$PROFILE_CATALOG" \
       || fail "$arm profile is absent from the inference profile catalog: $profile"
+    # A local arm is measurable only if every child runs on its exact selector
+    # (scripts/local-selector-invariant.jq states the predicate), thinking level
+    # included. The parent and the served model are the same selector during a
+    # run, because run-arm.sh refuses to start unless the arm's own profile is
+    # the one serving. verify-run-models.sh still proves each child ran on the
+    # selector, so a routing regression voids the run instead of passing silently.
+    jq -e --arg level "$thinking_level" -f "$BENCH_DIR/scripts/local-selector-invariant.jq" "$ROUTING" >/dev/null \
+      || fail "$arm: Pi routing does not keep local children on $model (thinking level included)"
   else
     [[ "$profile" == "cloud:$provider" ]] \
       || fail "$arm cloud profile '$profile' disagrees with selector provider '$provider'"
@@ -87,16 +96,6 @@ while IFS= read -r arm; do
       || fail "$arm pins an unsupported thinking level: $thinking_level"
   fi
 done < <(selected_arms)
-
-# Local arms are measurable only if every child runs on the arm's exact selector
-# (scripts/local-selector-invariant.jq states the predicate). The parent and the
-# served model are the same selector during a run, because run-arm.sh refuses to
-# start unless the arm's own profile is the one serving. verify-run-models.sh
-# still proves each child ran on the selector, so a routing regression voids the
-# run instead of passing silently.
-ROUTING="$ROOT/pi/model-routing.json"
-jq -e -f "$BENCH_DIR/scripts/local-selector-invariant.jq" "$ROUTING" >/dev/null \
-  || fail "Pi routing does not bind local children to the parent selector"
 
 reference_frs="$(mktemp)"
 test_frs="$(mktemp)"

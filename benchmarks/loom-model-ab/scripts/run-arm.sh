@@ -298,8 +298,9 @@ git -C "$WORKTREE" rev-parse HEAD > "$RUN_DIR/base_sha"
 # package root that rendered them. Render them from the pinned runtime, bound
 # to this arm's model, and refuse to continue unless the render says so. The
 # rendered thinking level is only a declared default: the local-parent routing
-# rule hands every child the live parent selector (thinking included), and
-# verify-run-models.sh attests that effective selector per child.
+# hands every child the parent's model (verify-harness.sh refuses an arm whose
+# thinking level the route would change), and verify-run-models.sh attests that
+# effective selector per child.
 SELECTOR="${MODEL#*/}"
 MODEL_REF="${MODEL%%:*}"
 PI_PROVIDER="${MODEL%%/*}" \
