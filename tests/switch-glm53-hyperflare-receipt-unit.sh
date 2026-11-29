@@ -165,6 +165,44 @@ curl_rc=0
 inference_resolve_client_keyfile() { return 1; }
 expect_generation "no key fails acceptance" 1 "no synchronized API key"
 
+# --- the running target must be what was asked for ----------------------------
+# One container name serves several cores (v17's PREFILL modes; any re-export), so a
+# running TARGET is accepted only when every label the launch would set is on it.
+expect_identity() {
+  local label="$1" want="$2" have="$3" expected_status="$4" expected_out="$5" status=0 out
+  cases=$((cases + 1))
+  out="$(identity_mismatch "$want" "$have")" || status=$?
+  if [ "$status" != "$expected_status" ] || [ "$out" != "$expected_out" ]; then
+    failures=$((failures + 1))
+    echo "FAIL identity $label: status=$status out=$out" >&2
+  fi
+}
+want=$'ai.peterstorm.inference.package=glm53-fp4-local@gb202-tp2-2\nai.peterstorm.inference.prefill=baseline'
+running=$'ai.peterstorm.inference.engine=hyperflare\nai.peterstorm.inference.package=glm53-fp4-local@gb202-tp2-1\nai.peterstorm.inference.prefill=pipelined'
+expect_identity "every asked-for label present" "$want" "$running"$'\n'"$want" 0 ""
+expect_identity "another core (a PREFILL mode or a re-export) differs" "$want" "$running" 1 \
+  "ai.peterstorm.inference.package=glm53-fp4-local@gb202-tp2-2"
+expect_identity "a label the container lacks differs" "ai.peterstorm.inference.pcie-perf-check=bypass" "$running" 1 \
+  "ai.peterstorm.inference.pcie-perf-check=bypass"
+expect_identity "a value is matched whole, not as a prefix" "ai.peterstorm.inference.prefill=pipe" "$running" 1 \
+  "ai.peterstorm.inference.prefill=pipe"
+expect_identity "nothing asked matches anything" "" "$running" 0 ""
+cases=$((cases + 1))
+# shellcheck disable=SC2016 # the switch's literal source text
+if ! grep -Fq '"$RUN" --identity' "$ROOT/scripts/inference/glm53/hyperflare-switch.sh"; then
+  failures=$((failures + 1))
+  echo "FAIL identity: the switch must ask the run script what it would launch" >&2
+fi
+for run in run-glm53-flash-hyperflare-tp2-v16.sh run-glm53-flash-hyperflare-tp2-v17.sh; do
+  cases=$((cases + 1))
+  # shellcheck disable=SC2016 # the run script's literal source text
+  if ! grep -Fq '"${IDENTITY_LABELS[@]/#/--label=}"' "$ROOT/scripts/inference/glm53/$run" \
+     || ! grep -Fq "printf '%s\n' \"\${IDENTITY_LABELS[@]}\"" "$ROOT/scripts/inference/glm53/$run"; then
+    failures=$((failures + 1))
+    echo "FAIL identity: $run must label the launch and answer --identity from one IDENTITY_LABELS array" >&2
+  fi
+done
+
 if [ "$failures" -ne 0 ]; then
   echo "switch-glm53 boot receipt unit: $failures of $cases cases FAILED" >&2
   exit 1

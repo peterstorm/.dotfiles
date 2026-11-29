@@ -139,11 +139,26 @@ done
 contains "$EXPORT" 'flashinfer_fixes=%s'
 contains "$RUN" 'PACKAGE_FIXES="$(sed -n '"'"'s/^flashinfer_fixes=//p'"'"' "$PACKAGE_RECEIPT")"'
 contains "$RUN" '[ "$PACKAGE_FIXES" = "$FLASHINFER_FIXES" ]'
-contains "$RUN" '--label ai.peterstorm.inference.flashinfer-fixes="$FLASHINFER_FIXES"'
+contains "$RUN" '"ai.peterstorm.inference.flashinfer-fixes=$FLASHINFER_FIXES"'
+# What a launch is lives in one array: the container's labels and the --identity the
+# switch compares a running container with, so a re-exported package or another
+# scheduler replaces the running one instead of being accepted by name.
+contains "$RUN" '"ai.peterstorm.inference.package=$PACKAGE"'
+contains "$RUN" '"ai.peterstorm.inference.scheduler=$SCHEDULER"'
+contains "$RUN" '--launch | --preflight | --identity) ;;'
+contains "$SWITCH_LIB" 'want="$("$RUN" --identity)"'
+contains "$SWITCH_LIB" 'target_serves_request || serves=$?'
 # The checkpoints live on the second NVMe since 2026-11-29 (rpool keeps the store):
-# the export reads them from CKPT_ROOT and verifies them there.
-contains "$EXPORT" 'CKPT_ROOT="${CKPT_ROOT:-$ROOT_HOST}"'
+# the downloader and the export default to that root, one value in the variant table.
+[ "$HYPERFLARE_CHECKPOINT_ROOT" = /models/nvme2/glm53-hyperflare ] || fail "the checkpoint root must be the second NVMe's"
+contains "$EXPORT" 'CKPT_ROOT="${CKPT_ROOT:-$HYPERFLARE_CHECKPOINT_ROOT}"'
+contains "$DL" 'ROOT_HOST="${ROOT_HOST:-$HYPERFLARE_CHECKPOINT_ROOT}"'
+contains "$DL" 'source "$SCRIPT_DIR/hyperflare-variants.sh"'
 contains "$EXPORT" 'CKPT_HOST="$CKPT_ROOT/$MODEL"'
+# A failed export reaches its named error: errexit would end the script at the
+# pipeline before a status read after it.
+contains "$EXPORT" '| tee "$LOG" || status=$?'
+absent "$EXPORT" 'PIPESTATUS'
 contains "$EXPORT" 'ROOT_HOST="$CKPT_ROOT" "$SCRIPT_DIR/download-glm53-flash-hyperflare-tp2-v16-checkpoint.sh" --verify'
 contains "$RUNBOOK" 'CKPT_ROOT=/models/nvme2/glm53-hyperflare'
 contains "$RUNBOOK" '## FlashInfer #113: the decode-pool negative-slot fix (2026-11-29)'

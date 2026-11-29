@@ -14,8 +14,8 @@
 # (~/.cache/flare/kernels), FlashInfer/Triton JIT caches and the local
 # package-signing key (~/.config/flare) survive between export and serve;
 # brrr-ext/ keeps the torch extension builds. The checkpoints are read from
-# CKPT_ROOT (default ROOT_HOST); since 2026-11-29 they live on the second NVMe,
-# so exports there pass CKPT_ROOT=/models/nvme2/glm53-hyperflare.
+# CKPT_ROOT, by default HYPERFLARE_CHECKPOINT_ROOT (hyperflare-variants.sh): the
+# second NVMe's /models/nvme2/glm53-hyperflare since 2026-11-29.
 #
 # The image is the fork's plus FlashInfer #113 (the GLM DCP decode-pool
 # negative-slot write); the kernel is compiled into the package, so the receipt
@@ -45,7 +45,7 @@ FLASHINFER_FIXES="fi113"
 RECIPE_EXPORT="$SCRIPT_DIR/glm53-v16-hyperflare/export-glm-tp2.sh"
 RECIPE_EXPORT_BLOB="f2bcc006e3b63c0add107396bfe8f85f4832e502"
 ROOT_HOST="${ROOT_HOST:-/models/glm53-hyperflare}"
-CKPT_ROOT="${CKPT_ROOT:-$ROOT_HOST}"
+CKPT_ROOT="${CKPT_ROOT:-$HYPERFLARE_CHECKPOINT_ROOT}"
 # MODEL is the checkpoint directory, which Hyperflare also uses as the model name.
 VARIANT="${VARIANT:-v16}"
 MODEL="$(hyperflare_resolve_model "$VARIANT")" || exit 2
@@ -92,6 +92,9 @@ done
 mkdir -p "$FLARE_HOME" "$BRRR_EXT"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 echo "Exporting $MODEL as $VARIANT (VISION=$VISION CONC=$CONC) — log: $LOG"
+# Inside an || so errexit does not end the script at a failed export before the
+# named error; under pipefail the status is docker's (or tee's, if the log fails).
+status=0
 docker run --rm --name "$NAME" \
   --gpus all --ipc host --shm-size 32g \
   --ulimit memlock=-1 --ulimit stack=67108864:67108864 \
@@ -104,8 +107,7 @@ docker run --rm --name "$NAME" \
   -v "$BRRR_EXT:/opt/flare/.brrr-ext" \
   -v "$RECIPE_EXPORT:/recipe/export-glm-tp2.sh:ro" \
   -w /opt/flare \
-  --entrypoint bash "$IMAGE" /recipe/export-glm-tp2.sh 2>&1 | tee "$LOG"
-status="${PIPESTATUS[0]}"
+  --entrypoint bash "$IMAGE" /recipe/export-glm-tp2.sh 2>&1 | tee "$LOG" || status=$?
 [ "$status" -eq 0 ] || die "export exited $status; see $LOG"
 
 entry="$(sed -nE "s|^Exported cache entry: .*/($MODEL/gb202-tp2-[0-9]+)$|\1|p" "$LOG" | tail -1)"

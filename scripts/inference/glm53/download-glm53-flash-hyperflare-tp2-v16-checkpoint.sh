@@ -19,11 +19,16 @@
 # See scripts/inference/runbooks/glm53-flash-hyperflare-tp2-v16-runbook-2026-11-13.md.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/inference/glm53/hyperflare-variants.sh
+source "$SCRIPT_DIR/hyperflare-variants.sh"
+
 REPO="nvidia/GLM-5.3-Flash-FP4-Local"
 REV="76348ddb2be2e35e39ecfc00e75dc07703f4f3d5"
 IMAGE="python@sha256:90744cff8f32887f075c47d747a173ff333e9e98801667af93c357fa9f5e28ff"
 HF_HUB_PIN="huggingface_hub[hf_xet]==1.31.0"
-ROOT_HOST="${ROOT_HOST:-/models/glm53-hyperflare}"
+# ROOT_HOST is the checkpoint root (the exports pass their CKPT_ROOT).
+ROOT_HOST="${ROOT_HOST:-$HYPERFLARE_CHECKPOINT_ROOT}"
 CKPT_HOST="$ROOT_HOST/glm53-fp4-local"
 NAME="glm53-flash-hyperflare-tp2-v16-dl"
 RECEIPT="${RECEIPT:-$HOME/.local/state/glm53/flash-hyperflare-tp2-v16-checkpoint.txt}"

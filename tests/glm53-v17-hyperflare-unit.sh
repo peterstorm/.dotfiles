@@ -171,7 +171,24 @@ check "an entry names its MODEL@VERSION core" \
 
 # --- receipt ---------------------------------------------------------------------
 receipt=$'model=glm53-fp4-local\ncore=glm53-fp4-local@gb202-tp2-1\nprefill=rowshard\nchunk=12288'
+receipt+=$'\nhyperflare_inference='"$HFI"$'\nrecipes='"$HFR"$'\nflashinfer='"$FI"$'\nrecipes_patches='"$RP"
 check "a receipt yields its core" '[ "$(v17_receipt_core glm53-fp4-local rowshard <<<"$receipt")" = glm53-fp4-local@gb202-tp2-1 ]'
+# A core compiles its kernels and graphs from the sources it was exported with, so a
+# receipt from an earlier pin is refused, never served under today's labels.
+for source in hyperflare_inference recipes flashinfer; do
+  # shellcheck disable=SC2001 # a line-anchored edit of a multi-line receipt; ${//} has no ^
+  stale="$(sed "s/^$source=.*/$source=$OTHER/" <<<"$receipt")"
+  out="$(v17_receipt_core glm53-fp4-local rowshard <<<"$stale")" || true
+  check "a core exported from another $source is refused, naming it" '[[ "$out" == "the core was exported from $source $OTHER, expected "* ]]'
+  out="$(v17_receipt_core glm53-fp4-local rowshard <<<"$(grep -v "^$source=" <<<"$receipt")")" || true
+  check "a receipt without its $source line is refused" '[[ "$out" == "the core was exported from $source <none>, expected "* ]]'
+done
+# The recipes patches shape the export plan only (host embedding, row-shard headroom);
+# a core from an earlier patch set is still a core of these sources.
+check "a core from an earlier patch set still serves" \
+  '[ "$(v17_receipt_core glm53-fp4-local rowshard <<<"${receipt/recipes_patches=$RP/recipes_patches=$OTHER_DIGEST}")" = glm53-fp4-local@gb202-tp2-1 ]'
+check "a core from before the patch set still serves" \
+  '[ "$(v17_receipt_core glm53-fp4-local rowshard <<<"$(grep -v "^recipes_patches=" <<<"$receipt")")" = glm53-fp4-local@gb202-tp2-1 ]'
 out="$(v17_receipt_core glm53-fp4-local baseline <<<"$receipt")" || true
 check "a receipt for the other mode is refused" '[ "$out" = "the receipt is for prefill '"'"'rowshard'"'"', expected baseline" ]'
 check "a receipt for another model is refused" \
@@ -181,7 +198,7 @@ check "a receipt naming two cores is refused" \
 check "a receipt without a core is refused" \
   '! v17_receipt_core glm53-fp4-local rowshard <<<"prefill=rowshard" >/dev/null'
 check "a receipt without a prefill line is refused" \
-  '! v17_receipt_core glm53-fp4-local rowshard <<<"core=glm53-fp4-local@v" >/dev/null'
+  '! v17_receipt_core glm53-fp4-local rowshard <<<"$(grep -v "^prefill=" <<<"$receipt")" >/dev/null'
 check "a core version with a slash is refused" \
   '! v17_receipt_core glm53-fp4-local rowshard <<<"${receipt/@gb202-tp2-1/@a/b}" >/dev/null'
 

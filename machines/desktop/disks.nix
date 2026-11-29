@@ -18,7 +18,13 @@ in
     # which XFS serves straight from the drive, while ZFS would read whole records and the ARC would
     # cache bytes the engine already holds in its own RAM tier. Nothing here is the only copy (each
     # replica is a copy of a store on rpool, compared byte for byte when made), so ZFS's checksums
-    # and snapshots buy nothing here. nofail: a missing drive costs the replicas, never the boot.
+    # and snapshots buy nothing here. nofail: a missing drive costs the replicas, never the boot (the
+    # ds4-native launchers then serve their store alone: inference_default_replicas).
+    #
+    # x-systemd.before=docker.service: nofail drops the mount's ordering before local-fs.target, so
+    # without this Docker could restart an unless-stopped ds4-native container (which bind-mounts its
+    # replica directory from here) before the drive is mounted, and the container would fail to start.
+    # Ordering only: a missing drive delays Docker by the device timeout, it does not stop it.
     disk.nvme2 = {
       type = "disk";
       device = secondDisk;
@@ -31,7 +37,7 @@ in
             format = "xfs";
             extraArgs = [ "-L" "nvme2" "-s" "size=4096" ];
             mountpoint = "/models/nvme2";
-            mountOptions = [ "noatime" "nofail" ];
+            mountOptions = [ "noatime" "nofail" "x-systemd.before=docker.service" ];
           };
         };
       };

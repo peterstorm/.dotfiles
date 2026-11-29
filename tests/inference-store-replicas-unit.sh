@@ -2,7 +2,7 @@
 # Unit tests for scripts/inference/shared/inference-store-replicas.sh: the Store-replica parser both
 # ds4-native launchers (DS4.1-1017, GLM-5.3 full) call before reserving the GPUs. Files only, in a
 # scratch directory: no Docker, GPU or ssh.
-# shellcheck disable=SC2016 # each check is a single-quoted expression check() evaluates
+# shellcheck disable=SC2016,SC2034 # each check is a single-quoted expression check() evaluates (L is read there)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -82,6 +82,31 @@ check "symlink to the store" 'refuses "not a copy on another drive" "$STORE" "$T
 check "the same copy twice" 'refuses "not a copy on another drive" "$STORE" "$T/drive2/a/experts.ds4n $T/drive2/b/to-a.ds4n" "$T/models"'
 check "another size" 'refuses "not the size of" "$STORE" "$T/drive2/a/short.ds4n" "$T/models"'
 check "missing store" 'refuses "cannot stat the store" "$T/models/store/absent.ds4n" "" "$T/models"'
+
+# The launchers' default replicas: taken from a mounted drive, dropped with a warning from one that is
+# not (/models/nvme2 mounts nofail: a missing drive costs the replicas, never the launch). The strict
+# check above still applies to what is taken.
+mkdir -p "$T/not-mounted"
+defaults() { inference_default_replicas "$@" 2>"$T/warning"; }
+check "default on a mounted drive: taken" '[ "$(defaults / /a/experts.ds4n /b/experts.ds4n)" = "/a/experts.ds4n /b/experts.ds4n" ]'
+check "default on a mounted drive: no warning" '[ ! -s "$T/warning" ]'
+check "default on a missing drive: none" '[ -z "$(defaults "$T/not-mounted" "$T/not-mounted/experts.ds4n")" ]'
+check "default on a missing drive: says so" 'grep -Fq "$T/not-mounted is not mounted" "$T/warning" && grep -Fq "serving the store alone" "$T/warning"'
+check "default on an absent mount point: none" '[ -z "$(defaults "$T/absent" "$T/absent/experts.ds4n")" ]'
+
+# Both launchers: the default replica only from a mounted drive, and the strict check after --install,
+# which builds the engine and reads no store (so a missing drive never blocks an install). The drive's
+# mount is ordered before Docker, which restarts containers that bind-mount their replica from it.
+for launcher in scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh \
+                scripts/inference/glm53/glm53-native/run-glm53-native.sh; do
+  L="$ROOT/$launcher"
+  check "$launcher: the default replica is the mounted drive's" \
+    'grep -Fq "STORE_REPLICAS=\"\$(inference_default_replicas /models/nvme2 /models/nvme2/" "$L" && grep -Fq "if [ -z \"\${STORE_REPLICAS+set}\" ]; then" "$L"'
+  check "$launcher: the replica check follows --install" \
+    '(( $(grep -n "^if \[ \"\$MODE\" = --install \]; then" "$L" | cut -d: -f1) < $(grep -n "^inference_store_replicas " "$L" | cut -d: -f1) ))'
+done
+check "the second drive mounts before Docker starts" \
+  'grep -Fq "mountOptions = [ \"noatime\" \"nofail\" \"x-systemd.before=docker.service\" ];" "$ROOT/machines/desktop/disks.nix"'
 
 # The engine check: a binary that opens replicas carries io::open_replicas's message.
 printf 'ELF... %s ...\n' ': not a replica of it' >"$T/engine-new"

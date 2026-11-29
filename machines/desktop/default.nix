@@ -665,10 +665,13 @@ in
   # without a model label. Prometheus scrapes :8000 unauthenticated and the
   # durable recorder needs model-aware cumulative counters, so
   # scripts/inference/shared/ds4-native-metrics.py translates once and serves
-  # the result unauthenticated on :8010. It only *reads* Maya's cached
-  # /metrics snapshot; it never writes to the engine's stdin, so prefill and
-  # decode are not touched. When another runtime owns :8000 (or the engine is
-  # stopped) the bridge answers 503 and the recorder skips the interval.
+  # the result unauthenticated on :8010. It only *reads* Maya's /metrics, live
+  # when scraped: one read answers every scrape within FRESH_SECONDS (1 s, under
+  # the switchers' 2 s idle-gate spacing), on a threaded server, so concurrent
+  # scrapers share a read instead of queueing. It never writes to the engine's
+  # stdin, so prefill and decode are not touched. When another runtime owns
+  # :8000 (or the engine is stopped) the bridge answers 503 and the recorder
+  # skips the interval.
   systemd.services.ds4-native-metrics = {
     description = "Expose the ds4-native engine's counters to Prometheus";
     wantedBy = [ "multi-user.target" ];

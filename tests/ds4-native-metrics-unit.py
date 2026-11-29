@@ -144,8 +144,10 @@ class FakeEngine:
         self.waiting = 0
         self.model = "warmind-1017-native"
         self.rows = []
+        self.reads = 0
 
     def __call__(self, path):
+        self.reads += 1
         if not self.up:
             raise OSError("connection refused")
         if path == "/metrics/prometheus":
@@ -165,29 +167,48 @@ def running_of(body):
     return [line for line in body.splitlines() if line.startswith("ds4:requests_running{")]
 
 
+class FakeClock:
+    """The clock port's advanceable adapter."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+clock = FakeClock()
 engine = FakeEngine()
-source = metrics.EngineSource(engine)
-status, body = source.scrape()
+source = metrics.EngineSource(engine, clock=clock)
+
+
+def next_sample():
+    """A scrape the idle gate's next sample makes: 2 s after the last."""
+    clock.now += 2.0
+    return source.scrape()
+
+
+status, body = next_sample()
 check("a readable engine answers 200", status == 200)
 check("an idle engine reads 0 running", running_of(body) == ['ds4:requests_running{model_name="warmind-1017-native"} 0'])
 engine.running, engine.waiting = 1, 2
-status, body = source.scrape()
-check("a request that just started shows on the next scrape", running_of(body) == ['ds4:requests_running{model_name="warmind-1017-native"} 1'])
+status, body = next_sample()
+check("a request that just started shows on the next sample", running_of(body) == ['ds4:requests_running{model_name="warmind-1017-native"} 1'])
 check("waiting requests show too", 'ds4:requests_waiting{model_name="warmind-1017-native"} 2' in body)
 engine.up = False
-status, body = source.scrape()
-check("an engine that left :8000 is a 503 at once, not its last snapshot", status == 503 and "ds4:requests_running" not in body)
+status, body = next_sample()
+check("an engine that left :8000 is a 503 on the next sample, not its last snapshot", status == 503 and "ds4:requests_running" not in body)
 check("the 503 names why", "connection refused" in body)
 engine.up, engine.running, engine.waiting = True, 0, 0
-status, body = source.scrape()
-check("an engine that arrived answers on the first scrape after it", status == 200 and running_of(body))
+status, body = next_sample()
+check("an engine that arrived answers on the first sample after it", status == 200 and running_of(body))
 
 engine.rows = rows
-source.scrape()
-status, body = source.scrape()
+next_sample()
+status, body = next_sample()
 check("history rows still count once across scrapes", 'ds4:time_to_first_token_seconds_count{model_name="warmind-1017-native"} 2' in body)
 engine.model = "deepseek-v4.1-flash-native"
-status, body = source.scrape()
+status, body = next_sample()
 check("a different model restarts the cumulative series", 'ds4:time_to_first_token_seconds_count{model_name="deepseek-v4.1-flash-native"} 2' in body)
 
 
@@ -200,6 +221,56 @@ class NotNative(FakeEngine):
 
 status, body = metrics.EngineSource(NotNative()).scrape()
 check("another runtime on :8000 is a 503", status == 503 and "not a ds4-native server" in body)
+
+# --- one read serves every scrape inside the freshness window ----------------------
+# Prometheus, the recorder and the idle gate scrape :8010 independently, and the port
+# is open on the LAN: a read per hit would multiply Maya's load and queue scrapes past
+# the gate's 5 s budget. The window is under the gate's 2 s sample spacing, so every
+# gate sample still reads live.
+check("the freshness window is under the idle gate's 2 s sample spacing", 0 < metrics.FRESH_SECONDS < 2.0)
+clock, engine = FakeClock(), FakeEngine()
+shared = metrics.EngineSource(engine, clock=clock)
+first = shared.scrape()
+reads = engine.reads
+engine.running = 1
+clock.now += metrics.FRESH_SECONDS / 2
+check("a scrape inside the window shares the last read", shared.scrape() == first and engine.reads == reads)
+clock.now += metrics.FRESH_SECONDS
+status, body = shared.scrape()
+check("a scrape after the window reads again", engine.reads > reads and running_of(body) == ['ds4:requests_running{model_name="warmind-1017-native"} 1'])
+engine.up = False
+reads = engine.reads
+clock.now += metrics.FRESH_SECONDS
+status, _ = shared.scrape()
+check("an engine gone is a 503 once the window passes", status == 503 and engine.reads == reads + 1)
+reads = engine.reads
+status, _ = shared.scrape()
+check("a failed read is shared inside the window too", status == 503 and engine.reads == reads)
+
+
+class SlowEngine(FakeEngine):
+    """A Maya that takes a while: every read waits until released."""
+
+    def __init__(self):
+        super().__init__()
+        self.release = metrics.threading.Event()
+
+    def __call__(self, path):
+        self.release.wait(5)
+        return super().__call__(path)
+
+
+slow = SlowEngine()
+concurrent = metrics.EngineSource(slow, clock=FakeClock())
+answers = []
+threads = [metrics.threading.Thread(target=lambda: answers.append(concurrent.scrape())) for _ in range(3)]
+for thread in threads:
+    thread.start()
+slow.release.set()
+for thread in threads:
+    thread.join(10)
+check("concurrent scrapes share one read of the engine (three GETs)", len(answers) == 3 and len(set(answers)) == 1 and slow.reads == 3)
+check("the server answers scrapes on threads", issubclass(metrics.BridgeServer, metrics.ThreadingHTTPServer))
 
 if failures:
     print(f"{failures} failure(s)", file=sys.stderr)

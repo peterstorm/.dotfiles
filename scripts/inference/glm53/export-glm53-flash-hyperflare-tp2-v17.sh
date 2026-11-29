@@ -20,15 +20,16 @@
 # every core can sit in the store and the run script serves any of them without
 # another export.
 #
-# State lives under V17_ROOT (default /models/glm53-hyperflare-v17): flare-home/
+# State lives under V17_ROOT (default /models/nvme2/glm53-hyperflare-v17): flare-home/
 # is the container's $HOME (core store ~/.cache/flare/cores, kernel-tuning and
 # JIT caches, ~/.config/flare), plus the receipts and logs. It is separate from
 # v16's /models/glm53-hyperflare/flare-home: a different exporter builds
 # different cores and tuning selections, and v16 must stay servable. Point
 # V17_ROOT at another disk to export there.
 #
-# The checkpoint is read from CKPT_ROOT/<checkpoint directory> (default v16's
-# /models/glm53-hyperflare), mounted read-only under its own directory name,
+# The checkpoint is read from CKPT_ROOT/<checkpoint directory> (default
+# HYPERFLARE_CHECKPOINT_ROOT, v16's: /models/nvme2/glm53-hyperflare since
+# 2026-11-29), mounted read-only under its own directory name,
 # which ignition uses as the model name. Its gate is v16's export's: the
 # downloader's --verify for v16 (re-download the shards with ROOT_HOST=CKPT_ROOT
 # first if they were archived), the build receipt for a built variant
@@ -57,7 +58,7 @@ CHUNK="$(v17_prefill_chunk "$PREFILL")"
 mapfile -t PREFILL_FLAGS < <(v17_prefill_flags "$PREFILL")
 mapfile -t EMBEDDING_FLAGS < <(v17_embedding_flags "$EMBEDDING")
 V17_ROOT="${V17_ROOT:-$V17_DEFAULT_ROOT}"
-CKPT_ROOT="${CKPT_ROOT:-/models/glm53-hyperflare}"
+CKPT_ROOT="${CKPT_ROOT:-$HYPERFLARE_CHECKPOINT_ROOT}"
 CKPT_HOST="$CKPT_ROOT/$MODEL"
 SIGNING_KEY_SOURCE="${SIGNING_KEY_SOURCE:-/models/glm53-hyperflare/flare-home/.config/flare}"
 FLARE_HOME="$V17_ROOT/flare-home"
@@ -122,7 +123,10 @@ done
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 echo "Exporting $MODEL as v17 $PROFILE (chunk $CHUNK, VISION=$VISION CONC=$CONC EMBEDDING=$EMBEDDING) — log: $LOG"
 # HF_HUB_OFFLINE: the checkpoint and its chat template are local; a cache miss
-# must fail, not download into a full disk.
+# must fail, not download into a full disk. Inside an || so errexit does not end
+# the script at a failed export before the named error; under pipefail the status
+# is docker's (or tee's, if the log fails).
+status=0
 # shellcheck disable=SC2054 # "0,1" is ignition's single --gpus value
 docker run --rm --name "$NAME" \
   --gpus all --ipc host --shm-size 32g \
@@ -137,8 +141,7 @@ docker run --rm --name "$NAME" \
   -m hyperflare_recipes.cli export "/ckpt/$MODEL" --gpus 0,1 --max-concurrency "$CONC" \
   --prefill-chunk-size "$CHUNK" --mtp-draft-tokens 5 --mtp-only \
   "${MODALITY[@]}" ${PREFILL_FLAGS[@]+"${PREFILL_FLAGS[@]}"} ${EMBEDDING_FLAGS[@]+"${EMBEDDING_FLAGS[@]}"} \
-  --verbose 2>&1 | tee "$LOG"
-status="${PIPESTATUS[0]}"
+  --verbose 2>&1 | tee "$LOG" || status=$?
 [ "$status" -eq 0 ] || die "export exited $status; see $LOG"
 
 entry="$(v17_entry_from_export_log "$MODEL" <"$LOG")" \

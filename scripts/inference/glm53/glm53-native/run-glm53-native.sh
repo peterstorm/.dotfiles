@@ -76,8 +76,12 @@ STORE="$STORE_DIR/experts.ds4n"
 # engine issues a layer's Halves at once, each to the replica with the fewest in flight, and checks
 # each copy's header, size and 64 sampled pages when it opens them (engine d398fae has them: 4ccad6e).
 # The second drive is in M.2_4 since 2026-11-28 (machines/desktop/disks.nix: /models/nvme2, XFS),
-# holding a byte-compared copy: the default. STORE_REPLICAS= (empty) serves STORE alone.
-STORE_REPLICAS="${STORE_REPLICAS-/models/nvme2/glm53-store/experts.ds4n}"
+# holding a byte-compared copy: the default, taken only while the drive is mounted (it mounts nofail:
+# without it the launch warns and serves STORE alone). STORE_REPLICAS, once set, is what is served
+# (empty: STORE alone), and a replica it names must exist.
+if [ -z "${STORE_REPLICAS+set}" ]; then
+  STORE_REPLICAS="$(inference_default_replicas /models/nvme2 /models/nvme2/glm53-store/experts.ds4n)"
+fi
 SERVE_DIR="$GLM_DIR/serve"
 ENGINE="$SERVE_DIR/bin/ds4n-glm53-serve-${DS4N_COMMIT:0:12}"
 TOKENIZER="$SERVE_DIR/tokenizer"
@@ -226,9 +230,6 @@ case "$WEIGHTS" in
     [ "$(jq -r '.base | split("/") | last' "$BACKBONE/VARIANT.json")" = backbone-uncensored ] || die "$BACKBONE was not built on Backbone A"
     ;;
 esac
-# The replicas, checked once: INFERENCE_STORES is the engine's --store, INFERENCE_REPLICA_MOUNTS the
-# read-only mounts of replica directories the container does not already hold.
-inference_store_replicas "$STORE" "$STORE_REPLICAS" /models/ds41 "$GLM_DIR" "$STORE_DIR" || exit 1
 
 container_run=(--user "$(id -u):$(id -g)" -e HOME="$CONTAINER_HOME" -e PYTHONDONTWRITEBYTECODE=1
   -v /models/ds41:/models/ds41 -v "$GLM_DIR:$GLM_DIR" -v "$STORE_DIR:$STORE_DIR:ro")
@@ -264,6 +265,11 @@ if [ "$MODE" = --install ]; then
   echo "installed $ENGINE, $TOKENIZER and $MAYA_SERVE"
   exit 0
 fi
+
+# The replicas, checked once (after --install, which reads no store): INFERENCE_STORES is the engine's
+# --store, INFERENCE_REPLICA_MOUNTS the read-only mounts of replica directories the container does not
+# already hold.
+inference_store_replicas "$STORE" "$STORE_REPLICAS" /models/ds41 "$GLM_DIR" "$STORE_DIR" || exit 1
 
 [ -x "$ENGINE" ] && [ "$(cat "$ENGINE.commit" 2>/dev/null)" = "$DS4N_COMMIT" ] || die "engine $ENGINE is not installed: ${0##*/} --install"
 [ -f "$TOKENIZER/vocab.json" ] && [ -f "$TOKENIZER/chat_template.jinja" ] || die "tokenizer $TOKENIZER is missing: ${0##*/} --install"

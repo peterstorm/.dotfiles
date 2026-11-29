@@ -14,6 +14,12 @@
 #     INFERENCE_REPLICA_MOUNTS  docker -v arguments, read-only, once for each replica directory no root holds
 #   On a replica that is not a copy on another file it prints the reason and returns 1.
 #
+#   inference_default_replicas DRIVE DEFAULT...
+#     A launcher's default replicas (the ones it names when STORE_REPLICAS is unset), space-separated on
+#     stdout when DRIVE is a mounted filesystem; when it is not, nothing, and a warning on stderr. The
+#     drive is mounted nofail (machines/desktop/disks.nix): a missing one costs the replicas, never the
+#     launch. Replicas the operator names are not defaults and stay strict (inference_store_replicas).
+#
 #   inference_engine_reads_replicas ENGINE
 #     Returns 0 when the engine binary opens Store replicas (io::open_replicas, ds4-native 4ccad6e for GLM-5.3
 #     and 9d75fc6 for DS4.1): an engine from before them would take STORE,replica for one file name.
@@ -50,6 +56,16 @@ inference_store_replicas() {
   done
   # shellcheck disable=SC2034 # an output: the caller reads it
   INFERENCE_STORES=$(IFS=,; echo "$store${INFERENCE_STORE_REPLICAS[*]:+,${INFERENCE_STORE_REPLICAS[*]}}")
+}
+
+inference_default_replicas() {
+  local drive=$1
+  shift
+  if ! mountpoint -q "$drive" 2>/dev/null; then
+    echo "warning: $drive is not mounted; serving the store alone (default replicas: $*)" >&2
+    return 0
+  fi
+  echo "$*"
 }
 
 inference_engine_reads_replicas() {

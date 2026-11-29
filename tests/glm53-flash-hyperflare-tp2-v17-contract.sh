@@ -163,8 +163,10 @@ contains "$EXPORT" 'mapfile -t EMBEDDING_FLAGS < <(v17_embedding_flags "$EMBEDDI
 contains "$EXPORT" '${EMBEDDING_FLAGS[@]+"${EMBEDDING_FLAGS[@]}"}'
 contains "$EXPORT" 'embedding=%s'
 contains "$RUN" "EMBEDDING=\"\$(sed -n 's/^embedding=//p' \"\$CORE_RECEIPT\")\""
-contains "$RUN" '--label ai.peterstorm.inference.embedding="${EMBEDDING:-device}"'
-contains "$RUN" '--label "$V17_LABEL_RP=$V17_RECIPES_PATCHES_DIGEST"'
+contains "$RUN" '"ai.peterstorm.inference.embedding=${EMBEDDING:-device}"'
+contains "$RUN" '"$V17_LABEL_RP=$V17_RECIPES_PATCHES_DIGEST"'
+# The core's own patch set, which can predate the image's (v17_receipt_core).
+contains "$RUN" '"ai.peterstorm.inference.core-recipes-patches=${CORE_PATCHES:-none}"'
 contains "$EXPORT" 'MODEL="$(hyperflare_variant_model "$VARIANT")"'
 # A built variant is gated on its build receipt, the downloaded one on --verify.
 contains "$EXPORT" 'if BUILD_RECEIPT="$(hyperflare_variant_build_receipt "$VARIANT")"; then'
@@ -178,6 +180,9 @@ contains "$EXPORT" 'VISION="${VISION:-$DEFAULT_VISION}"'
 contains "$EXPORT" 'CONC="${CONC:-$DEFAULT_CONC}"'
 absent "$EXPORT" 'CONC="${CONC:-8}"'
 contains "$EXPORT" 'ROOT_HOST="$CKPT_ROOT" "$SCRIPT_DIR/download-glm53-flash-hyperflare-tp2-v16-checkpoint.sh" --verify'
+contains "$EXPORT" 'CKPT_ROOT="${CKPT_ROOT:-$HYPERFLARE_CHECKPOINT_ROOT}"'
+contains "$EXPORT" '| tee "$LOG" || status=$?'
+absent "$EXPORT" 'PIPESTATUS'
 contains "$EXPORT" '-v "$CKPT_HOST:/ckpt/$MODEL:ro"'
 contains "$EXPORT" '-e HOME=/flare-home -e HF_HUB_OFFLINE=1'
 contains "$EXPORT" '--security-opt seccomp=unconfined'
@@ -191,7 +196,7 @@ absent "$EXPORT" '.venv/bin/ignition'
 contains "$DOCKERFILE" "assert 'glm53' in n"
 contains "$DOCKERFILE" '.venv/bin/python -m hyperflare_recipes.cli export --help'
 absent "$DOCKERFILE" '&& .venv/bin/ignition export'
-[ "$V17_DEFAULT_ROOT" = /models/glm53-hyperflare-v17 ] || fail "the default state root drifted"
+[ "$V17_DEFAULT_ROOT" = /models/nvme2/glm53-hyperflare-v17 ] || fail "the default state root drifted from the second NVMe's"
 for script in "$EXPORT" "$RUN"; do contains "$script" 'V17_ROOT="${V17_ROOT:-$V17_DEFAULT_ROOT}"'; done
 absent "$EXPORT" 'FLARE_HOME="/models/glm53-hyperflare/flare-home"'
 for script in "$EXPORT" "$RUN"; do
@@ -214,7 +219,11 @@ contains "$RUN" 'CONTAINER="$(v17_variant_container "$VARIANT")"'
 contains "$RUN" 'SERVED_MODEL="$(v17_variant_served "$VARIANT")"'
 contains "$RUN" 'CHECKPOINT="$(hyperflare_variant_provenance "$VARIANT" "$V17_CHECKPOINT")"'
 contains "$RUN" '--label ai.peterstorm.inference.checkpoint="$CHECKPOINT"'
-contains "$RUN" '--label ai.peterstorm.inference.variant="$VARIANT"'
+contains "$RUN" '"ai.peterstorm.inference.variant=$VARIANT"'
+# One container name serves every PREFILL mode, so the switch accepts a running one
+# only when it carries the labels this launch would set (--identity).
+contains "$RUN" '--launch | --preflight | --identity) ;;'
+contains "$RUN" '"${IDENTITY_LABELS[@]/#/--label=}"'
 for script in "$EXPORT" "$RUN" "$SWITCH"; do
   for gone in V17_MODEL V17_CONTAINER V17_SERVED_MODEL; do absent "$script" "$gone"; done
 done
@@ -233,13 +242,13 @@ absent "$RUN" 'interactive)'
 contains "$RUN" 'PCIE_PERF_CHECK="${PCIE_PERF_CHECK:-enforce}"'
 contains "$RUN" '  enforce) PERF_CHECK_ARGS=() ;;'
 contains "$RUN" '  bypass) PERF_CHECK_ARGS=(--bypass-performance-check) ;;'
-contains "$RUN" '--label ai.peterstorm.inference.pcie-perf-check="$PCIE_PERF_CHECK"'
+contains "$RUN" '"ai.peterstorm.inference.pcie-perf-check=$PCIE_PERF_CHECK"'
 contains "$RUN" '--api-key-file /run/inference/api-key'
 contains "$RUN" '-v "$KEYFILE:/run/inference/api-key:ro"'
 contains "$RUN" '--restart no'
 contains "$RUN" '--security-opt seccomp=unconfined'
-contains "$RUN" '--label ai.peterstorm.inference.prefill="$PREFILL"'
-contains "$RUN" '--label ai.peterstorm.inference.package="$CORE"'
+contains "$RUN" '"ai.peterstorm.inference.prefill=$PREFILL"'
+contains "$RUN" '"ai.peterstorm.inference.package=$CORE"'
 contains "$RUN" '--entrypoint /usr/local/bin/flare'
 absent "$RUN" 'VLLM_API_KEY=$VLLM_API_KEY'
 

@@ -108,9 +108,13 @@ STORE="$NATIVE/experts.ds4n"
 # the faster takes more; REPLICA_DEPTH without STORE_REPLICAS is refused, as STORE alone takes a
 # step's reads all at once. The engine must know Store replicas (the launch refuses one that does
 # not). The second drive is in M.2_4 since 2026-11-28 (machines/desktop/disks.nix: /models/nvme2,
-# XFS), holding a byte-compared copy: the default. STORE_REPLICAS= (empty) serves STORE alone.
-# Checked, and the launch's --store, mounts and depth derived, under "Store replicas" below.
-STORE_REPLICAS="${STORE_REPLICAS-/models/nvme2/ds41/experts.ds4n}"
+# XFS), holding a byte-compared copy: the default, taken only while the drive is mounted (it mounts
+# nofail: without it the launch warns and serves STORE alone). STORE_REPLICAS, once set, is what is
+# served (empty: STORE alone), and a replica it names must exist. Checked, and the launch's --store,
+# mounts and depth derived, under "Store replicas" below.
+if [ -z "${STORE_REPLICAS+set}" ]; then
+  STORE_REPLICAS="$(inference_default_replicas /models/nvme2 /models/nvme2/ds41/experts.ds4n)"
+fi
 REPLICA_DEPTH="${REPLICA_DEPTH:-}"
 GGUF="$MODELS_DIR/engram/DeepSeek-V4.1-Flash-1017-MXFP4.gguf"
 HF="$MODELS_DIR/hf-1017-mtp"
@@ -190,17 +194,6 @@ for f in "$BACKBONE" "$STORE" "$GGUF" "$PROFILE" "$HF/tokenizer.json" "$DSPARK"/
   [ -f "$f" ] || die "missing $f"
 done
 
-# --- Store replicas: checked once, and everything the launch takes from them -----------------------
-# INFERENCE_STORE_REPLICAS (each resolved, so the path the container opens is the file checked here),
-# INFERENCE_STORES (the engine's --store), INFERENCE_REPLICA_MOUNTS (each replica directory MODELS_DIR
-# does not hold, once, read-only; shared/inference-store-replicas.sh) and REPLICA_DEPTH (only beside
-# replicas) come from this step and nowhere else.
-inference_store_replicas "$STORE" "$STORE_REPLICAS" "$MODELS_DIR" || exit 1
-if ((${#INFERENCE_STORE_REPLICAS[@]} == 0)); then
-  [ -z "$REPLICA_DEPTH" ] || die "REPLICA_DEPTH=$REPLICA_DEPTH without STORE_REPLICAS: STORE alone takes a step's reads all at once"
-else
-  [[ -z "$REPLICA_DEPTH" || "$REPLICA_DEPTH" =~ ^[1-9][0-9]*$ ]] || die "REPLICA_DEPTH is a positive count: $REPLICA_DEPTH"
-fi
 # The source hf-backbone recorded in the Backbone's safetensors header (__metadata__.source).
 backbone_source() {
   local header
@@ -238,6 +231,19 @@ if [ "$MODE" = --install ]; then
   fi
   echo "installed $ENGINE, $TOKENIZER and $MAYA_SERVE"
   exit 0
+fi
+
+# --- Store replicas: checked once, and everything the launch takes from them -----------------------
+# After --install, which reads no store. INFERENCE_STORE_REPLICAS (each resolved, so the path the
+# container opens is the file checked here), INFERENCE_STORES (the engine's --store),
+# INFERENCE_REPLICA_MOUNTS (each replica directory MODELS_DIR does not hold, once, read-only;
+# shared/inference-store-replicas.sh) and REPLICA_DEPTH (only beside replicas) come from this step and
+# nowhere else.
+inference_store_replicas "$STORE" "$STORE_REPLICAS" "$MODELS_DIR" || exit 1
+if ((${#INFERENCE_STORE_REPLICAS[@]} == 0)); then
+  [ -z "$REPLICA_DEPTH" ] || die "REPLICA_DEPTH=$REPLICA_DEPTH without STORE_REPLICAS: STORE alone takes a step's reads all at once"
+else
+  [[ -z "$REPLICA_DEPTH" || "$REPLICA_DEPTH" =~ ^[1-9][0-9]*$ ]] || die "REPLICA_DEPTH is a positive count: $REPLICA_DEPTH"
 fi
 
 [ -x "$ENGINE" ] && [ "$(cat "$ENGINE.commit" 2>/dev/null)" = "$DS4N_COMMIT" ] || die "engine $ENGINE is not installed: ${0##*/} --install"
