@@ -122,8 +122,8 @@ docker run --rm --name "$NAME" \
   -v "$CKPT_HOST:/ckpt/$MODEL:ro" \
   -v "$FLARE_HOME:/flare-home" \
   -w /opt/hyperflare-recipes \
-  --entrypoint /opt/hyperflare-recipes/.venv/bin/ignition "$V17_IMAGE" \
-  export "/ckpt/$MODEL" --gpus 0,1 --max-concurrency "$CONC" \
+  --entrypoint /opt/hyperflare-recipes/.venv/bin/python "$V17_IMAGE" \
+  -m hyperflare_recipes.cli export "/ckpt/$MODEL" --gpus 0,1 --max-concurrency "$CONC" \
   --prefill-chunk-size "$CHUNK" --mtp-draft-tokens 5 --mtp-only \
   "${MODALITY[@]}" ${PREFILL_FLAGS[@]+"${PREFILL_FLAGS[@]}"} --verbose 2>&1 | tee "$LOG"
 status="${PIPESTATUS[0]}"

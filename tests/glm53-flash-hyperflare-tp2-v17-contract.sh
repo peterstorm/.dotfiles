@@ -144,6 +144,15 @@ contains "$EXPORT" '-v "$CKPT_HOST:/ckpt/$MODEL:ro"'
 contains "$EXPORT" '-e HOME=/flare-home -e HF_HUB_OFFLINE=1'
 contains "$EXPORT" '--security-opt seccomp=unconfined'
 contains "$EXPORT" '[ "$(id -u)" = 1000 ]'
+# The export runs the recipes' CLI by module: .venv/bin/ignition is upstream's bare
+# CLI (both packages declare the script), which registers no recipes. The image
+# proves the module's registry holds glm53.
+contains "$EXPORT" '--entrypoint /opt/hyperflare-recipes/.venv/bin/python "$V17_IMAGE"'
+contains "$EXPORT" '-m hyperflare_recipes.cli export "/ckpt/$MODEL"'
+absent "$EXPORT" '.venv/bin/ignition'
+contains "$DOCKERFILE" "assert 'glm53' in n"
+contains "$DOCKERFILE" '.venv/bin/python -m hyperflare_recipes.cli export --help'
+absent "$DOCKERFILE" '&& .venv/bin/ignition export'
 [ "$V17_DEFAULT_ROOT" = /models/glm53-hyperflare-v17 ] || fail "the default state root drifted"
 for script in "$EXPORT" "$RUN"; do contains "$script" 'V17_ROOT="${V17_ROOT:-$V17_DEFAULT_ROOT}"'; done
 absent "$EXPORT" 'FLARE_HOME="/models/glm53-hyperflare/flare-home"'

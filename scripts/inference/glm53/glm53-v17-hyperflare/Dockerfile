@@ -3,7 +3,10 @@
 # official recipes (local-inference-lab/hyperflare-recipes) at PR #55's head and
 # Local Inference Lab FlashInfer at PR #151's head: the sequence-parallel
 # row-sharded GLM-5.3 Flash prefill. One image does both jobs:
-#   - export: /opt/hyperflare-recipes/.venv/bin/ignition export
+#   - export: /opt/hyperflare-recipes/.venv/bin/python -m hyperflare_recipes.cli export
+#     (by module, never .venv/bin/ignition: upstream ignition and the recipes both
+#     declare an `ignition` console script, and the installed one is upstream's,
+#     which registers no model recipes)
 #   - serve:  /usr/local/bin/flare run (native Rust, no Python)
 #
 # Every source is a required build argument, passed by
@@ -124,11 +127,16 @@ RUN --mount=type=tmpfs,target=/tmp/uv-cache --mount=type=tmpfs,target=/tmp/cargo
     CARGO_TARGET_DIR=/tmp/cargo-target uv sync --locked --extra test
 
 # The installed sources are the pinned ones and fit together: PR #151's KDA
-# segment kernels import, the recipes import the ignition they need, and the GLM
-# recipe declares PR #55's two row-shard parameters.
+# segment kernels import, the recipes import the ignition they need, the GLM
+# recipe declares PR #55's two row-shard parameters, and the export CLI is the
+# recipes' and registers glm53. That last check is by registry, not by `export
+# --help`, which upstream's bare CLI passes too: the third-pin image passed
+# `.venv/bin/ignition export --help`, then refused the first export with "no model
+# recipes are registered in this CLI" (2026-11-29).
 RUN .venv/bin/python -c "import flashinfer.experimental.b12x.sequence.kda_prefill as k; k.segment_summarize; k.segment_finalize" \
     && .venv/bin/python -c "import dataclasses as d; from hyperflare_recipes.recipes.glm53.recipe import Glm53Parameters as P; f = {x.name for x in d.fields(P)}; assert {'row_shard_prefill', 'row_shard_attention'} <= f, sorted(f)" \
-    && .venv/bin/ignition export --help >/dev/null
+    && .venv/bin/python -c "from hyperflare_recipes.recipes import recipes; n = {getattr(r, 'name', str(r)) for r in recipes()}; assert 'glm53' in n, sorted(n)" \
+    && .venv/bin/python -m hyperflare_recipes.cli export --help >/dev/null
 
 # uid 1000's home is /flare-home: the Rust flare CLI finds ~/.cache/flare (cores)
 # and ~/.config/flare (signing key, trust) through getpwuid_r, ignoring $HOME,
