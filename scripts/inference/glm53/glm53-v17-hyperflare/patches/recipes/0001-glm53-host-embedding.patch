@@ -1,7 +1,8 @@
 From: v17 profile (peterstorm/.dotfiles glm53-v17-hyperflare)
 Subject: [PATCH] glm53: --host-embedding keeps the token embedding in core-mapped host memory
 
-Applies to local-inference-lab/hyperflare-recipes 724948137bd6b23eaea04ca72b3e460a33cf559e.
+Applies to local-inference-lab/hyperflare-recipes 18c9055ed5d9871373c366d8c2b8e9f3070d5f3c.
+(Unchanged since 724948137bd6b23eaea04ca72b3e460a33cf559e: recipes/glm53 is identical between the two.)
 
 GLM-5.3 replicates its 154,880 x 4096 BF16 token embedding on every rank:
 1.18 GiB of device memory per GPU. At TP2 on 96 GB GPUs that is KV room
