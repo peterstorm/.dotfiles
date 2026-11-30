@@ -138,6 +138,13 @@ Mixed agent traffic 44–85 tok/s fleet; single-stream ~60–100. Five reviewers
   and the old one stays the rollback until it is removed by hand. Both launchers (this one and
   `run-glm53-native.sh`) serve that one copy and run the same Maya tests before installing it.
   `tests/glm53-native-contract.sh` asserts that.
+  Deployed 2026-11-30 from this branch:
+  - `--install` built `maya-b3fa99ec244e-0b24b1de2a2b` and its 180 launcher tests passed.
+  - `WEIGHTS=deepseek` was relaunched by `--stop` then `--launch`. `switch-primary.sh` is a
+    no-op for the primary already serving.
+  - A live tool call returned `write(path="a.txt", content="hello")`, streamed and not.
+  - Rollback: `maya-b3fa99ec244e-7c4490c2d709` (the previous patch), by launching from a
+    checkout that has it.
 - `--round-graphs-mb` 512/GPU is a measured cap: uncapped Round graphs OOM'd the GPUs after a few
   hours at 3–4 concurrent requests (2026-11-13).
 - The desktop's ds4-native clone must contain `DS4N_COMMIT`; `--install` fetches, but a pinned
