@@ -347,6 +347,21 @@ same at `0a8c20f4`. Only the headers moved to name the new recipes commit, so th
 digest is now `df219453`. The recipes' `pyproject.toml` is unchanged, so the re-lock is
 the same edit, and recipes main still locks Hyperflare `d3d0e783`.
 
+**Built on desktop (2026-11-30): `IMAGE OK`.**
+- Image `sha256:74cbafbab3155fcc769d2987829e486f643525eaf1f45c1f787e6a2c9370a4b9`, 15 GB,
+  reporting `flare 0.0.0`.
+- The lock asserts passed, so its sources are exactly `rev=0a8c20f4…` (heliopause with
+  it) and FlashInfer `rev=86c9f67a…`.
+- `relock.diff` is empty a fourth time.
+- The first attempt refused for disk (28 GiB free, the build wants 30). The superseded
+  pre-patch image `hfi19c098c8-hfr72494813-fi335459b2-cu131` was removed and
+  `docker builder prune` freed 16 GB. The `rped891f12` image stays because the stopped
+  `…-v17-uncensored` container still names it.
+- The third-pin image `rpd4551650` stays too: its cores are the only ones v17 can serve
+  until the fourth pin's are exported.
+- The `deepseek` primary (`ds41-1017-native`) kept serving throughout; the build needs no
+  GPU.
+
 ## Variant: uncensored (2026-11-28)
 
 `VARIANT=uncensored` exports the converted dealignai checkpoint the v16 `uncensored`
