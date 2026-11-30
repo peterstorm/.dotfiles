@@ -48,9 +48,13 @@ grep -Eq '^DS4N_COMMIT="\$\{DS4N_COMMIT:-[0-9a-f]{40}\}"$' "$RUN" || fail "DS4N_
 maya_of() { sed -n 's/^MAYA_COMMIT="\([0-9a-f]\{40\}\)"$/\1/p' "$1"; }
 [ -n "$(maya_of "$RUN")" ] || fail "MAYA_COMMIT must be a full 40-hex commit"
 [ "$(maya_of "$RUN")" = "$(maya_of "$DS41_RUN")" ] || fail "MAYA_COMMIT differs from the DS4.1 launcher's: two Maya installs would compete"
-contains "$RUN" 'MAYA_PATCH="$SCRIPT_DIR/../../deepseek/ds41-1017-native/maya-serve-keepalive.patch"'
+contains "$RUN" 'MAYA_PATCH="$SCRIPT_DIR/../../deepseek/ds41-1017-native/maya-serve.patch"'
 contains "$RUN" 'MAYA_SERVE="/models/ds41/native/maya-${MAYA_COMMIT:0:12}-$(sha256sum "$MAYA_PATCH" | cut -c1-12)"'
 contains "$DS41_RUN" 'MAYA_SERVE="$NATIVE/maya-${MAYA_COMMIT:0:12}-$(sha256sum "$MAYA_PATCH" | cut -c1-12)"'
+# One copy, one bar: whichever launcher installs it first runs the Maya tests, so both name the same ones.
+maya_tests() { grep -A1 -F '"$MAYA_DIR/.venv/bin/python" -m unittest -q' "$1" | tail -1 | sed 's/^ *//'; }
+[[ "$(maya_tests "$RUN")" == serve.test_* ]] || fail "the Maya install's test list is missing from ${RUN#"$ROOT"/}"
+[ "$(maya_tests "$RUN")" = "$(maya_tests "$DS41_RUN")" ] || fail "the two launchers test their shared Maya copy differently"
 contains "$RUN" "CHECKPOINT_SOURCE=\"$CHECKPOINT_SOURCE\""
 
 # The weights table: exactly three Backbones, each with its source and served id; uncensored the default.

@@ -56,8 +56,11 @@ whose Experts (375 GiB in MXFP4) are four times VRAM. It is slow (6-7 tok/s serv
 - Tokenizer: `--install` runs ds4-native `tools/glm53-serve/write_tokenizer.py` on the checkpoint's
   `tokenizer.json` with `--check`: Maya's tokenizer and HF `tokenizers` agree id for id over 36
   texts (28,223 ids, 0 differ), including chats rendered by both templates.
-- Maya `b3fa99ec` + `deepseek/ds41-1017-native/maya-serve-keepalive.patch`: the same patched copy
-  as the DS4.1 launcher (keyed by commit and patch hash; whichever installs first builds it).
+- Maya `b3fa99ec` + `deepseek/ds41-1017-native/maya-serve.patch` (`maya-serve-keepalive.patch`
+  until 2026-11-30, when it took the DS4.1 DSML aborted-opener fix): the same patched copy as the
+  DS4.1 launcher (keyed by commit and patch hash; whichever installs first builds it, and both run
+  the same Maya tests, the DS4.1 conformance suite included, as `tests/glm53-native-contract.sh`
+  asserts).
 - Backbone provenance at every launch: A has 88 parts and no variant record; `WEIGHTS=cyber`
   requires `VARIANT.json` naming `dealignai/GLM-5.3-CYBERSECURITY-FP8@5915c1b8` built on A, and
   `WEIGHTS=stock` one naming `zai-org/GLM-5.3-BF16@abf42e6c` built on A.

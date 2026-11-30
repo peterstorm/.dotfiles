@@ -39,7 +39,7 @@ models="$tmp/models" native="$tmp/models/native" stubs="$tmp/stubs" log="$tmp/do
 commit=0123456789abcdef0123456789abcdef01234567
 maya_commit="$(sed -n 's/^MAYA_COMMIT="\([0-9a-f]\{40\}\)"$/\1/p' "$RUN")"
 [ -n "$maya_commit" ] || fail "MAYA_COMMIT is not a full commit"
-patch_sha="$(sha256sum "$(dirname "$RUN")/maya-serve-keepalive.patch" | cut -c1-12)"
+patch_sha="$(sha256sum "$(dirname "$RUN")/maya-serve.patch" | cut -c1-12)"
 mkdir -p "$stubs" "$models/project-maya/.venv" "$native/bin" "$native/serve/tokenizer" "$models/engram" \
   "$models/baseline" "$models/hf-1017-mtp" "$native/maya-${maya_commit:0:12}-$patch_sha" "$tmp/other"
 touch "$models/project-maya/.venv/pyvenv.cfg" "$native/experts.ds4n" "$models/engram/DeepSeek-V4.1-Flash-1017-MXFP4.gguf" \

@@ -21,11 +21,13 @@
 #     desktop's clone into /models/ds41/native/bin/ds4n-serve-<commit>, which --launch runs;
 #   - the Maya server by commit (MAYA_COMMIT, in the shared checkout's history), and the tokenizer exported
 #     from the HF checkpoint by Maya's tools/ds4/pack.py (write_tokenizer). The server runs from a
-#     copy of that commit with maya-serve-keepalive.patch applied (--install builds it, keyed by the
-#     commit and the patch): keep-alives while tokens flow with nothing to send, so a tool call whose
-#     parameter is held back until complete (a large file write) outlasts a client's read timeout,
-#     and while a request waits in line behind other requests' answers (several agents at once:
-#     Node's fetch cuts a request after 300 s without a byte);
+#     copy of that commit with maya-serve.patch applied (--install builds it, keyed by the commit
+#     and the patch; run-glm53-native.sh serves the same copy). Two fixes: keep-alives while tokens
+#     flow with nothing to send, so a tool call whose parameter is held back until complete (a large
+#     file write) outlasts a client's read timeout, and while a request waits in line behind other
+#     requests' answers (several agents at once: Node's fetch cuts a request after 300 s without a
+#     byte); and a DSML parameter opener without string="..." that the model aborts for the typed
+#     one is skipped instead of landing in the argument's value;
 #   - the engine's settings: Slots, RAM tier, the Expert profile, DSpark, the sweep threshold;
 #   - the workstation gates: two idle RTX PRO 6000s, comfyui stopped, port 8000 free.
 #
@@ -63,7 +65,7 @@ DS4N_SRC="${DS4N_SRC:-$HOME/dev/ds4-native}"
 MAYA_COMMIT="b3fa99ec244e7885ec04ef456eac0d52474dba95"
 MODELS_DIR="${MODELS_DIR:-/models/ds41}"
 MAYA_DIR="$MODELS_DIR/project-maya"
-MAYA_PATCH="$SCRIPT_DIR/maya-serve-keepalive.patch"
+MAYA_PATCH="$SCRIPT_DIR/maya-serve.patch"
 NATIVE="$MODELS_DIR/native"
 MAYA_SERVE="$NATIVE/maya-${MAYA_COMMIT:0:12}-$(sha256sum "$MAYA_PATCH" | cut -c1-12)"
 SERVE_DIR="$NATIVE/serve"

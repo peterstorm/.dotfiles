@@ -1,9 +1,12 @@
-# Maya (b3fa99e) serve/: keep-alives while tokens flow with nothing to send (a held-back tool-call parameter),
-# and while a request waits in line behind other requests' answers (several agents at once).
-# Applied by run-ds41-1017-native.sh --install to a copy of the pinned checkout; the checkout stays clean.
-diff -ruN a/serve/server.py b/serve/server.py
---- a/serve/server.py	2026-11-04 19:11:26.806190334 +0100
-+++ b/serve/server.py	2026-11-04 19:11:26.807190337 +0100
+# Maya (b3fa99e) serve/, two local fixes; applied by run-ds41-1017-native.sh and run-glm53-native.sh --install to a
+# copy of the pinned checkout (the checkout stays clean), whose name carries this file's sha256:
+#   1. keep-alives while tokens flow with nothing to send (a held-back tool-call parameter), and while a request
+#      waits in line behind other requests' answers (several agents at once). serve/server.py, serve/test_keepalive.py
+#   2. DeepSeek-V4.1 DSML: an untyped parameter opener (no string="true|false") immediately followed by the typed
+#      opener the model meant is skipped, not folded into the value (deepseek-recipe 70be62f3 fixed the same output
+#      in Flare). serve/frontend.py DsmlRewriter, serve/test_ds41_conformance.py
+--- a/serve/server.py	2026-10-22 11:05:58.000000000 +0200
++++ b/serve/server.py	2026-11-30 20:23:00.300000475 +0100
 @@ -98,6 +98,12 @@
  IMAGE_PAD = "<|image_pad|>"
  VISION_START = "<|vision_start|>"
@@ -85,9 +88,8 @@ diff -ruN a/serve/server.py b/serve/server.py
                          if stopped:
                              finish = "stop"
                              break
-diff -ruN a/serve/test_keepalive.py b/serve/test_keepalive.py
 --- a/serve/test_keepalive.py	1970-01-01 01:00:00.000000000 +0100
-+++ b/serve/test_keepalive.py	2026-11-04 19:11:26.807190337 +0100
++++ b/serve/test_keepalive.py	1970-01-01 01:00:00.000000000 +0100
 @@ -0,0 +1,159 @@
 +"""serve/test_keepalive.py - a streamed answer keeps the connection alive while tokens flow with nothing to send,
 +and while it waits in line behind other requests' answers.
@@ -248,3 +250,131 @@ diff -ruN a/serve/test_keepalive.py b/serve/test_keepalive.py
 +
 +if __name__ == "__main__":
 +    unittest.main()
+--- a/serve/frontend.py	2026-10-22 11:05:58.000000000 +0200
++++ b/serve/frontend.py	2026-11-30 20:24:01.860382581 +0100
+@@ -652,13 +652,19 @@
+     (`<tool_call>N<arg_key>K</arg_key><arg_value>V</arg_value>...</tool_call>`) for OutputParser.  A tag split across
+     deltas is held until it is whole; the whitespace between the tags of a calls block is dropped.  A value is passed
+     as written; string="true" is JSON-quoted so the parser preserves the model's
+-    string-vs-JSON flag independently of the tool's schema."""
++    string-vs-JSON flag independently of the tool's schema.
++
++    An opener without string="true|false" is one the reference decoder rejects, and DeepSeek-V4.1 sometimes writes
++    one and then, at once, the typed opener it meant (deepseek-recipe 70be62f3).  So an untyped opener's key is held
++    until its value is whole: another parameter opener before any of its value text aborts it, and the typed opener
++    that follows is the parameter.  An untyped opener whose value does arrive goes out as before."""
+ 
+     def __init__(self):
+         self.buf = ""
+         self.in_calls = self.in_param = False
+         self.parameter_text = ""
+         self.parameter_string = False
++        self.untyped_key = None     # the held key of an untyped opener (see above); None for a typed one
+ 
+     def feed(self, text: str) -> str:
+         self.buf += text
+@@ -688,7 +694,8 @@
+ 
+     def finish(self) -> str:
+         rest, self.buf = self.buf, ""
+-        return self._plain(rest)
++        key, self.untyped_key = self.untyped_key or "", None    # an unclosed untyped parameter ends as before
++        return key + self._plain(rest)
+ 
+     def _plain(self, s: str) -> str:
+         if self.in_param:
+@@ -699,10 +706,14 @@
+     def _tag(self, tag: str, closing: bool, body: str) -> str:
+         kind = body.split(None, 1)[0] if body.strip() else ""
+         if self.in_param and not (closing and kind == "parameter"):
+-            # Like the reference decoder, only the parameter's closing tag is
+-            # structural here. Other DSML tags can be literal argument data.
+-            self.parameter_text += tag
+-            return ""
++            aborted = (self.untyped_key is not None and not closing and kind == "parameter"
++                       and not self.parameter_text.strip())
++            if not aborted:
++                # Like the reference decoder, only the parameter's closing tag is
++                # structural here. Other DSML tags can be literal argument data.
++                self.parameter_text += tag
++                return ""
++            self.in_param, self.untyped_key = False, None   # the opener below is the parameter
+         attrs = dict(_DSML_ATTR.findall(body))
+         if kind == "calls":
+             self.in_calls = not closing
+@@ -718,10 +729,15 @@
+                 # keeps those values intact across this internal rewrite.
+                 value = value.replace("<", "\\u003c")
+                 self.parameter_text = ""
+-                return value + ARG_VAL_END
++                key, self.untyped_key = self.untyped_key or "", None
++                return key + value + ARG_VAL_END
+             self.parameter_string = attrs.get("string") == "true"
+             self.parameter_text = ""
+-            return ARG_KEY + attrs.get("name", "") + ARG_KEY_END + ARG_VAL
++            key = ARG_KEY + attrs.get("name", "") + ARG_KEY_END + ARG_VAL
++            if attrs.get("string") in ("true", "false"):
++                return key
++            self.untyped_key = key
++            return ""
+         return tag
+ 
+ 
+--- a/serve/test_ds41_conformance.py	2026-10-22 11:05:58.000000000 +0200
++++ b/serve/test_ds41_conformance.py	2026-11-30 20:27:36.557182913 +0100
+@@ -293,6 +293,55 @@
+                                 chunks = "".join(e.text for e in events if e.kind == "tool_args")
+                                 self.assertEqual(json.loads(chunks), arguments)
+ 
++    def test_aborted_untyped_parameter_opener_is_skipped(self):
++        # deepseek-recipe 70be62f3: DeepSeek-V4.1 can write a parameter opener without string="..." and then,
++        # at once, the typed opener it meant.  The reference decoder rejects the untyped one; the typed one is
++        # the parameter, whatever name the aborted one carried and whatever whitespace lies between them.
++        untyped = '<｜DSML｜ parameter name="{}">'
++        cases = [(untyped.format("q"), "true", "a.txt", "a.txt"),
++                 (untyped.format("q"), "false", "42", 42),
++                 (untyped.format("q") + "\n", "true", "a.txt", "a.txt"),
++                 (untyped.format("other"), "true", "a.txt", "a.txt")]
++        for aborted, flag, value, expected in cases:
++            text = dsml(aborted + f'<｜DSML｜ parameter name="q" string="{flag}">{value}</｜DSML｜ parameter>')
++            for stream in (False, True):
++                for step in (1, 7, len(text)):
++                    with self.subTest(aborted=aborted, flag=flag, stream=stream, step=step):
++                        events = parse(text, stream=stream, step=step)
++                        calls = [e.call for e in events if e.kind == "tool_call"]
++                        self.assertEqual(len(calls), 1)
++                        self.assertEqual(calls[0].arguments, {"q": expected})
++                        if stream:
++                            self.assertEqual(json.loads("".join(e.text for e in events if e.kind == "tool_args")),
++                                             {"q": expected})
++
++    def test_untyped_parameter_with_a_value_is_kept(self):
++        # Not an aborted opener: its value arrives, so it goes out as written (JSON-decoded when it parses).
++        for value, expected in (("5", 5), ("a.txt", "a.txt")):
++            text = dsml(f'<｜DSML｜ parameter name="q">{value}</｜DSML｜ parameter>')
++            for stream in (False, True):
++                for step in (1, 7, len(text)):
++                    with self.subTest(value=value, stream=stream, step=step):
++                        events = parse(text, stream=stream, step=step)
++                        calls = [e.call for e in events if e.kind == "tool_call"]
++                        self.assertEqual(len(calls), 1)
++                        self.assertEqual(calls[0].arguments, {"q": expected})
++
++    def test_typed_opener_after_untyped_value_text_is_literal(self):
++        # Once an untyped parameter's value has begun, a parameter opener in it is literal data, as in a typed
++        # one: only an opener before any value text aborts.  (An untyped value is passed as written, so its "<"
++        # arrives \\u003c-escaped; that predates the aborted-opener rule and is not what this pins.)
++        nested = '<｜DSML｜ parameter name="other" string="true">'
++        text = dsml(f'<｜DSML｜ parameter name="q">x {nested} y</｜DSML｜ parameter>')
++        for stream in (False, True):
++            for step in (1, 7, len(text)):
++                with self.subTest(stream=stream, step=step):
++                    events = parse(text, stream=stream, step=step)
++                    calls = [e.call for e in events if e.kind == "tool_call"]
++                    self.assertEqual(len(calls), 1)
++                    self.assertEqual(list(calls[0].arguments), ["q"])
++                    self.assertIn('parameter name="other" string="true">', calls[0].arguments["q"])
++
+     def test_leading_newlines_survive_reasoning_end(self):
+         for thinking in (False, True):
+             for stream in (False, True):

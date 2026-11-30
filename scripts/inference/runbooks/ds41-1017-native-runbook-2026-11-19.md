@@ -5,8 +5,8 @@ derivative) on the desktop's two RTX PRO 6000 Blackwell GPUs. This is one of the
 switching is `switch-primary.sh warmind|deepseek`
 ([switch-primary runbook](switch-primary-runbook-2026-11-19.md)).
 
-Status line: engine `DS4N_COMMIT=d3274aa` (ds4-native main), Maya server `b3fa99ec` + keepalive
-patch, image `ds4-native-dev:2`, WARMIND v1.1 "orth4c" `@a6382f22` default / v1.0 `@4fbce630`
+Status line: engine `DS4N_COMMIT=d3274aa` (ds4-native main), Maya server `b3fa99ec` +
+`maya-serve.patch`, image `ds4-native-dev:2`, WARMIND v1.1 "orth4c" `@a6382f22` default / v1.0 `@4fbce630`
 rollback / DeepSeek `@1bae0e10`. The contract for these pins is the launcher itself plus
 `tests/switch-primary-unit.sh`; the engine's own tests run at `--install`.
 
@@ -14,9 +14,9 @@ rollback / DeepSeek `@1bae0e10`. The contract for these pins is the launcher its
 
 Two processes, one container (`ds41-1017-native`, network host, port 8000):
 
-- **Maya's server** (`serve/server.py`, MIT, at the pinned commit with
-  `maya-serve-keepalive.patch`) — OpenAI-compatible API: chat template, tokenization, tool-call
-  parsing, streaming, `--fit-max-tokens`.
+- **Maya's server** (`serve/server.py`, MIT, at the pinned commit with `maya-serve.patch`:
+  keep-alives, and the DSML aborted-opener fix below) — OpenAI-compatible API: chat template,
+  tokenization, tool-call parsing, streaming, `--fit-max-tokens`.
 - **`ds4n-serve`** (the engine, built from the pinned commit into
   `/models/ds41/native/bin/ds4n-serve-<commit>`) — speaks GEN/T/DONE on stdio to Maya. The engine
   owns both GPUs under 2-way tensor parallelism: routed experts stream from the NVMe Expert store
@@ -120,6 +120,24 @@ Mixed agent traffic 44–85 tok/s fleet; single-stream ~60–100. Five reviewers
   For the partition cases, set `DS41_TEST_BLANK_DEVICE` / `DS41_TEST_FS_DEVICE` to loop devices.
 - `--ulimit memlock=-1 --security-opt seccomp=unconfined` are required (io_uring for store and
   Engram reads; Docker's default seccomp blocks `io_uring_setup/enter`).
+- **An aborted DSML parameter opener** (fixed in `maya-serve.patch`, 2026-11-30). DeepSeek-V4.1
+  sometimes writes `<｜DSML｜ parameter name="K">` (no `string="true|false"`, which the reference
+  decoder `ds41_encoding.parse_tool_calls` requires) and then, at once, the typed opener it meant.
+  Maya `b3fa99ec`'s `DsmlRewriter` treats every tag inside a parameter as literal value text, so
+  the call reached the client as `write(path='<｜DSML｜ parameter name="path" string="true">a.txt')`.
+  deepseek-recipe `70be62f3` fixed the same output in Flare. The patch holds an untyped opener's key
+  until its value arrives. If another parameter opener comes before any value text, the untyped one
+  is dropped and the typed one is the parameter. An untyped parameter whose value does arrive goes
+  out as before. Tests: `serve.test_ds41_conformance` `Parsing.test_aborted_untyped_*` and
+  `test_untyped_parameter_with_a_value_is_kept`, stream and non-stream at step sizes 1, 7 and the
+  whole text. They fail on the unpatched parser (24 subtests) and pass with the patch (Maya's full
+  `serve/` suite: 349 tests, OK).
+- **The patch renamed** from `maya-serve-keepalive.patch` to `maya-serve.patch` when it took the
+  DSML fix. The installed copy is keyed by the patch's hash, so the new patch is a new
+  `/models/ds41/native/maya-b3fa99ec244e-<sha>` directory. `--install` builds it beside the old one,
+  and the old one stays the rollback until it is removed by hand. Both launchers (this one and
+  `run-glm53-native.sh`) serve that one copy and run the same Maya tests before installing it.
+  `tests/glm53-native-contract.sh` asserts that.
 - `--round-graphs-mb` 512/GPU is a measured cap: uncapped Round graphs OOM'd the GPUs after a few
   hours at 3–4 concurrent requests (2026-11-13).
 - The desktop's ds4-native clone must contain `DS4N_COMMIT`; `--install` fetches, but a pinned
