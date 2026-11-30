@@ -362,6 +362,43 @@ the same edit, and recipes main still locks Hyperflare `d3d0e783`.
 - The `deepseek` primary (`ds41-1017-native`) kept serving throughout; the build needs no
   GPU.
 
+**Cores exported and accepted (2026-11-30).**
+
+| variant / mode | core | export | acceptance (switcher) | KV tokens |
+|---|---|---|---|---|
+| `v16` pipelined, host embedding | `glm53-fp4-local@gb202-tp2-202611302106` | 58 min cold (b12x re-tuned everything: 0 cached), 9 min warm | healthy, exact model, generates, promoted | 2,342,912 |
+| `uncensored` pipelined, host embedding | `glm53-uncensored@gb202-tp2-202611302157` | ~45 min (its shapes tune on their own) | the same | 2,335,232 |
+
+- **Space.** `/models/nvme2` had 71 GiB free and an export needs the checkpoint plus 10%
+  (~183 GiB). All eight earlier v17 cores were removed with the owner's approval. The
+  fourth-pin image refuses them, and their exporter predates a39f6777. Their receipts are
+  in `V17_ROOT/superseded-2026-11-29/`.
+  - Removing a core directory frees nothing. Flare keeps payloads in a content-addressed
+    `cores/blobs` store and the version directories hardlink into it. `flare models gc`,
+    run in the image as uid 1000 with `/flare-home` mounted, is what frees the space: 250
+    blobs, 71 → 471 GiB free. Remove a version with `flare models remove MODEL@VERSION`,
+    then `gc`.
+- **Reproducibility, checked with three `v16` exports from the same pins.**
+  - Cold against warm: the cold run keeps one more 2 MiB device allocation per rank
+    (tuning). Every later allocation is renumbered, so `initial-state` differs too.
+  - Warm against warm: `initial-state.safetensors` (5.1 GB a rank, the state a39f6777's
+    zero-init fix concerns) is **byte-identical**, as are the 92 weight payloads.
+  - `graphs`, `kernels` and `initial-state-globals` (566 KB) still differ export to export,
+    and so does `model.safetensors` (manifest and signature). Compiled artifacts are not
+    byte-reproducible. a39f6777 does not claim they are.
+  - Only the third export's core was kept.
+- **Tool parameters (99339606).** A parameter whose schema declares no type
+  (`{"description": "any JSON value"}`) came back as the array `["a","b"]`, not as a
+  re-stringified `"[\"a\",\"b\"]"`. Typed `write(path, content)` calls are clean on both
+  variants.
+- **Benchmark** (`v16`, default mode): the fourth-pin row under Results. Receipts are in
+  `/models/nvme2/bench/v17/fourth-pin/`.
+  - reclaw was not stopped; the permission check blocked it. It was idle: the server's
+    admitted-request counter rose by exactly the probe's own 51 requests, and the probe
+    flagged no contaminated round.
+- Afterwards both v17 containers were set to `restart=no`, and `deepseek` was relaunched
+  as the primary.
+
 ## Variant: uncensored (2026-11-28)
 
 `VARIANT=uncensored` exports the converted dealignai checkpoint the v16 `uncensored`
@@ -401,6 +438,11 @@ aggregate tok/s. Receipts are in `/models/nvme2/bench/v17/`.
 | v17 pipelined, device embedding | 11,539 | 11,432 | 11,180 | 173.6 | 354.2 | 490.3 | 1,969,664 |
 | **v17 pipelined, host embedding (default)** | **11,398** | **11,333** | **11,092** | **184.4** | **364.8** | **495.5** | **2,342,912** |
 | v17 full rowshard, host embedding, VISION=0 CONC=4 (`PREFILL=rowshard`) | 12,320 | 12,046 | 11,787 | 173.4 | 349.6 | — | 1,914,368 |
+| **v17 pipelined, host embedding — fourth pin** (2026-11-30, image `rpdf219453`) | **11,323** | **11,235** | **10,974** | **182.1** | **362.3** | **496.7** | **2,342,912** |
+
+The fourth pin is the third's speed: prefill −0.7 to −1.1 % (run-to-run noise),
+decode within ±1 %, and the same KV. It is still +18–19 % prefill and +14 % c8 over v16.
+What it adds is correctness (a39f6777, 99339606, 1a5d4d8c, FlashInfer #183), not speed.
 
 - **The default beats v16 everywhere it counts:** prefill +18.6% / +19.9% / +20.3%,
   KV +4.6%, c8 decode +14%. c1 and c4 are within MTP-acceptance noise (accept 0.60–0.75
@@ -527,10 +569,12 @@ chunks) **does not export on 2 × 96 GB**. Per GPU:
 
 ## Not yet qualified (as of 2026-11-30)
 
-- The fourth pin's cores: export, acceptance and the benchmark rerun above. Two exports
-  of the same mode from the same pins should now be byte-identical (a39f6777); that is
-  worth checking once.
-
+- The fourth pin's `baseline` and `rowshard` cores: not exported. Only the default mode
+  was re-exported, for both variants. Re-export a mode before serving it: the old cores
+  are gone.
+- Byte-reproducible compiled artifacts (`graphs`, `kernels`, `initial-state-globals`):
+  they differ between exports from the same pins (see "Cores exported and accepted").
+  Only matters if core hashes are ever used as an identity.
 - Relaxed ordering (`NVreg_EnablePCIERelaxedOrderingMode=1`): its effect on v17's PCIe
   collectives, and whether it passes `flare doctor` without the bypass.
 - PR #55's MXFP8 attention: this checkpoint's attention is already FP8 (`F8_E4M3`,
