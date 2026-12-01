@@ -27,25 +27,49 @@
 # cannot change what this profile builds. History: the first pin (PR heads
 # 3009ec52 / 82f23e5e on old bases) had a ZeRO-3 KDA template bug; the second
 # (PR heads 71c9830c / 6d2f90c8 on main, with Hyperflare c9935887) is what the
-# merges took unchanged.
+# merges took unchanged; the third (2026-11-28: Hyperflare 19c098c8, recipes
+# 72494813, FlashInfer 335459b2) is the three mains above.
+#
+# Fourth pin (2026-11-30): Hyperflare's v0.5.0 release and the recipes/FlashInfer
+# pair recipes main locks at that hour. Every core must be re-exported (the receipt
+# check below refuses the third pin's). What it adds for GLM:
+#   - export: a39f6777 (silent core corruption: the AOT lowering let Inductor move a
+#     mutation ahead of a read through multi-output ops such as split/chunk/topk, and
+#     cached weight payloads copied dirty post-warmup bytes where an allocation asked
+#     for zeros, so initial-state.safetensors could differ export to export); #581
+#     (USE_NODE_PRIORITY on exported graphs, for FlashInfer #151's high-priority
+#     PCIe DMA streams)
+#   - serving: 99339606 (tool arguments under a schema with no type were
+#     re-stringified, GLM's ArgumentTags parser included); 1a5d4d8c (finish_early
+#     and preemption could evict every unpinned prefix checkpoint on the GPU; a TP
+#     peer-exit race); #613 (deferred-prefill checkpoints, shared-page accounting);
+#     #582 (no prefill split at zero-budget checkpoint anchors); #619 (MTP keeps
+#     speculating with host-side stop strings); #540 (speculation keeps its tuning
+#     across idle); #626 (speculative reasoning under grammar constraints)
+#   - FlashInfer #183: fixes across the PCIe collectives (the oneshot/twoshot
+#     AllReduce GLM's TP2 decode runs on), the NVFP4/MXFP8 TC-GEMV and dense MLA;
+#     #180 (DSA indexer deferred-reduce race); #170 (PCIe DMA all_gather forwards
+#     from ring scratch); #165 (decode PDL, opt-in and not enabled here)
+# #620 / recipes #94 remove copy and history drafts in step; v17 exports
+# --mtp-only, so neither changes what a v17 core speculates with.
 
 # NVIDIA/hyperflare-inference: ignition (preparation), heliopause and the native
-# flare server, all three from this one commit: upstream main 2026-11-28 21:25Z.
-# Newer than the commit recipes main locks (below), for #550 and the deadlock
-# fixes above; the Dockerfile re-locks onto this one.
-V17_HYPERFLARE_INFERENCE_COMMIT="19c098c8a21d342444cd3475d9053ac54e36da3e"
+# flare server, all three from this one commit: the v0.5.0 release (2026-11-30
+# 02:39Z; the tag object is 45fca7cf, this is the commit it names). Newer than the
+# commit recipes main locks (below); the Dockerfile re-locks onto this one.
+V17_HYPERFLARE_INFERENCE_COMMIT="0a8c20f4443229d2292853f9477886911e5f00c6"
 # What recipes main's own lock pins (Hyperflare main 2026-11-28 14:57Z, #212, before
-# #550), kept so the contract can show the override.
+# #550; unchanged through recipes 18c9055e), kept so the contract can show the override.
 V17_RECIPES_LOCKED_HYPERFLARE_INFERENCE_COMMIT="d3d0e783555c023ba742d53ce7c77833df55d0d0"
-# local-inference-lab/hyperflare-recipes main 2026-11-28 21:20Z: #55 merged
-# (91f21d69: --row-shard-prefill, --row-shard-attention), #43 (the GLM lossless KV
-# codec layout, opt-in and not used here), the lock moved to FlashInfer 335459b2.
-V17_RECIPES_COMMIT="724948137bd6b23eaea04ca72b3e460a33cf559e"
-# local-inference-lab/flashinfer main 2026-11-28 21:12Z: #151 squashed (0ddf1a46:
-# KDA segment summarize/finalize, GLM ARBITRARY_FP32 prefill MLA fusion, the
-# cooperative MoE SM reservation, high-priority PCIe DMA streams) and #154/#155/#156
-# on top; the commit recipes main locks.
-V17_FLASHINFER_COMMIT="335459b2c72e6f86dde193762dffc86e99502556"
+# local-inference-lab/hyperflare-recipes main 2026-11-30 02:16Z: the third pin plus
+# DS4.1 and Qwen3.8 work that leaves recipes/glm53 untouched, shared component
+# changes (projection overlap, speculation, vocabulary sampling), #94 (copy/history
+# drafts removed), and the lock moved to FlashInfer 86c9f67a.
+V17_RECIPES_COMMIT="18c9055ed5d9871373c366d8c2b8e9f3070d5f3c"
+# local-inference-lab/flashinfer main 2026-11-30 02:08Z: the third pin plus the
+# fixes above and the 19-PR gb202-preview DS4.1 tuning stack; the commit recipes
+# 18c9055e locks.
+V17_FLASHINFER_COMMIT="86c9f67a2d75cf0f7af9707526bc8311829dcc01"
 
 # Local patches the image applies over the recipes commit, in name order, from
 # patches/recipes/ beside this file (the build context). The pin is the sha256 of
@@ -60,7 +84,7 @@ V17_FLASHINFER_COMMIT="335459b2c72e6f86dde193762dffc86e99502556"
 #     opt-in that lets PREFILL=rowshard export at TP2 (measured, not derived: the
 #     header says why)
 V17_RECIPES_PATCHES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/patches/recipes"
-V17_RECIPES_PATCHES_DIGEST="d4551650cb6eb3ecfc0b4aaed6c5f8de93fe250a4835851bace70f049d101109"
+V17_RECIPES_PATCHES_DIGEST="df21945377cd427e8723f1a87d445c4d83cbe1c8747362c5b66d7adf9227c48e"
 
 # The image tag names all three sources (short ids), the patch set and the CUDA toolkit.
 V17_IMAGE="peterstorm/glm53-hyperflare-upstream:hfi${V17_HYPERFLARE_INFERENCE_COMMIT:0:8}-hfr${V17_RECIPES_COMMIT:0:8}-fi${V17_FLASHINFER_COMMIT:0:8}-rp${V17_RECIPES_PATCHES_DIGEST:0:8}-cu131"

@@ -12,7 +12,8 @@ picks the checkpoint (`hyperflare-variants.sh`):
   (`glm53-uncensored`, see "Variant: uncensored" below).
 
 It adds the Local Inference Lab work below. Both PRs were open at the first two pins
-and merged on 2026-11-28; the third pin is the three mains.
+and merged on 2026-11-28; the third pin is the three mains, and the fourth (2026-11-30)
+is Hyperflare's v0.5.0 release with the recipes/FlashInfer pair recipes main then locked.
 
 - **hyperflare-recipes PR #55**, "GLM-5.3 TP2/TP4 row-sharded prefill, ZeRO-3 weight
   gather & MXFP8 attention". It adds `--row-shard-prefill` and `--row-shard-attention` to
@@ -48,7 +49,7 @@ Nothing about v17 touches the primaries:
 
 | | |
 |---|---|
-| image | `peterstorm/glm53-hyperflare-upstream:hfi19c098c8-hfr72494813-fi335459b2-rpd4551650-cu131` (third pin plus local patches 0001–0002, set `d4551650`, 2026-11-29; the 0001-only image was `rped891f12`) |
+| image | `peterstorm/glm53-hyperflare-upstream:hfi0a8c20f4-hfr18c9055e-fi86c9f67a-rpdf219453-cu131` (fourth pin plus local patches 0001–0002, set `df219453`: the same diffs as `d4551650` under headers naming the new recipes commit, 2026-11-30). Before it: `hfi19c098c8-hfr72494813-fi335459b2-rpd4551650` (third pin, 2026-11-29; the 0001-only image was `rped891f12`) |
 | state root | `V17_ROOT`, default `/models/nvme2/glm53-hyperflare-v17` (pins.sh `V17_DEFAULT_ROOT`; the rpool path it named before 2026-11-29 never existed): `flare-home/` (shared by both variants), `core-<variant>-<prefill>.txt`, export logs |
 | checkpoints | `CKPT_ROOT`, default `/models/nvme2/glm53-hyperflare` (v16's, `HYPERFLARE_CHECKPOINT_ROOT` in hyperflare-variants.sh) |
 | core receipts | `v17_receipt_core` refuses a core whose receipt names other Hyperflare, recipes or FlashInfer commits than the pins (a re-pin needs a re-export). An earlier recipes patch set still serves: the patches shape the export plan only, and the container's `core-recipes-patches` label names the core's |
@@ -61,12 +62,12 @@ Nothing about v17 touches the primaries:
 
 | source | commit | why |
 |---|---|---|
-| NVIDIA/hyperflare-inference (ignition, heliopause, `flare`) | `19c098c8a21d342444cd3475d9053ac54e36da3e` | main 2026-11-28 21:25Z. Over the second pin's `c9935887` it adds #550, #568, #212, the `70e0f4a8` deadlock fixes and #573 (see "Third pin") |
-| local-inference-lab/hyperflare-recipes | `724948137bd6b23eaea04ca72b3e460a33cf559e` | main 2026-11-28 21:20Z: PR #55 merged (`91f21d69`, the second pin's tree), #43 (opt-in KV codec layout, unused), lock on FlashInfer `335459b2` |
-| local-inference-lab/flashinfer | `335459b2c72e6f86dde193762dffc86e99502556` | main 2026-11-28 21:12Z: PR #151 squashed (`0ddf1a46`) plus #154 (PCIe collective epoch ordering), #155, #156 |
+| NVIDIA/hyperflare-inference (ignition, heliopause, `flare`) | `0a8c20f4443229d2292853f9477886911e5f00c6` | the v0.5.0 release, 2026-11-30 02:39Z (the tag object is `45fca7cf`). Over the third pin's `19c098c8` it adds v0.4.4's export-corruption, tool-argument and prefix-cache fixes and v0.5.0's speculation and checkpoint work (see "Fourth pin") |
+| local-inference-lab/hyperflare-recipes | `18c9055ed5d9871373c366d8c2b8e9f3070d5f3c` | main 2026-11-30 02:16Z: the third pin plus DS4.1/Qwen3.8 work (`recipes/glm53` unchanged), shared component changes, #94 (copy/history drafts removed), lock on FlashInfer `86c9f67a` |
+| local-inference-lab/flashinfer | `86c9f67a2d75cf0f7af9707526bc8311829dcc01` | main 2026-11-30 02:08Z: the third pin plus #183 (PCIe collective, TC-GEMV and MLA fixes), #180, #170 and the DS4.1 gb202-preview tuning; the commit recipes `18c9055e` locks |
 
-The pins above are the third set. The first two and why each was replaced are in
-"Re-pin" and "Third pin" below. Pinning commits, not branches, means upstream moving on
+The pins above are the fourth set. The first three and why each was replaced are in
+"Re-pin", "Third pin" and "Fourth pin" below. Pinning commits, not branches, means upstream moving on
 cannot change what this profile builds. A move is a pins.sh edit plus a rebuild. The
 contract then fails until the new commits are also written into it, which is deliberate.
 
@@ -109,7 +110,7 @@ are. So the Dockerfile re-locks:
 
 | | v16 | v17 |
 |---|---|---|
-| engine | AzallazA fork `ac9136b0` (+ tp3 patches, b12x overlay `85ea6e76`, which lacks FlashInfer #113) | upstream mains `19c098c8` / `72494813` / `335459b2` (PRs #55 and #151 merged; carries #113 and #154) |
+| engine | AzallazA fork `ac9136b0` (+ tp3 patches, b12x overlay `85ea6e76`, which lacks FlashInfer #113) | upstream Hyperflare v0.5.0 `0a8c20f4` with recipes `18c9055e` / FlashInfer `86c9f67a` (PRs #55 and #151 merged; carries #113, #154 and #183) |
 | export entry | vendored `export-glm-tp2.sh` | `python -m hyperflare_recipes.cli export` from the recipes' venv (not `.venv/bin/ignition`; see "Export entry point") |
 | prefill | head-sharded, 4096-token chunks | `PREFILL=pipelined` (default): `--row-shard-prefill` alone, 8192 chunks; `PREFILL=rowshard`: both row-shard flags plus `--row-shard-headroom` (patch 0002), 12288 chunks, text-only at four slots (`VISION=0 CONC=4` by default); `PREFILL=baseline`: no flags, 4096 chunks |
 | scheduler | `interactive` (the fork's TTFT guard) | `balanced` (default) or `throughput`. Upstream has no `interactive`; the run script refuses it |
@@ -314,6 +315,90 @@ records `d3d0e783`. The two in-image checks still hold at the new pins:
 - `glm53/stack.py` has `ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE = 12288` and the row-shard
   parameters
 
+## Fourth pin (2026-11-30)
+
+Hyperflare cut v0.4.4 (2026-11-29) and v0.5.0 (2026-11-30) after the third pin. The
+fourth pin is the v0.5.0 commit plus the recipes/FlashInfer pair recipes main locked at
+that hour. Every core from the third pin must be re-exported: `v17_receipt_core`
+refuses them, and the most important fix lives in the exporter, not the server.
+
+| source | change | why it matters here |
+|---|---|---|
+| Hyperflare | **a39f6777** (v0.4.4): silent export corruption. The AOT lowering's taint tracking skipped multi-output aten ops (`split`, `chunk`, `unbind`, `topk`, `var_mean`), so Inductor could move a mutation ahead of a read; the cached weight-payload path ignored `initialize == "zero"` and copied dirty post-warmup bytes into `initial-state.safetensors` | a core that passes health checks and decodes wrongly or non-finitely, and payload hashes that differ export to export from the same pins. Re-export to get it |
+| Hyperflare | **99339606** (v0.4.4): unconstrained tool-parameter schemas | a parameter whose schema declares no type had its JSON value re-stringified (`["a"]` → `"[\"a\"]"`), GLM's ArgumentTags parser (`tagged.rs`) included |
+| Hyperflare | **1a5d4d8c** (v0.4.4): `retain_snapshot` and a peer-exit race | `finish_early()`/`preempt_newest()` could evict every unpinned prefix checkpoint on the GPU; the TP dispatch ring could commit after a peer exited |
+| Hyperflare | #613, #582 (v0.5.0) | deferred-prefill checkpoints and shared-page accounting; no prefill split at zero-budget checkpoint anchors |
+| Hyperflare | #619, #540, #626 (v0.5.0) | MTP keeps speculating with host-side stop strings; speculation keeps its tuning across idle; speculative reasoning under grammar constraints |
+| Hyperflare | #581 (v0.5.0) | exported graphs carry `USE_NODE_PRIORITY`, for FlashInfer #151's high-priority PCIe DMA streams |
+| Hyperflare | #618 (v0.5.0): external signed bodies | cores whose rank metadata fits 128 MiB still emit inline bodies; existing cores still load; the signing key is unchanged |
+| Hyperflare / recipes | #620 / #94: copy and history drafts removed | v17 exports `--mtp-only`, so nothing it speculates with changes |
+| FlashInfer | **#183**: fixes across the 14 PCIe collective kernels, the NVFP4/MXFP8 TC-GEMV and dense MLA | the oneshot/twoshot AllReduce GLM's TP2 decode runs on, the area of #154's deadlock |
+| FlashInfer | #180 (DSA indexer deferred-reduce race), #170 (PCIe DMA all_gather forwards from ring scratch) | GLM's DSA layers if they take that indexer; row-shard weight gathers |
+| FlashInfer | #165 (decode PDL), the gb202-preview DS4.1 tuning (#158–#169, #171, #181) | PDL is opt-in and not enabled; the rest is DS4.1 or SM121 |
+
+Not taken: Hyperflare main past v0.5.0 (#637 tool-call ids, #644 speculative
+calibration, two days old at most) and recipes `4b183337` / FlashInfer `2a07747b`
+(RoCE ring AllReduce, SM121 mHC; inert on this box).
+
+The local patches apply unchanged: `recipes/glm53` is identical between `72494813` and
+`18c9055e`, and ignition's `planning.HEADROOM_*`, `adjust_headroom_bytes`,
+`core_storage.host_allocate`, `provenance.record` and `record_numeric_tensor` are the
+same at `0a8c20f4`. Only the headers moved to name the new recipes commit, so the set's
+digest is now `df219453`. The recipes' `pyproject.toml` is unchanged, so the re-lock is
+the same edit, and recipes main still locks Hyperflare `d3d0e783`.
+
+**Built on desktop (2026-11-30): `IMAGE OK`.**
+- Image `sha256:74cbafbab3155fcc769d2987829e486f643525eaf1f45c1f787e6a2c9370a4b9`, 15 GB,
+  reporting `flare 0.0.0`.
+- The lock asserts passed, so its sources are exactly `rev=0a8c20f4…` (heliopause with
+  it) and FlashInfer `rev=86c9f67a…`.
+- `relock.diff` is empty a fourth time.
+- The first attempt refused for disk (28 GiB free, the build wants 30). The superseded
+  pre-patch image `hfi19c098c8-hfr72494813-fi335459b2-cu131` was removed and
+  `docker builder prune` freed 16 GB. The `rped891f12` image stays because the stopped
+  `…-v17-uncensored` container still names it.
+- The third-pin image `rpd4551650` stays too: its cores are the only ones v17 can serve
+  until the fourth pin's are exported.
+- The `deepseek` primary (`ds41-1017-native`) kept serving throughout; the build needs no
+  GPU.
+
+**Cores exported and accepted (2026-11-30).**
+
+| variant / mode | core | export | acceptance (switcher) | KV tokens |
+|---|---|---|---|---|
+| `v16` pipelined, host embedding | `glm53-fp4-local@gb202-tp2-202611302106` | 58 min cold (b12x re-tuned everything: 0 cached), 9 min warm | healthy, exact model, generates, promoted | 2,342,912 |
+| `uncensored` pipelined, host embedding | `glm53-uncensored@gb202-tp2-202611302157` | ~45 min (its shapes tune on their own) | the same | 2,335,232 |
+
+- **Space.** `/models/nvme2` had 71 GiB free and an export needs the checkpoint plus 10%
+  (~183 GiB). All eight earlier v17 cores were removed with the owner's approval. The
+  fourth-pin image refuses them, and their exporter predates a39f6777. Their receipts are
+  in `V17_ROOT/superseded-2026-11-29/`.
+  - Removing a core directory frees nothing. Flare keeps payloads in a content-addressed
+    `cores/blobs` store and the version directories hardlink into it. `flare models gc`,
+    run in the image as uid 1000 with `/flare-home` mounted, is what frees the space: 250
+    blobs, 71 → 471 GiB free. Remove a version with `flare models remove MODEL@VERSION`,
+    then `gc`.
+- **Reproducibility, checked with three `v16` exports from the same pins.**
+  - Cold against warm: the cold run keeps one more 2 MiB device allocation per rank
+    (tuning). Every later allocation is renumbered, so `initial-state` differs too.
+  - Warm against warm: `initial-state.safetensors` (5.1 GB a rank, the state a39f6777's
+    zero-init fix concerns) is **byte-identical**, as are the 92 weight payloads.
+  - `graphs`, `kernels` and `initial-state-globals` (566 KB) still differ export to export,
+    and so does `model.safetensors` (manifest and signature). Compiled artifacts are not
+    byte-reproducible. a39f6777 does not claim they are.
+  - Only the third export's core was kept.
+- **Tool parameters (99339606).** A parameter whose schema declares no type
+  (`{"description": "any JSON value"}`) came back as the array `["a","b"]`, not as a
+  re-stringified `"[\"a\",\"b\"]"`. Typed `write(path, content)` calls are clean on both
+  variants.
+- **Benchmark** (`v16`, default mode): the fourth-pin row under Results. Receipts are in
+  `/models/nvme2/bench/v17/fourth-pin/`.
+  - reclaw was not stopped; the permission check blocked it. It was idle: the server's
+    admitted-request counter rose by exactly the probe's own 51 requests, and the probe
+    flagged no contaminated round.
+- Afterwards both v17 containers were set to `restart=no`, and `deepseek` was relaunched
+  as the primary.
+
 ## Variant: uncensored (2026-11-28)
 
 `VARIANT=uncensored` exports the converted dealignai checkpoint the v16 `uncensored`
@@ -343,7 +428,7 @@ primary serves. The procedure and the converter's design are in the v16 runbook,
 ## Results (2026-11-29, desktop, `v16` variant)
 
 All runs are TP2, 400 W per GPU, `SCHEDULER=balanced`, `PCIE_PERF_CHECK=bypass`, with
-reclaw stopped. Prefill is prompt tokens over time to first token, in tok/s; decode is
+reclaw stopped, on third-pin cores (image `rpd4551650`). Prefill is prompt tokens over time to first token, in tok/s; decode is
 aggregate tok/s. Receipts are in `/models/nvme2/bench/v17/`.
 
 | profile | prefill ~22K | ~80K | ~160K | decode c1 | c4 | c8 | KV tokens |
@@ -353,6 +438,11 @@ aggregate tok/s. Receipts are in `/models/nvme2/bench/v17/`.
 | v17 pipelined, device embedding | 11,539 | 11,432 | 11,180 | 173.6 | 354.2 | 490.3 | 1,969,664 |
 | **v17 pipelined, host embedding (default)** | **11,398** | **11,333** | **11,092** | **184.4** | **364.8** | **495.5** | **2,342,912** |
 | v17 full rowshard, host embedding, VISION=0 CONC=4 (`PREFILL=rowshard`) | 12,320 | 12,046 | 11,787 | 173.4 | 349.6 | — | 1,914,368 |
+| **v17 pipelined, host embedding — fourth pin** (2026-11-30, image `rpdf219453`) | **11,323** | **11,235** | **10,974** | **182.1** | **362.3** | **496.7** | **2,342,912** |
+
+The fourth pin is the third's speed: prefill −0.7 to −1.1 % (run-to-run noise),
+decode within ±1 %, and the same KV. It is still +18–19 % prefill and +14 % c8 over v16.
+What it adds is correctness (a39f6777, 99339606, 1a5d4d8c, FlashInfer #183), not speed.
 
 - **The default beats v16 everywhere it counts:** prefill +18.6% / +19.9% / +20.3%,
   KV +4.6%, c8 decode +14%. c1 and c4 are within MTP-acceptance noise (accept 0.60–0.75
@@ -477,8 +567,14 @@ chunks) **does not export on 2 × 96 GB**. Per GPU:
   (each failing at "Prepare and tune kernels", 21 s in), and CONC=4 tunes. So four slots
   is the ceiling at TP2, and `v17_prefill_capacity rowshard` defaults to `0 4`.
 
-## Not yet qualified (as of 2026-11-29)
+## Not yet qualified (as of 2026-11-30)
 
+- The fourth pin's `baseline` and `rowshard` cores: not exported. Only the default mode
+  was re-exported, for both variants. Re-export a mode before serving it: the old cores
+  are gone.
+- Byte-reproducible compiled artifacts (`graphs`, `kernels`, `initial-state-globals`):
+  they differ between exports from the same pins (see "Cores exported and accepted").
+  Only matters if core hashes are ever used as an identity.
 - Relaxed ordering (`NVreg_EnablePCIERelaxedOrderingMode=1`): its effect on v17's PCIe
   collectives, and whether it passes `flare doctor` without the bypass.
 - PR #55's MXFP8 attention: this checkpoint's attention is already FP8 (`F8_E4M3`,

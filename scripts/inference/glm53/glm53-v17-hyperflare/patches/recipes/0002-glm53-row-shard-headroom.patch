@@ -1,8 +1,10 @@
 From: v17 profile (peterstorm/.dotfiles glm53-v17-hyperflare)
 Subject: [PATCH] glm53: --row-shard-headroom prices chunk headroom at the rows a rank holds
 
-Applies to local-inference-lab/hyperflare-recipes 724948137bd6b23eaea04ca72b3e460a33cf559e,
-after 0001-glm53-host-embedding.patch.
+Applies to local-inference-lab/hyperflare-recipes 18c9055ed5d9871373c366d8c2b8e9f3070d5f3c,
+after 0001-glm53-host-embedding.patch. (Unchanged since 724948137bd6b23eaea04ca72b3e460a33cf559e;
+ignition.planning's HEADROOM_* constants and adjust_headroom_bytes are the same at
+hyperflare-inference 0a8c20f4.)
 
 ignition's planner reserves 1 GiB + (prefill chunk - 4096) x 128 KiB of headroom for
 chunk activations during warm-up and capture: 2 GiB at the 12,288-token chunk that
