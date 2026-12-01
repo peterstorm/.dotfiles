@@ -3,8 +3,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { TUNED_BUDGETS } from "./guard";
 import glmGuardExtension, { guardRequest, servedIdCache, type GuardPorts } from "./index";
 
-const GLM_V16 = "glm-5.3-flash-hyperflare-tp2-v16";
-const GLM_UNCENSORED = "glm-5.3-flash-hyperflare-tp2-uncensored";
+const GLM_V17 = "glm-5.3-flash-hyperflare-tp2-v17";
+const GLM_UNCENSORED = "glm-5.3-flash-hyperflare-tp2-v17-uncensored";
 const WARMIND = "warmind-1017-native";
 
 /** What Pi sends for a session pinned to WARMIND at max thinking. */
@@ -20,7 +20,7 @@ function ports(overrides: Partial<GuardPorts> & { served?: string | Error } = {}
 	const { served = GLM_UNCENSORED, ...rest } = overrides;
 	return {
 		enabled: () => true,
-		isLocalModel: (id) => id === WARMIND || id === GLM_V16 || id === GLM_UNCENSORED,
+		isLocalModel: (id) => id === WARMIND || id === GLM_V17 || id === GLM_UNCENSORED,
 		servedId: async () => (served instanceof Error ? { ok: false, error: served.message } : { ok: true, value: served }),
 		...rest,
 	};
@@ -40,9 +40,9 @@ describe("guardRequest", () => {
 	});
 
 	it("gives upstream GLM only the floor for a thinking-off request", async () => {
-		const off = await guardRequest(pinnedToWarmind({ thinking: { type: "disabled" }, reasoning_effort: undefined }), ports({ served: GLM_V16 }));
+		const off = await guardRequest(pinnedToWarmind({ thinking: { type: "disabled" }, reasoning_effort: undefined }), ports({ served: GLM_V17 }));
 		expect(off?.reasoning_effort).toBe("low");
-		expect(await guardRequest(pinnedToWarmind(), ports({ served: GLM_V16 }))).toBeUndefined();
+		expect(await guardRequest(pinnedToWarmind(), ports({ served: GLM_V17 }))).toBeUndefined();
 	});
 
 	it("does nothing when the guard is switched off", async () => {
@@ -146,7 +146,7 @@ describe("the registered hook", () => {
 	}
 
 	const ctx = (): ExtensionContext => {
-		const catalog = new Set([WARMIND, GLM_V16, GLM_UNCENSORED]);
+		const catalog = new Set([WARMIND, GLM_V17, GLM_UNCENSORED]);
 		return {
 			modelRegistry: {
 				getAll: () => [{ provider: "desktop-vllm", baseUrl: `http://127.0.0.1:${server?.port}/v1` }],

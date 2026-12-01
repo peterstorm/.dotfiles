@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import primarySwitchExtension from "./index";
 
-const GLM = "glm-5.3-flash-hyperflare-tp2-v16";
+const GLM = "glm-5.3-flash-hyperflare-tp2-v17";
 const REPORT = `switching: warmind -> glm\nPRIMARY: glm (${GLM} on :8000)\npi:      pi --model desktop-vllm/${GLM}\n`;
 
 type ExecResult = Readonly<{ stdout: string; stderr: string; code: number; killed: boolean; truncated: boolean }>;

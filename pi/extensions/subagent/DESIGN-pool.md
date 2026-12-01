@@ -37,7 +37,7 @@ The `subagent` tool caps one call at 8 tasks (`MAX_PARALLEL_TASKS`, `index.ts:56
    `runSingleAgent` path (routing, brief expansion, admission leftovers, emission RPC, write grants
    unchanged).
 
-Non-goals: raising engine concurrency (8 matches the engines: GLM v16 serves 8 slots; ds4-native runs 4
+Non-goals: raising engine concurrency (8 matches the engines: GLM v17 serves 8 slots; ds4-native runs 4
 Lanes and queues the rest), Loom-side reservation re-stamping as a v1 requirement, cross-process pools.
 
 ## 3. Current mechanics this design must respect (verified)

@@ -154,14 +154,14 @@ describe("syncing over HTTP", () => {
 	});
 
 	it("checks without writing", async () => {
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v16", "check", { registry: registry(), credentialsPath: goodCredentials() });
+		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v17", "check", { registry: registry(), credentialsPath: goodCredentials() });
 		expect(sync.kind === "checked" && sync.drift.length).toBeGreaterThan(0);
 		expect(fake.writes).toEqual([]);
 	});
 
 	it("reports a refused login without the password", async () => {
 		const path = credentialsFile({ url: `http://127.0.0.1:${server?.port}`, username: USER, password: "wrong-pass" });
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v16", "apply", { registry: registry(), credentialsPath: path });
+		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v17", "apply", { registry: registry(), credentialsPath: path });
 		expect(sync).toEqual({
 			kind: "failed",
 			error: { kind: "request", call: "read profiles", detail: "login refused (HTTP 401 from POST /api/auth/login: invalid username or password)" },
@@ -173,7 +173,7 @@ describe("syncing over HTTP", () => {
 	it("carries ARTEX's own error text", async () => {
 		const broken = { ...fake, putSettings: () => { throw new FakeHttpError(400, "concurrency limit must be > 0"); } };
 		fake = broken;
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v16", "apply", { registry: registry(), credentialsPath: goodCredentials() });
+		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v17", "apply", { registry: registry(), credentialsPath: goodCredentials() });
 		expect(sync).toEqual({
 			kind: "failed",
 			error: { kind: "request", call: "write settings", detail: "HTTP 400 from PUT /api/settings: concurrency limit must be > 0" },
@@ -195,7 +195,7 @@ describe("syncing over HTTP", () => {
 
 	it("fails, not throws, when ARTEX is unreachable", async () => {
 		const path = credentialsFile({ url: "http://127.0.0.1:1", username: USER, password: PASSWORD });
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v16", "apply", { registry: registry(), credentialsPath: path });
+		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v17", "apply", { registry: registry(), credentialsPath: path });
 		expect(sync.kind === "failed" && sync.error.kind).toBe("request");
 	});
 

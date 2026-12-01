@@ -100,7 +100,7 @@ describe("compactOnGlmNative", () => {
 	});
 
 	it("leaves Hyperflare's GLM-5.3-Flash to Pi", async () => {
-		const { ports: p, calls } = ports({ served: "glm-5.3-flash-hyperflare-tp2-v16" });
+		const { ports: p, calls } = ports({ served: "glm-5.3-flash-hyperflare-tp2-v17" });
 		expect(await compactOnGlmNative(eventOf(), GLM, p)).toEqual({ kind: "pi-default" });
 		expect(calls.compacted).toBe(0);
 	});

@@ -14,7 +14,9 @@ itself there over ssh.
 
 `glm` and `uncensored` are the Hyperflare engine's two variants (one switcher, `VARIANT` decides;
 see [ds41-1017-native runbook](ds41-1017-native-runbook-2026-11-19.md) for the ds4-native side and
-the v16 runbook for Hyperflare). `warmind` and `deepseek` are the ds4-native launcher's two
+the [v17 runbook](glm53-flash-hyperflare-tp2-v17-runbook-2026-11-27.md) for Hyperflare). Since
+2026-12-01 they run on v17 (`switch-glm53-hyperflare-tp2-v17.sh`), which `switch-primary.sh` always
+starts with `PREFILL=pipelined PCIE_PERF_CHECK=bypass`, fixed in the script like `VARIANT`. `warmind` and `deepseek` are the ds4-native launcher's two
 WEIGHTS. `glm-native`, `uncensored-native` and `cyber-native` are GLM-5.3 full (753B) on
 ds4-native's GLM engine with each of its three Backbones: one launcher
 (`glm53/glm53-native/run-glm53-native.sh`, `WEIGHTS=stock|uncensored|cyber` from
@@ -23,8 +25,8 @@ container, told apart by its served-model label. Served ids:
 
 | primary | served id |
 |---|---|
-| glm | `glm-5.3-flash-hyperflare-tp2-v16` |
-| uncensored | `glm-5.3-flash-hyperflare-tp2-uncensored` |
+| glm | `glm-5.3-flash-hyperflare-tp2-v17` |
+| uncensored | `glm-5.3-flash-hyperflare-tp2-v17-uncensored` |
 | warmind | `warmind-1017-native` |
 | deepseek | `deepseek-v4.1-flash-native` |
 | glm-native | `glm-5.3-native` |
@@ -96,3 +98,9 @@ container, told apart by its served-model label. Served ids:
   and toggles with it, and the cyber one became `cyber-native` (no counterpart). `is_primary` and
   `weights_of_primary` keep the list and the dispatch in one place each (operator choice: "cyber,
   uncensored and normal glm available").
+- 2026-12-01: `glm` and `uncensored` moved from v16 (the AzallazA fork) to v17 (upstream
+  Hyperflare v0.5.0, pipelined prefill, host embedding): prefill +18–20 %, c8 decode +14 %, KV
+  +4.6 % (v17 runbook, "Results"). Served ids `…-tp2-v17` and `…-tp2-v17-uncensored`; the
+  dispatch fixes `PREFILL` and `PCIE_PERF_CHECK` beside `VARIANT`. v16's containers stay in the
+  catalog as the rollback (operator choice: "both versions should be v17 and switchable in
+  /switch in pi").

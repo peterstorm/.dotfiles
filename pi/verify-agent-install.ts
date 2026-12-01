@@ -139,21 +139,21 @@ if (resolve(dirname(routingLink), readlinkSync(routingLink)) !== expectedRouting
 const loadedRouting = loadModelRoutingPolicy(agentDir);
 if (!loadedRouting.ok) fail(`invalid model routing policy: ${loadedRouting.error.message}`);
 // The local catalog is exactly the seven primaries' served ids: WARMIND and
-// stock DeepSeek-V4.1-Flash-1017 on ds4-native, GLM-5.3 v16 and its
-// uncensored build (dealignai's UNCENSORED in v16's storage, variant uncensored) on Hyperflare,
+// stock DeepSeek-V4.1-Flash-1017 on ds4-native, GLM-5.3-Flash v17 and its
+// uncensored build (dealignai's UNCENSORED in v16's storage, variant uncensored) on Hyperflare v17,
 // and GLM-5.3 full (753B, kitaniai's MXFP4 Experts) on ds4-native's GLM engine with each of
 // its three Backbones: zai's stock, dealignai's UNCENSORED and dealignai's CYBERSECURITY.
 const primaryModels = [
   "warmind-1017-native",
   "deepseek-v4.1-flash-native",
-  "glm-5.3-flash-hyperflare-tp2-v16",
-  "glm-5.3-flash-hyperflare-tp2-uncensored",
+  "glm-5.3-flash-hyperflare-tp2-v17",
+  "glm-5.3-flash-hyperflare-tp2-v17-uncensored",
   "glm-5.3-native",
   "glm-5.3-uncensored-native",
   "glm-5.3-cyber-native",
 ] as const;
 const warmindModel = parseModelReference("desktop-vllm/warmind-1017-native");
-const glmModel = parseModelReference("desktop-vllm/glm-5.3-flash-hyperflare-tp2-v16");
+const glmModel = parseModelReference("desktop-vllm/glm-5.3-flash-hyperflare-tp2-v17");
 const cloudModel = parseModelReference("openai-codex/gpt-5.6-sol");
 const llamaCppModel = parseModelReference("llama.cpp/local-model");
 if (!warmindModel.ok || !glmModel.ok || !cloudModel.ok || !llamaCppModel.ok) {
@@ -200,7 +200,7 @@ const expectRoute = (
 // `served-max`; owner's change 2026-11-17, 4732782d — before it, children kept the parent's effort).
 expectRoute(
   routeTo({ model: warmindModel.value, thinkingLevel: "max" }, servedAs(glmModel.value)),
-  { provider: "desktop-vllm", id: "glm-5.3-flash-hyperflare-tp2-v16", thinkingLevel: "max" },
+  { provider: "desktop-vllm", id: "glm-5.3-flash-hyperflare-tp2-v17", thinkingLevel: "max" },
   "a WARMIND-pinned parent's child does not follow the served GLM",
 );
 expectRoute(
@@ -218,7 +218,7 @@ expectRoute(
 // A cloud parent's children run locally on the served model at max effort...
 expectRoute(
   routeTo({ model: cloudModel.value, thinkingLevel: "xhigh" }, servedAs(glmModel.value)),
-  { provider: "desktop-vllm", id: "glm-5.3-flash-hyperflare-tp2-v16", thinkingLevel: "max" },
+  { provider: "desktop-vllm", id: "glm-5.3-flash-hyperflare-tp2-v17", thinkingLevel: "max" },
   "a cloud parent's child is not routed to the served local model at max",
 );
 // ...except its workers, which stay on the cloud parent.
@@ -261,8 +261,8 @@ const expectedContext: Readonly<Record<(typeof primaryModels)[number], number>> 
   "deepseek-v4.1-flash-native": 262_144,
   // Capped at 400K in the catalog (2026-11-15): at the engine's full 1M both GLM builds spiral into
   // degenerate reasoning, so Pi must compact well before that.
-  "glm-5.3-flash-hyperflare-tp2-v16": 400_000,
-  "glm-5.3-flash-hyperflare-tp2-uncensored": 400_000,
+  "glm-5.3-flash-hyperflare-tp2-v17": 400_000,
+  "glm-5.3-flash-hyperflare-tp2-v17-uncensored": 400_000,
   // The launcher's served context (run-glm53-native.sh CONTEXT): its cap, 202,752, at 74 Expert
   // Slots a layer (owner, 2026-11-23; 64K before, at 92).
   "glm-5.3-native": 202_752,
@@ -479,8 +479,8 @@ async function thinkingAfterCycle(options: Readonly<{
 
 try {
   if (runtimeThinkingLevel([]) !== "high") fail("a model's high model default is not applied at startup");
-  if (runtimeThinkingLevel([], true, "desktop-vllm/glm-5.3-flash-hyperflare-tp2-v16") !== "max") {
-    fail("GLM v16 does not start at its max model default");
+  if (runtimeThinkingLevel([], true, "desktop-vllm/glm-5.3-flash-hyperflare-tp2-v17") !== "max") {
+    fail("GLM v17 does not start at its max model default");
   }
   if (settingsThinkingLevel(join(runtimeAgentDir, "settings.json")) !== installedThinkingLevel) {
     fail("a model default mutated Pi's global cloud-model thinking default");
@@ -762,7 +762,7 @@ if (designer) {
 }
 
 process.stdout.write(
-  `Pi install verified: primary local catalog (WARMIND, DeepSeek-V4.1 native, GLM v16, GLM uncensored, GLM-5.3 full native) and local-aware routing, ` +
+  `Pi install verified: primary local catalog (WARMIND, DeepSeek-V4.1 native, GLM v17, GLM v17 uncensored, GLM-5.3 full native) and local-aware routing, ` +
     `Obsidian skill, ${discovered.length} agents, ` +
     `${packageAgentDirs.length} package agent dir(s), ${renderedAgents.size} current Loom render(s), ` +
     `panel roster available.\n`,

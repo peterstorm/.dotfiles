@@ -7,7 +7,7 @@ const fakeSource = (overrides: Partial<ServedModelSource> = {}): ServedModelSour
 	baseUrl: (provider) => (provider === "desktop-vllm" ? "http://192.168.0.80:8000/v1" : undefined),
 	apiKey: async () => "key",
 	inCatalog: (provider, id) => provider === "desktop-vllm" && id !== "unlisted-model",
-	fetchJson: async () => modelsBody("glm-5.3-flash-hyperflare-tp2-v16"),
+	fetchJson: async () => modelsBody("glm-5.3-flash-hyperflare-tp2-v17"),
 	...overrides,
 });
 
@@ -90,7 +90,7 @@ describe("registry adapter against a live HTTP stub", () => {
 		return `http://127.0.0.1:${server.port}/v1`;
 	};
 
-	const registry = (baseUrl: string, catalog: readonly string[] = ["glm-5.3-flash-hyperflare-tp2-v16"]) => ({
+	const registry = (baseUrl: string, catalog: readonly string[] = ["glm-5.3-flash-hyperflare-tp2-v17"]) => ({
 		getAll: () => [{ provider: "cloud" }, { provider: "desktop-vllm", baseUrl }],
 		find: (provider: string, id: string) => (provider === "desktop-vllm" && catalog.includes(id) ? { id } : undefined),
 		getApiKeyForProvider: async (provider: string) => (provider === "desktop-vllm" ? "sekrit" : undefined),
@@ -100,13 +100,13 @@ describe("registry adapter against a live HTTP stub", () => {
 		let auth: string | null = null;
 		const base = serve((request) => {
 			auth = request.headers.get("authorization");
-			return Response.json(modelsBody("glm-5.3-flash-hyperflare-tp2-v16"));
+			return Response.json(modelsBody("glm-5.3-flash-hyperflare-tp2-v17"));
 		});
 		const result = await probeServedModels(["desktop-vllm"], servedModelSourceFromRegistry(registry(base)));
 		expect(auth).toBe("Bearer sekrit");
 		expect(result["desktop-vllm"]).toEqual({
 			ok: true,
-			value: expect.objectContaining({ provider: "desktop-vllm", id: "glm-5.3-flash-hyperflare-tp2-v16" }),
+			value: expect.objectContaining({ provider: "desktop-vllm", id: "glm-5.3-flash-hyperflare-tp2-v17" }),
 		});
 	});
 

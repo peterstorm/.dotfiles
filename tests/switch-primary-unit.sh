@@ -148,12 +148,12 @@ for primary in "${PRIMARIES[@]}"; do
 done
 check "unknown served id" '[ -z "$(primary_of_served qwen3.8-27b)" ]'
 # The two Hyperflare primaries are told apart by served id alone.
-check "glm serves the v16 id" '[ "$(served_of_primary glm)" = glm-5.3-flash-hyperflare-tp2-v16 ]'
-check "uncensored serves its variant's id" '[ "$(served_of_primary uncensored)" = glm-5.3-flash-hyperflare-tp2-uncensored ]'
+check "glm serves the v17 id" '[ "$(served_of_primary glm)" = glm-5.3-flash-hyperflare-tp2-v17 ]'
+check "uncensored serves its variant's id" '[ "$(served_of_primary uncensored)" = glm-5.3-flash-hyperflare-tp2-v17-uncensored ]'
 check "glm-native serves GLM-5.3 full's stock id" '[ "$(served_of_primary glm-native)" = glm-5.3-native ]'
 check "uncensored-native serves GLM-5.3 full's uncensored id" '[ "$(served_of_primary uncensored-native)" = glm-5.3-uncensored-native ]'
 check "cyber-native serves GLM-5.3 full's cyber id" '[ "$(served_of_primary cyber-native)" = glm-5.3-cyber-native ]'
-check "the uncensored variant's id is uncensored" '[ "$(primary_of_served glm-5.3-flash-hyperflare-tp2-uncensored)" = uncensored ]'
+check "the uncensored variant's id is uncensored" '[ "$(primary_of_served glm-5.3-flash-hyperflare-tp2-v17-uncensored)" = uncensored ]'
 check "each Hyperflare primary has its own variant" \
   '[ "$(variant_of_primary glm)" = v16 ] && [ "$(variant_of_primary uncensored)" = uncensored ] && [ -z "$(variant_of_primary warmind)" ]'
 check "each GLM-5.3 full primary has its own Backbone" \
@@ -163,14 +163,16 @@ check "each GLM-5.3 full primary has its own Backbone" \
 for p in "${PRIMARIES[@]}"; do
   check "$p has at most one of variant/Backbone" '[ -z "$(variant_of_primary "$p")" ] || [ -z "$(weights_of_primary "$p")" ]'
 done
-# Each Hyperflare primary's container is the one the variant table derives for its variant,
+# Each Hyperflare primary's container is the one v17's pins derive for its variant,
 # and every primary is in the real profile catalog (the Hyperflare switcher quiesces only
 # catalog profiles). The cyber-hybrid variants were retired on 2026-11-15: no longer a
 # primary, a variant or a catalog profile.
-check "Hyperflare primary containers derive from the variant table" \
-  '( source "$ROOT/scripts/inference/glm53/hyperflare-variants.sh"
-     [ "$(hyperflare_variant_container "$(variant_of_primary glm)")" = "$GLM_CONTAINER" ] &&
-     [ "$(hyperflare_variant_container "$(variant_of_primary uncensored)")" = "$UNCENSORED_CONTAINER" ] )'
+check "Hyperflare primary containers and ids derive from v17's pins" \
+  '( source "$ROOT/scripts/inference/glm53/glm53-v17-hyperflare/pins.sh"
+     [ "$(v17_variant_container "$(variant_of_primary glm)")" = "$GLM_CONTAINER" ] &&
+     [ "$(v17_variant_container "$(variant_of_primary uncensored)")" = "$UNCENSORED_CONTAINER" ] &&
+     [ "$(v17_variant_served "$(variant_of_primary glm)")" = "$(served_of_primary glm)" ] &&
+     [ "$(v17_variant_served "$(variant_of_primary uncensored)")" = "$(served_of_primary uncensored)" ] )'
 check "every primary is a catalog profile" \
   '( source "$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
      for c in "${PRIMARY_CONTAINERS[@]}"; do
@@ -186,30 +188,32 @@ check "the retired cyber variants are neither primaries nor catalog profiles" \
 # Stub launchers print what they were given; the stubs further down replace these functions.
 dispatch_dir="$(mktemp -d)"
 for stub in glm-switch ds41-run glm-native-run; do
-  printf '#!/usr/bin/env bash\necho "%s VARIANT=${VARIANT-unset} WEIGHTS=${WEIGHTS-unset} $*"\n' "$stub" >"$dispatch_dir/$stub"
+  printf '#!/usr/bin/env bash\necho "%s VARIANT=${VARIANT-unset} PREFILL=${PREFILL-unset} PCIE=${PCIE_PERF_CHECK-unset} WEIGHTS=${WEIGHTS-unset} $*"\n' "$stub" >"$dispatch_dir/$stub"
   chmod +x "$dispatch_dir/$stub"
 done
 GLM_SWITCH="$dispatch_dir/glm-switch"
 DS41_RUN="$dispatch_dir/ds41-run"
 GLM_NATIVE_RUN="$dispatch_dir/glm-native-run"
-check "start glm serves variant v16" '[ "$(start_primary glm)" = "glm-switch VARIANT=v16 WEIGHTS=unset start" ]'
-check "start uncensored serves variant uncensored" '[ "$(start_primary uncensored)" = "glm-switch VARIANT=uncensored WEIGHTS=unset start" ]'
-check "stop glm stops v16" '[ "$(stop_primary glm)" = "glm-switch VARIANT=v16 WEIGHTS=unset stop" ]'
-check "stop uncensored stops its variant" '[ "$(stop_primary uncensored)" = "glm-switch VARIANT=uncensored WEIGHTS=unset stop" ]'
+check "start glm serves variant v16" '[ "$(start_primary glm)" = "glm-switch VARIANT=v16 PREFILL=pipelined PCIE=bypass WEIGHTS=unset start" ]'
+check "start uncensored serves variant uncensored" '[ "$(start_primary uncensored)" = "glm-switch VARIANT=uncensored PREFILL=pipelined PCIE=bypass WEIGHTS=unset start" ]'
+check "stop glm stops v16" '[ "$(stop_primary glm)" = "glm-switch VARIANT=v16 PREFILL=pipelined PCIE=bypass WEIGHTS=unset stop" ]'
+check "stop uncensored stops its variant" '[ "$(stop_primary uncensored)" = "glm-switch VARIANT=uncensored PREFILL=pipelined PCIE=bypass WEIGHTS=unset stop" ]'
 check "an inherited VARIANT cannot pick the profile" \
-  '[ "$(VARIANT=uncensored start_primary glm)" = "glm-switch VARIANT=v16 WEIGHTS=unset start" ]'
-check "start warmind launches the ds41 weights" '[ "$(start_primary warmind)" = "ds41-run VARIANT=unset WEIGHTS=warmind --launch" ]'
-check "start deepseek launches the ds41 weights" '[ "$(start_primary deepseek)" = "ds41-run VARIANT=unset WEIGHTS=deepseek --launch" ]'
-check "stop warmind stops ds41" '[ "$(stop_primary warmind)" = "ds41-run VARIANT=unset WEIGHTS=unset --stop" ]'
+  '[ "$(VARIANT=uncensored start_primary glm)" = "glm-switch VARIANT=v16 PREFILL=pipelined PCIE=bypass WEIGHTS=unset start" ]'
+check "an inherited PREFILL or PCIE_PERF_CHECK cannot pick the core" \
+  '[ "$(PREFILL=rowshard PCIE_PERF_CHECK=enforce start_primary uncensored)" = "glm-switch VARIANT=uncensored PREFILL=pipelined PCIE=bypass WEIGHTS=unset start" ]'
+check "start warmind launches the ds41 weights" '[ "$(start_primary warmind)" = "ds41-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=warmind --launch" ]'
+check "start deepseek launches the ds41 weights" '[ "$(start_primary deepseek)" = "ds41-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=deepseek --launch" ]'
+check "stop warmind stops ds41" '[ "$(stop_primary warmind)" = "ds41-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=unset --stop" ]'
 check "stop none does nothing" '[ -z "$(stop_primary none)" ]'
-check "start glm-native launches the stock Backbone" '[ "$(start_primary glm-native)" = "glm-native-run VARIANT=unset WEIGHTS=stock --launch" ]'
+check "start glm-native launches the stock Backbone" '[ "$(start_primary glm-native)" = "glm-native-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=stock --launch" ]'
 check "start uncensored-native launches the uncensored Backbone" \
-  '[ "$(start_primary uncensored-native)" = "glm-native-run VARIANT=unset WEIGHTS=uncensored --launch" ]'
-check "start cyber-native launches the cyber Backbone" '[ "$(start_primary cyber-native)" = "glm-native-run VARIANT=unset WEIGHTS=cyber --launch" ]'
+  '[ "$(start_primary uncensored-native)" = "glm-native-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=uncensored --launch" ]'
+check "start cyber-native launches the cyber Backbone" '[ "$(start_primary cyber-native)" = "glm-native-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=cyber --launch" ]'
 check "an inherited WEIGHTS cannot pick glm-native's Backbone" \
-  '[ "$(WEIGHTS=cyber start_primary glm-native)" = "glm-native-run VARIANT=unset WEIGHTS=stock --launch" ]'
+  '[ "$(WEIGHTS=cyber start_primary glm-native)" = "glm-native-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=stock --launch" ]'
 for p in glm-native uncensored-native cyber-native; do
-  check "stop $p stops the GLM-5.3 container" '[ "$(stop_primary "$p")" = "glm-native-run VARIANT=unset WEIGHTS=unset --stop" ]'
+  check "stop $p stops the GLM-5.3 container" '[ "$(stop_primary "$p")" = "glm-native-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=unset --stop" ]'
 done
 rm -rf "$dispatch_dir"
 
@@ -359,7 +363,7 @@ state; running[$GLM_CONTAINER]=0; label[$DS41_CONTAINER]=deepseek-v4.1-flash-nat
 finished[$DS41_CONTAINER]=2026-11-14T10:00:00Z
 run status
 check "status names the served id and toggles GLM to uncensored whatever ran last" \
-  '[ "$request_rc" = 0 ] && [ "$request_out" = "active:     glm (glm-5.3-flash-hyperflare-tp2-v16)"$'"'"'\n'"'"'"last:       deepseek"$'"'"'\n'"'"'"toggle ->   start:uncensored" ] && [ -z "$calls" ]'
+  '[ "$request_rc" = 0 ] && [ "$request_out" = "active:     glm (glm-5.3-flash-hyperflare-tp2-v17)"$'"'"'\n'"'"'"last:       deepseek"$'"'"'\n'"'"'"toggle ->   start:uncensored" ] && [ -z "$calls" ]'
 run toggle
 check "toggle from GLM switches to uncensored through the Hyperflare switcher" \
   '[ "$request_rc" = 0 ] && [ "$calls" = "start:uncensored report:uncensored" ]'
@@ -378,7 +382,7 @@ check "toggle from DeepSeek swaps the ds41 weights to WARMIND" \
 state; running[$UNCENSORED_CONTAINER]=0
 run status
 check "status names uncensored's served id and toggles uncensored to GLM" \
-  '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     uncensored (glm-5.3-flash-hyperflare-tp2-uncensored)"* ]] && [[ "$request_out" == *"toggle ->   start:glm"* ]]'
+  '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     uncensored (glm-5.3-flash-hyperflare-tp2-v17-uncensored)"* ]] && [[ "$request_out" == *"toggle ->   start:glm"* ]]'
 run toggle
 check "toggle from uncensored switches to GLM through the Hyperflare switcher" \
   '[ "$request_rc" = 0 ] && [ "$calls" = "start:glm report:glm" ]'

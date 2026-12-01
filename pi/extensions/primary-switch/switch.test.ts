@@ -20,8 +20,8 @@ import {
 	type SwitchRequest,
 } from "./switch";
 
-const GLM = "glm-5.3-flash-hyperflare-tp2-v16";
-const UNCENSORED = "glm-5.3-flash-hyperflare-tp2-uncensored";
+const GLM = "glm-5.3-flash-hyperflare-tp2-v17";
+const UNCENSORED = "glm-5.3-flash-hyperflare-tp2-v17-uncensored";
 const WARMIND = "warmind-1017-native";
 /** Every primary's served id; the Record type makes a new primary a compile error until it is listed. */
 const SERVED: Readonly<Record<Primary, string>> = {

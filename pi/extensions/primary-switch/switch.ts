@@ -34,8 +34,8 @@ const isPrimary = (word: string): word is Primary => (PRIMARIES as readonly stri
 
 const REQUEST_HELP: Readonly<Record<SwitchRequest, string>> = {
 	toggle: "stock <-> uncensored on the engine that serves: GLM <-> uncensored, DeepSeek <-> WARMIND, glm-native <-> uncensored-native",
-	glm: "GLM-5.3 v16 on Hyperflare",
-	uncensored: "GLM-5.3 uncensored on Hyperflare (dealignai's UNCENSORED build in v16's storage)",
+	glm: "GLM-5.3 Flash v17 on Hyperflare (upstream v0.5.0, pipelined prefill)",
+	uncensored: "GLM-5.3 Flash uncensored v17 on Hyperflare (dealignai's UNCENSORED build in v16's storage)",
 	warmind: "WARMIND on ds4-native",
 	deepseek: "stock DeepSeek-V4.1-Flash on ds4-native",
 	"glm-native": "GLM-5.3 full (753B) stock on glm53-native: slow (~8 tok/s), 202K ctx",

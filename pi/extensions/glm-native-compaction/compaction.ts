@@ -15,7 +15,7 @@ import type { Result } from "../model-routing/policy.js";
 
 /**
  * GLM-5.3 full as ds4-native serves it: `glm-5.3-native` (stock), `glm-5.3-uncensored-native`,
- * `glm-5.3-cyber-native`. Hyperflare's GLM-5.3-Flash ids (`…-v16`, `…-uncensored`) and
+ * `glm-5.3-cyber-native`. Hyperflare's GLM-5.3-Flash ids (`…-v17`, `…-v17-uncensored`) and
  * WARMIND/DeepSeek (`warmind-1017-native`, `deepseek-…-native`) are not: Hyperflare has no
  * thinking off-switch, and the DeepSeek primaries are fast enough to think.
  */

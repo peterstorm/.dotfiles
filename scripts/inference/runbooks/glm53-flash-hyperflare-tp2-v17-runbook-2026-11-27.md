@@ -1,9 +1,10 @@
-# GLM-5.3 v17 — upstream Hyperflare + row-sharded prefill (test profile), 2026-11-27
+# GLM-5.3 v17 — upstream Hyperflare + row-sharded prefill, 2026-11-27 (the GLM primaries since 2026-12-01)
 
 ## What it is
 
-A **test profile**, not a primary. v17 serves the same checkpoints as v16's profiles
-through **upstream** NVIDIA Hyperflare instead of the AzallazA fork they run. `VARIANT`
+The `glm` and `uncensored` **primaries since 2026-12-01** (a test profile before; see
+"Primary (2026-12-01)"). v17 serves the same checkpoints as v16's profiles through
+**upstream** NVIDIA Hyperflare instead of the AzallazA fork they run. `VARIANT`
 picks the checkpoint (`hyperflare-variants.sh`):
 - `v16` (default):
   `nvidia/GLM-5.3-Flash-FP4-Local@76348ddb2be2e35e39ecfc00e75dc07703f4f3d5`, the
@@ -35,11 +36,12 @@ equal decode and 5% more KV. Full row-sharded attention (`PREFILL=rowshard`, wit
 local patch 0002) is a further +6–8%, but at TP2 it fits only without images and at four
 slots, the most that tune (CONC=5, 6 and 8 do not).
 
-Nothing about v17 touches the primaries:
-- It is not in `hyperflare-variants.sh`, `switch-primary.sh` or `pi/models.json`.
+How v17 sits beside v16:
+- It is not in `hyperflare-variants.sh`: it derives its container and id from v16's
+  variants in its own `pins.sh`.
 - It has its own container, served id, image and state root.
-- `switch-primary.sh` refuses to act while v17 holds the GPUs, because it is a
-  non-primary catalog profile. Going back is always deliberate (see Procedure).
+- Since 2026-12-01 `switch-primary.sh` starts it for `glm` and `uncensored`, and
+  `pi/models.json` offers both ids. v16's profiles are the rollback; see "Primary (2026-12-01)".
 
 | | v16 | uncensored |
 |---|---|---|
@@ -217,9 +219,12 @@ as it did on ZFS.
    - Compare prefill tok/s (the PR's claim) against c1/c4/c8 decode tok/s and MTP
      acceptance, and the `Allocate cache` KV lines in the container logs.
    - The receipts of the 2026-11-29 runs are in `/models/nvme2/bench/v17/` on desktop.
-7. **Back to a primary**: `switch-glm53-hyperflare-tp2-v17.sh stop`, then
-   `scripts/inference/switch-primary.sh glm` (or `uncensored`). `switch-primary.sh`
-   refuses while v17 runs, so the stop is never implied.
+7. **Back to the primary's core** after a `baseline` or `rowshard` run: switch-primary reads
+   v17's container as its `glm`/`uncensored` primary whatever mode it serves, so
+   `switch-primary.sh glm` is a no-op there. Restart with the primary's settings instead;
+   the `--identity` labels differ, so the switch relaunches:
+   `PREFILL=pipelined PCIE_PERF_CHECK=bypass switch-glm53-hyperflare-tp2-v17.sh start`
+   (add `VARIANT=uncensored` for that primary).
 
 ## First build on desktop (2026-11-27)
 
@@ -398,6 +403,34 @@ the same edit, and recipes main still locks Hyperflare `d3d0e783`.
     flagged no contaminated round.
 - Afterwards both v17 containers were set to `restart=no`, and `deepseek` was relaunched
   as the primary.
+
+## Primary (2026-12-01)
+
+The owner made v17 the `glm` and `uncensored` primaries, replacing v16, both switchable from
+Pi's `/switch` ("both versions should be v17 and switchable in /switch in pi").
+
+- **What serves.** `switch-primary.sh` starts `switch-glm53-hyperflare-tp2-v17.sh` with
+  `VARIANT=v16|uncensored`, `PREFILL=pipelined` and `PCIE_PERF_CHECK=bypass`, all three
+  fixed in the script so nothing inherited from a caller's environment can pick another core.
+  The cores are the fourth pin's (`glm53-fp4-local@gb202-tp2-202611302106`,
+  `glm53-uncensored@gb202-tp2-202611302157`).
+- **Why the bypass.** Desktop fails one `flare doctor` performance check (relaxed ordering
+  off; "PCIe performance preflight"), v16 ran with it off as well, and every number in
+  "Results" was measured with the bypass. The container carries the choice as a label, and
+  the label is part of its `--identity`.
+- **Pi.** `pi/models.json` lists `glm-5.3-flash-hyperflare-tp2-v17` and
+  `…-v17-uncensored` with v16's limits: 400K context cap, image input, max thinking. Every
+  engine answers any id, so a session pinned to a v16 id keeps working, with the same limits.
+  ARTEX follows through `/switch`, and its bootstrap env names the v17 id.
+- **Rollback to v16.** Revert the primary change (switch-primary's containers, ids and
+  switcher; the catalog entries; the contracts), then `switch-primary.sh glm`. v16's
+  containers, image (`ac9136b-fi113-cu131`) and packages (`…@gb202-tp2-202611291407`,
+  `…@gb202-tp2-202611291427`) are untouched (checked 2026-12-01), and its switcher still
+  launches them directly meanwhile: `switch-glm53-hyperflare-tp2-v16.sh start` quiesces
+  whatever serves, v17 included, and `switch-primary.sh` then reads v16 as a foreign profile.
+- **Not carried over.** v16's `interactive` scheduler (a fork feature: upstream has
+  `balanced` and `throughput`), and v16's staged vision tower (v17 keeps it in VRAM, paid
+  for by the host embedding).
 
 ## Variant: uncensored (2026-11-28)
 

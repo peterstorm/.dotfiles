@@ -4,15 +4,17 @@
 # v16 serves nvidia/GLM-5.3-Flash-FP4-Local through NVIDIA Hyperflare (the
 # AzallazA fork at hyperflare-glm-20261112) as the recipe's TP2/DCP2 package.
 # The uncensored variant serves dealignai's UNCENSORED build converted into
-# v16's storage formats, through the same launchers (VARIANT), as the
-# uncensored primary. The cyber-hybrid variants were retired on 2026-11-15.
+# v16's storage formats, through the same launchers (VARIANT). The two were the
+# glm and uncensored primaries until 2026-12-01, when v17 took them over
+# (glm53-flash-hyperflare-tp2-v17-contract.sh); v16 stays launchable as their
+# rollback. The cyber-hybrid variants were retired on 2026-11-15.
 # The contract proves, without Docker or a GPU, that the build/download/
 # export/run/switch scripts agree on every pin (fork commit, checkpoint
 # revision, image tag, package naming, served id), that every name derives from
 # the one variant table, that the vendored recipe
-# scripts are byte-identical to upstream's, that the monitoring bridge and
-# the Pi catalog carry the profiles, and that the runbook records the
-# decisions that differ from the recipe's test system.
+# scripts are byte-identical to upstream's, that the monitoring bridge carries
+# the profiles, that they are catalogued rollbacks rather than primaries, and
+# that the runbook records the decisions that differ from the recipe's test system.
 # shellcheck disable=SC2016
 set -euo pipefail
 
@@ -26,7 +28,7 @@ EXPORT="$GLM/export-glm53-flash-hyperflare-tp2-v16.sh"
 RUN="$GLM/run-glm53-flash-hyperflare-tp2-v16.sh"
 SWITCH="$GLM/switch-glm53-hyperflare-tp2-v16.sh"
 VARIANTS="$GLM/hyperflare-variants.sh"
-# Shared with the v17 test profile: the switch transaction and the workstation gates.
+# Shared with v17: the switch transaction and the workstation gates.
 SWITCH_LIB="$GLM/hyperflare-switch.sh"
 WORKSTATION="$GLM/hyperflare-workstation.sh"
 CATALOG="$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
@@ -72,7 +74,7 @@ contains "$RUN" 'hyperflare_require_workstation "$SCRIPT_DIR" || exit 1'
 contains "$RUN" 'hyperflare_require_free_endpoint || exit 1'
 
 # One variant table is the source of every name. v16's are the strings this contract has
-# always pinned; uncensored's are what switch-primary.sh, Pi's catalog and the vault carry.
+# always pinned; uncensored's are the ones the uncensored primary served until 2026-12-01.
 # No launcher keeps its own copy, and none takes a checkpoint directory beside the variant
 # (a free MODEL next to VARIANT could name a checkpoint the receipt does not).
 # shellcheck source=scripts/inference/glm53/hyperflare-variants.sh
@@ -81,8 +83,8 @@ source "$VARIANTS"
 [ "$(hyperflare_variant_container v16)" = "$CONTAINER" ] || fail "v16's container drifted from $CONTAINER"
 [ "$(hyperflare_variant_served v16)" = "$SERVED_MODEL" ] || fail "v16's served id drifted from $SERVED_MODEL"
 [ "$(hyperflare_variant_model uncensored)" = glm53-uncensored ] || fail "uncensored must export the glm53-uncensored checkpoint"
-[ "$(hyperflare_variant_container uncensored)" = "$UNCENSORED_CONTAINER" ] || fail "the uncensored primary's container drifted from $UNCENSORED_CONTAINER"
-[ "$(hyperflare_variant_served uncensored)" = "$UNCENSORED_SERVED_MODEL" ] || fail "the uncensored primary's served id drifted from $UNCENSORED_SERVED_MODEL"
+[ "$(hyperflare_variant_container uncensored)" = "$UNCENSORED_CONTAINER" ] || fail "uncensored's container drifted from $UNCENSORED_CONTAINER"
+[ "$(hyperflare_variant_served uncensored)" = "$UNCENSORED_SERVED_MODEL" ] || fail "uncensored's served id drifted from $UNCENSORED_SERVED_MODEL"
 # The cyber-hybrid variants were retired on 2026-11-15 (hyperflare-variants-unit pins them
 # unknown); their containers left the catalog too.
 absent "$CATALOG" 'glm53-flash-hyperflare-tp2-cyber-hybrid'
@@ -246,18 +248,18 @@ contains "$SWITCH_LIB" 'restore_profiles "${previous[@]}"'
 contains "$CATALOG" "  $CONTAINER"
 contains "$CATALOG" "  $UNCENSORED_CONTAINER"
 
-# Monitoring and client catalog.
+# Monitoring.
 contains "$DESKTOP" 'systemd.services.hyperflare-metrics'
-jq -e --arg id "$SERVED_MODEL" '
-  .providers["desktop-vllm"].models
-  | map(select(.id == $id))
-  | length == 1 and .[0].contextWindow == 400000 and (.[0].input | index("image") != null)
-' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry $SERVED_MODEL with its 400K context cap and image input"
-jq -e --arg id "$UNCENSORED_SERVED_MODEL" '
-  .providers["desktop-vllm"].models
-  | map(select(.id == $id))
-  | length == 1 and .[0].contextWindow == 400000 and (.[0].input | index("image") != null)
-' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry $UNCENSORED_SERVED_MODEL with its 400K context cap and image input"
+
+# A rollback since 2026-12-01: catalogued (above), so the switchers quiesce it, but neither
+# a primary nor in Pi's catalog. Back to v16 is a revert of the v17 primary change.
+for container in "$CONTAINER" "$UNCENSORED_CONTAINER"; do
+  absent "$ROOT/scripts/inference/switch-primary.sh" "\"$container\""
+done
+absent "$ROOT/scripts/inference/switch-primary.sh" 'switch-glm53-hyperflare-tp2-v16.sh'
+# shellcheck source=tests/lib/pi-catalog.sh
+source "$ROOT/tests/lib/pi-catalog.sh"
+assert_not_in_pi_catalog "$SERVED_MODEL" "$UNCENSORED_SERVED_MODEL"
 
 # Runbook records the decisions that differ from the recipe's test system.
 contains "$RUNBOOK" "$FORK_COMMIT"
@@ -280,12 +282,6 @@ bash "$ROOT/tests/hyperflare-variants-unit.sh" >/dev/null || fail "the Hyperflar
 bash "$ROOT/tests/glm53-stop-and-export-unit.sh" >/dev/null || fail "the stop-and-export driver failed its unit tests"
 bash "$ROOT/tests/glm53-launch-export-unit.sh" >/dev/null || fail "the export launcher failed its unit tests"
 contains "$RUNBOOK" 'launch-glm53-export.sh'
-contains "$ROOT/scripts/inference/switch-primary.sh" "GLM_CONTAINER=\"$CONTAINER\""
-contains "$ROOT/scripts/inference/switch-primary.sh" "UNCENSORED_CONTAINER=\"$UNCENSORED_CONTAINER\""
-contains "$ROOT/scripts/inference/switch-primary.sh" "uncensored) echo $UNCENSORED_SERVED_MODEL ;;"
-contains "$ROOT/scripts/inference/switch-primary.sh" 'VARIANT="$(variant_of_primary "$1")" "$GLM_SWITCH" start'
-jq -e '[.providers["desktop-vllm"].models[].id] | sort == ["deepseek-v4.1-flash-native","glm-5.3-cyber-native","glm-5.3-flash-hyperflare-tp2-uncensored","glm-5.3-flash-hyperflare-tp2-v16","glm-5.3-native","glm-5.3-uncensored-native","warmind-1017-native"]' \
-  "$PI_MODELS" >/dev/null || fail "pi/models.json must list exactly the seven primaries"
 jq -e '.defaultProvider == "desktop-vllm" and .defaultModel == "warmind-1017-native"' "$ROOT/pi/settings.json" >/dev/null ||
   fail "pi's default model must be a primary (warmind-1017-native)"
 

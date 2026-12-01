@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { guardPayload, profileFor, TUNED_BUDGETS, type GuardProfile } from "./guard";
 
-const GLM_V16 = "glm-5.3-flash-hyperflare-tp2-v16";
-const GLM_UNCENSORED = "glm-5.3-flash-hyperflare-tp2-uncensored";
+const GLM_V17 = "glm-5.3-flash-hyperflare-tp2-v17";
+const GLM_UNCENSORED = "glm-5.3-flash-hyperflare-tp2-v17-uncensored";
 
 const chat = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
 	model: "warmind-1017-native",
@@ -13,8 +13,8 @@ const chat = (extra: Record<string, unknown> = {}): Record<string, unknown> => (
 });
 
 const upstream = (): GuardProfile => {
-	const profile = profileFor(GLM_V16);
-	if (profile === undefined) throw new Error("expected a profile for GLM v16");
+	const profile = profileFor(GLM_V17);
+	if (profile === undefined) throw new Error("expected a profile for GLM v17");
 	return profile;
 };
 const tuned = (): GuardProfile => {
@@ -31,7 +31,7 @@ describe("profileFor: what a served model gets", () => {
 	});
 
 	it("gives upstream GLM only the floor for a thinking-off request", () => {
-		expect(profileFor(GLM_V16)).toEqual({ kind: "glm" });
+		expect(profileFor(GLM_V17)).toEqual({ kind: "glm" });
 		expect(profileFor("GLM-5.3-Flash")).toEqual({ kind: "glm" });
 	});
 

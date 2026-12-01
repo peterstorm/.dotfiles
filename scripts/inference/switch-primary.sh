@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Switch desktop's primary model. The primaries are seven served models on three
 # engines, one engine on both GPUs at a time:
-#   glm                glm-5.3-flash-hyperflare-tp2-v16         NVIDIA Hyperflare  (glm53/switch-glm53-hyperflare-tp2-v16.sh, VARIANT=v16)
-#   uncensored         glm-5.3-flash-hyperflare-tp2-uncensored  NVIDIA Hyperflare  (same switcher, VARIANT=uncensored: dealignai's UNCENSORED build in v16's storage)
-#   warmind            warmind-1017-native                      ds4-native + Maya  (deepseek/ds41-1017-native/run-ds41-1017-native.sh)
-#   deepseek           deepseek-v4.1-flash-native               ds4-native + Maya  (same launcher, WEIGHTS=deepseek)
-#   glm-native         glm-5.3-native                           ds4-native GLM-5.3 full + Maya  (glm53/glm53-native/run-glm53-native.sh, WEIGHTS=stock: zai's release)
-#   uncensored-native  glm-5.3-uncensored-native                same launcher, WEIGHTS=uncensored (kitaniai's: dealignai's UNCENSORED surgery)
-#   cyber-native       glm-5.3-cyber-native                     same launcher, WEIGHTS=cyber (dealignai's CYBERSECURITY surgery)
+#   glm                glm-5.3-flash-hyperflare-tp2-v17             NVIDIA Hyperflare v17  (glm53/switch-glm53-hyperflare-tp2-v17.sh, VARIANT=v16: nvidia's FP4-Local)
+#   uncensored         glm-5.3-flash-hyperflare-tp2-v17-uncensored  NVIDIA Hyperflare v17  (same switcher, VARIANT=uncensored: dealignai's UNCENSORED build in v16's storage)
+#   warmind            warmind-1017-native                          ds4-native + Maya  (deepseek/ds41-1017-native/run-ds41-1017-native.sh)
+#   deepseek           deepseek-v4.1-flash-native                   ds4-native + Maya  (same launcher, WEIGHTS=deepseek)
+#   glm-native         glm-5.3-native                               ds4-native GLM-5.3 full + Maya  (glm53/glm53-native/run-glm53-native.sh, WEIGHTS=stock: zai's release)
+#   uncensored-native  glm-5.3-uncensored-native                    same launcher, WEIGHTS=uncensored (kitaniai's: dealignai's UNCENSORED surgery)
+#   cyber-native       glm-5.3-cyber-native                         same launcher, WEIGHTS=cyber (dealignai's CYBERSECURITY surgery)
+#
+# The GLM pair moved from v16 (the AzallazA fork) to v17 (upstream Hyperflare v0.5.0, pipelined
+# prefill) on 2026-12-01. v16's switcher still launches its containers, now plain catalog profiles.
 #
 # Usage: switch-primary.sh [toggle|PRIMARY|status]   (default: toggle)
 #   toggle    stock <-> uncensored on the engine that serves: GLM <-> uncensored (Hyperflare),
@@ -28,14 +31,14 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GLM_CONTAINER="glm53-flash-hyperflare-tp2-v16"
-UNCENSORED_CONTAINER="glm53-flash-hyperflare-tp2-uncensored"
+GLM_CONTAINER="glm53-flash-hyperflare-tp2-v17"
+UNCENSORED_CONTAINER="glm53-flash-hyperflare-tp2-v17-uncensored"
 DS41_CONTAINER="ds41-1017-native"
 GLM_NATIVE_CONTAINER="glm53-native"
 # Every container that can be a primary; the catalog's other profiles are foreign to the switcher.
 PRIMARY_CONTAINERS=("$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DS41_CONTAINER" "$GLM_NATIVE_CONTAINER")
 # The Hyperflare primaries share one switcher; it serves the variant it is given.
-GLM_SWITCH="$SCRIPT_DIR/glm53/switch-glm53-hyperflare-tp2-v16.sh"
+GLM_SWITCH="$SCRIPT_DIR/glm53/switch-glm53-hyperflare-tp2-v17.sh"
 DS41_RUN="$SCRIPT_DIR/deepseek/ds41-1017-native/run-ds41-1017-native.sh"
 GLM_NATIVE_RUN="$SCRIPT_DIR/glm53/glm53-native/run-glm53-native.sh"
 SERVING_HOST="desktop"
@@ -45,8 +48,8 @@ SERVING_HOST="desktop"
 # served model id -> primary name, and back. Unknown ids map to nothing.
 primary_of_served() {
   case "$1" in
-    glm-5.3-flash-hyperflare-tp2-v16) echo glm ;;
-    glm-5.3-flash-hyperflare-tp2-uncensored) echo uncensored ;;
+    glm-5.3-flash-hyperflare-tp2-v17) echo glm ;;
+    glm-5.3-flash-hyperflare-tp2-v17-uncensored) echo uncensored ;;
     warmind-1017-native) echo warmind ;;
     deepseek-v4.1-flash-native) echo deepseek ;;
     glm-5.3-native) echo glm-native ;;
@@ -57,8 +60,8 @@ primary_of_served() {
 }
 served_of_primary() {
   case "$1" in
-    glm) echo glm-5.3-flash-hyperflare-tp2-v16 ;;
-    uncensored) echo glm-5.3-flash-hyperflare-tp2-uncensored ;;
+    glm) echo glm-5.3-flash-hyperflare-tp2-v17 ;;
+    uncensored) echo glm-5.3-flash-hyperflare-tp2-v17-uncensored ;;
     warmind) echo warmind-1017-native ;;
     deepseek) echo deepseek-v4.1-flash-native ;;
     glm-native) echo glm-5.3-native ;;
@@ -76,7 +79,8 @@ is_primary() {
   esac
 }
 
-# The Hyperflare variant a Hyperflare primary serves (hyperflare-variants.sh names it); empty for ds4-native's.
+# The Hyperflare variant a Hyperflare primary serves (hyperflare-variants.sh names it; v17's
+# pins.sh derives its container and id); empty for ds4-native's.
 variant_of_primary() {
   case "$1" in
     glm) echo v16 ;;
@@ -242,9 +246,20 @@ wait_for_free_gpus() {
   return 1
 }
 
+# What a Hyperflare primary serves beyond its variant, fixed here so nothing inherited from the
+# caller's environment can pick it: the pipelined core (the default mode, and the only one
+# exported at the current pins), with the PCIe performance preflight bypassed. Desktop fails one
+# of `flare doctor`'s checks (NVreg_EnablePCIERelaxedOrderingMode=0); v16 ran at the same
+# setting and every v17 number was measured with the bypass (v17 runbook, "PCIe performance
+# preflight"). The container carries the choice as a label.
+HYPERFLARE_PREFILL=pipelined
+HYPERFLARE_PCIE_PERF_CHECK=bypass
+
 stop_primary() {
   case "$1" in
-    glm | uncensored) VARIANT="$(variant_of_primary "$1")" "$GLM_SWITCH" stop ;;
+    glm | uncensored)
+      VARIANT="$(variant_of_primary "$1")" PREFILL="$HYPERFLARE_PREFILL" PCIE_PERF_CHECK="$HYPERFLARE_PCIE_PERF_CHECK" \
+        "$GLM_SWITCH" stop ;;
     warmind | deepseek) "$DS41_RUN" --stop ;;
     glm-native | uncensored-native | cyber-native) "$GLM_NATIVE_RUN" --stop ;;
     none) ;;
@@ -254,9 +269,11 @@ stop_primary() {
 start_primary() {
   case "$1" in
     # The Hyperflare switcher quiesces whatever serves (idle-gated) and restores it if
-    # the variant's acceptance fails. VARIANT is always explicit, so one inherited from
-    # the caller's environment cannot pick the wrong profile.
-    glm | uncensored) VARIANT="$(variant_of_primary "$1")" "$GLM_SWITCH" start ;;
+    # the variant's acceptance fails. VARIANT, PREFILL and PCIE_PERF_CHECK are always
+    # explicit, so none inherited from the caller's environment can pick the wrong core.
+    glm | uncensored)
+      VARIANT="$(variant_of_primary "$1")" PREFILL="$HYPERFLARE_PREFILL" PCIE_PERF_CHECK="$HYPERFLARE_PCIE_PERF_CHECK" \
+        "$GLM_SWITCH" start ;;
     warmind | deepseek) WEIGHTS="$1" "$DS41_RUN" --launch ;;
     # WEIGHTS explicit, as VARIANT above: an inherited WEIGHTS cannot pick the Backbone.
     glm-native | uncensored-native | cyber-native) WEIGHTS="$(weights_of_primary "$1")" "$GLM_NATIVE_RUN" --launch ;;
