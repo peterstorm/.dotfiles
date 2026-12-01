@@ -2,8 +2,9 @@
 # Safely start/stop a GLM-5.3 Hyperflare TP2 profile: v16 by default, or the
 # uncensored build with VARIANT=uncensored (hyperflare-variants.sh derives the
 # container, served id, receipt and checkpoint from the variant, and the run
-# script reads the same exported VARIANT). switch-primary.sh calls this for the
-# `glm` and `uncensored` primaries.
+# script reads the same exported VARIANT). It served the `glm` and `uncensored`
+# primaries until 2026-12-01; v17 serves them now (switch-glm53-hyperflare-tp2-v17.sh)
+# and this one stays as their rollback: stop the v17 primary, then start this.
 # The rollback target is whatever profile set was running before (normally
 # ds41-1017-native). The v15 qad2 checkpoint was deleted on 2026-11-13 to make
 # room for the FP4-Local checkpoint and the Hyperflare package, so v15 needs

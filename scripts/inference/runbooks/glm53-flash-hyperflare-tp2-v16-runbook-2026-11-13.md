@@ -4,6 +4,12 @@ Profile `glm53-flash-hyperflare-tp2-v16`, served model id
 `glm-5.3-flash-hyperflare-tp2-v16`, on desktop's two RTX PRO 6000 Blackwell
 cards behind the shared `:8000` endpoint.
 
+**The `glm` and `uncensored` primaries until 2026-12-01; their rollback since.** v17
+(upstream Hyperflare, [v17 runbook](glm53-flash-hyperflare-tp2-v17-runbook-2026-11-27.md),
+"Primary (2026-12-01)") serves both now. This profile still launches directly with
+`switch-glm53-hyperflare-tp2-v16.sh` (it quiesces v17 like any profile);
+`switch-primary.sh` and Pi's catalog no longer name it.
+
 ## What it is
 
 GLM-5.3-Flash, as NVIDIA's FP4-Local checkpoint

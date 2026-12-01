@@ -27,8 +27,8 @@
 # while the serving primary is still up, and a failure leaves it untouched.
 #
 # Scope discipline: it stops ONLY containers named glm53-flash-hyperflare-tp2-*
-# (the GLM primaries this repository owns, v16 and uncensored, and a leftover
-# export container). It never touches the ds4-native primaries,
+# (the GLM primaries, v17's since 2026-12-01; v16's rollback profiles; and a
+# leftover export container). It never touches the ds4-native primaries,
 # comfyui or anything else; if some other workload holds GPU memory when the
 # deadline expires it fails closed with nvidia-smi's answer instead of killing
 # processes it does not own. The export itself runs with no timeout: it either

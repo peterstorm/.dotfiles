@@ -6,8 +6,8 @@
       "apiKey": "!if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; elif [ -r ~/.config/qwen38/api-key ]; then cat ~/.config/qwen38/api-key; elif [ -r ~/.config/glm53/api-key ]; then cat ~/.config/glm53/api-key; elif [ -r ~/.config/sops-nix/secrets/vllm-api-key ]; then cat ~/.config/sops-nix/secrets/vllm-api-key; else ssh -o BatchMode=yes -o ConnectTimeout=5 desktop 'if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; elif [ -r ~/.config/qwen38/api-key ]; then cat ~/.config/qwen38/api-key; else cat ~/.config/glm53/api-key; fi'; fi",
       "models": [
         {
-          "id": "glm-5.3-flash-hyperflare-tp2-v16",
-          "name": "GLM-5.3 Flash Hyperflare TP2 v16 (NVIDIA FP4-Local, hyperflare-glm-20261112, TP2/DCP2 MTP5, 8 slots, 2.2M KV, 400K ctx cap, vision)",
+          "id": "glm-5.3-flash-hyperflare-tp2-v17",
+          "name": "GLM-5.3 Flash Hyperflare TP2 v17 (NVIDIA FP4-Local, upstream Hyperflare v0.5.0 + recipes PR #55 pipelined prefill, host embedding, TP2/DCP2 MTP5, 8 slots, 2.3M KV, 400K ctx cap, vision)",
           "reasoning": true,
           "defaultThinkingLevel": "max",
           "thinkingLevelMap": {
@@ -39,8 +39,8 @@
           }
         },
         {
-          "id": "glm-5.3-flash-hyperflare-tp2-uncensored",
-          "name": "GLM-5.3 Flash uncensored on Hyperflare TP2 (dealignai UNCENSORED-NVFP4 converted into v16's storage: FP8 dense, CSF expert scales, v16's vision tower; hyperflare-glm-20261112, TP2/DCP2 MTP5, 8 slots, 2.3M KV, 400K ctx cap, vision)",
+          "id": "glm-5.3-flash-hyperflare-tp2-v17-uncensored",
+          "name": "GLM-5.3 Flash uncensored on Hyperflare TP2 v17 (dealignai UNCENSORED-NVFP4 converted into v16's storage: FP8 dense, CSF expert scales, v16's vision tower; upstream Hyperflare v0.5.0 + recipes PR #55 pipelined prefill, host embedding, TP2/DCP2 MTP5, 8 slots, 2.3M KV, 400K ctx cap, vision)",
           "reasoning": true,
           "defaultThinkingLevel": "max",
           "thinkingLevelMap": {

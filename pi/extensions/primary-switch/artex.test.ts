@@ -52,8 +52,8 @@ function catalogWindows(): ReadonlyMap<string, number> {
 }
 
 const SERVED: Readonly<Record<Primary, string>> = {
-	glm: "glm-5.3-flash-hyperflare-tp2-v16",
-	uncensored: "glm-5.3-flash-hyperflare-tp2-uncensored",
+	glm: "glm-5.3-flash-hyperflare-tp2-v17",
+	uncensored: "glm-5.3-flash-hyperflare-tp2-v17-uncensored",
 	warmind: "warmind-1017-native",
 	deepseek: "deepseek-v4.1-flash-native",
 	"glm-native": "glm-5.3-native",
@@ -78,7 +78,8 @@ describe("the engines, against their launchers", () => {
 			GLM_NATIVE_RUN: "glm53-native",
 		};
 		const fromScript = new Map<string, Engine>();
-		for (const [, arm, launcher] of body.matchAll(/^\s+([a-z| -]+)\) .*"\$(\w+)"/gm)) {
+		// An arm may continue over lines; its launcher is the last "$NAME" before the arm's `;;`.
+		for (const [, arm, launcher] of body.matchAll(/^\s+([a-z| -]+)\)[^;]*"\$(\w+)"/gm)) {
 			for (const primary of arm.split("|").map((word) => word.trim())) fromScript.set(primary, launchers[launcher]);
 		}
 		expect(Object.fromEntries(fromScript)).toEqual({ ...ENGINE_OF });
@@ -87,8 +88,13 @@ describe("the engines, against their launchers", () => {
 	it("gives each engine the Lanes its launcher configures", () => {
 		const ds41 = read("scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh");
 		expect(Number(/^LANES="\$\{LANES:-(\d+)\}"$/m.exec(ds41)?.[1])).toBe(ENGINE_LANES["ds4-native"]);
-		const hyperflare = read("scripts/inference/glm53/run-glm53-flash-hyperflare-tp2-v16.sh");
-		expect(Number(/package: (\d+) slots/.exec(hyperflare)?.[1])).toBe(ENGINE_LANES.hyperflare);
+		// Hyperflare's slots are the core's: the prefill mode switch-primary.sh serves, looked up in
+		// v17's capacity table ("VISION CONC" per mode).
+		const mode = /^HYPERFLARE_PREFILL=(\w+)$/m.exec(read("scripts/inference/switch-primary.sh"))?.[1];
+		expect(mode).toBe("pipelined");
+		const capacity = read("scripts/inference/glm53/glm53-v17-hyperflare/pins.sh");
+		const slots = new RegExp(`^\\s+(?:[a-z]+ \\| )*${mode}(?: \\| [a-z]+)*\\) echo "[01] (\\d+)" ;;$`, "m").exec(capacity)?.[1];
+		expect(Number(slots)).toBe(ENGINE_LANES.hyperflare);
 		expect(read("scripts/inference/glm53/glm53-native/run-glm53-native.sh")).toContain("One request at a time");
 		expect(ENGINE_LANES["glm53-native"]).toBe(1);
 	});
@@ -252,7 +258,7 @@ describe("planning a sync", () => {
 function initialStates(): ReadonlyArray<Readonly<{ rows: readonly FakeRow[]; settings: FakeSettings }>> {
 	const others: ReadonlyArray<readonly FakeRow[]> = [
 		[],
-		[desktopRow(1, "default", "glm-5.3-flash-hyperflare-tp2-uncensored"), desktopRow(3, "warmind-1017-native", "warmind-1017-native", { is_default: true })],
+		[desktopRow(1, "default", "glm-5.3-flash-hyperflare-tp2-v17-uncensored"), desktopRow(3, "warmind-1017-native", "warmind-1017-native", { is_default: true })],
 	];
 	const managedRows: ReadonlyArray<FakeRow | undefined> = [
 		undefined,
@@ -411,7 +417,7 @@ describe("describing a sync", () => {
 
 	it("says when nothing changed, and plural shapes read right", () => {
 		expect(describeArtexSync({ kind: "synced", target: targetFor("glm"), changes: [] })).toBe(
-			"ARTEX already on glm-5.3-flash-hyperflare-tp2-v16 (400K), 3 workers a task, 2 tasks at once.",
+			"ARTEX already on glm-5.3-flash-hyperflare-tp2-v17 (400K), 3 workers a task, 2 tasks at once.",
 		);
 	});
 

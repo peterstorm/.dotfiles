@@ -8,9 +8,10 @@ launchers, runbooks and contracts; retired runbooks live in `runbooks/archive/`.
 
 **Primaries (since 2026-11-14).** Pi offers exactly seven local models: `warmind-1017-native`
 and `deepseek-v4.1-flash-native` (ds4-native, `deepseek/ds41-1017-native/`),
-`glm-5.3-flash-hyperflare-tp2-v16` plus `glm-5.3-flash-hyperflare-tp2-uncensored`,
-dealignai's UNCENSORED build converted into v16's storage (Hyperflare, `glm53/`; one
-launcher set, one `VARIANT`, named in `glm53/hyperflare-variants.sh`), and since
+`glm-5.3-flash-hyperflare-tp2-v17` plus `glm-5.3-flash-hyperflare-tp2-v17-uncensored`,
+dealignai's UNCENSORED build converted into v16's storage (upstream Hyperflare v17 since
+2026-12-01, `glm53/`; one launcher set, one `VARIANT`, named in `glm53/hyperflare-variants.sh`;
+v16's fork build of the same two stays launchable as the rollback), and since
 2026-11-21 GLM-5.3 full (753B) on ds4-native's GLM engine (`glm53/glm53-native/`, one
 launcher, one `WEIGHTS`) with each of its three Backbones: `glm-5.3-native` (zai's stock),
 `glm-5.3-uncensored-native` and `glm-5.3-cyber-native` (dealignai's two surgeries).

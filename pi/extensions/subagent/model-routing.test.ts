@@ -138,7 +138,7 @@ describe("subagent model routing adapter", () => {
 		});
 		if (!parsed.ok) throw new Error(parsed.error.join("\n"));
 		const parent = parentBinding({ provider: "desktop-vllm", id: "warmind-1017-native" }, "high");
-		const glm = parseModelReference("desktop-vllm/glm-5.3-flash-hyperflare-tp2-v16");
+		const glm = parseModelReference("desktop-vllm/glm-5.3-flash-hyperflare-tp2-v17");
 		if (!glm.ok) throw new Error(glm.error);
 
 		const routed = resolveSubagentRoute(
@@ -147,7 +147,7 @@ describe("subagent model routing adapter", () => {
 		);
 		expect(routed.ok).toBe(true);
 		if (!routed.ok) return;
-		expect(routed.value.args).toEqual(["--model", "desktop-vllm/glm-5.3-flash-hyperflare-tp2-v16", "--thinking", "high"]);
+		expect(routed.value.args).toEqual(["--model", "desktop-vllm/glm-5.3-flash-hyperflare-tp2-v17", "--thinking", "high"]);
 
 		const down = resolveSubagentRoute(
 			{
@@ -172,7 +172,7 @@ describe("subagent model routing adapter", () => {
 			inCatalog: () => true,
 			fetchJson: async () => {
 				probes++;
-				return { data: [{ id: "glm-5.3-flash-hyperflare-tp2-v16" }] };
+				return { data: [{ id: "glm-5.3-flash-hyperflare-tp2-v17" }] };
 			},
 		};
 		const servedPolicy = parseModelRoutingPolicy({
@@ -189,9 +189,9 @@ describe("subagent model routing adapter", () => {
 			resolveSubagentRoute(snapshot, { name, model: undefined, modelProfile: undefined }));
 		expect(probes).toBe(1);
 		expect(batch.map((route) => (route.ok ? route.value.audit.effective : route.error))).toEqual([
-			"desktop-vllm/glm-5.3-flash-hyperflare-tp2-v16",
-			"desktop-vllm/glm-5.3-flash-hyperflare-tp2-v16",
-			"desktop-vllm/glm-5.3-flash-hyperflare-tp2-v16",
+			"desktop-vllm/glm-5.3-flash-hyperflare-tp2-v17",
+			"desktop-vllm/glm-5.3-flash-hyperflare-tp2-v17",
+			"desktop-vllm/glm-5.3-flash-hyperflare-tp2-v17",
 		]);
 
 		const plain = await buildRoutingSnapshot({ policy: policy(), digest: "d" }, undefined, source);

@@ -12,8 +12,8 @@ describe("servesGlmNative", () => {
 	});
 
 	it.each([
-		"glm-5.3-flash-hyperflare-tp2-v16",
-		"glm-5.3-flash-hyperflare-tp2-uncensored",
+		"glm-5.3-flash-hyperflare-tp2-v17",
+		"glm-5.3-flash-hyperflare-tp2-v17-uncensored",
 		"warmind-1017-native",
 		"deepseek-v4.1-flash-native",
 		"",

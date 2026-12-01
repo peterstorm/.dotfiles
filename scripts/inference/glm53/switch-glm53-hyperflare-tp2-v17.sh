@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Safely start/stop the GLM-5.3 v17 Hyperflare TP2 test profile (upstream
-# Hyperflare + hyperflare-recipes PR #55 + FlashInfer PR #151). PREFILL picks the
+# Safely start/stop GLM-5.3 v17 on Hyperflare TP2 (upstream Hyperflare +
+# hyperflare-recipes PR #55 + FlashInfer PR #151), the `glm` and `uncensored`
+# primaries since 2026-12-01. PREFILL picks the
 # core (pipelined, default; rowshard; or the baseline control) and is exported to
 # the run script. The transaction is v16's (hyperflare-switch.sh): launch at restart=no,
 # accept only a boot that is healthy, authenticated, serves exactly the v17 id,
@@ -13,9 +14,12 @@
 # VARIANT (v16, default, or uncensored) picks the checkpoint's core, and with it
 # the container and served id; it is exported to the run script with PREFILL.
 #
-# Back to a primary afterwards: stop this profile, then switch-primary.sh glm
-# (or uncensored). switch-primary refuses while a non-primary catalog profile such
-# as this one holds the GPUs, so the stop is deliberate, never implied.
+# switch-primary.sh starts it with PREFILL=pipelined PCIE_PERF_CHECK=bypass. Another
+# mode (PREFILL=baseline or rowshard) is a test run in the same container, which
+# switch-primary still reads as its primary (`switch-primary.sh glm` is then a no-op), so
+# return by restarting it here with the primary's settings; the --identity labels differ
+# and the switch relaunches:
+#   PREFILL=pipelined PCIE_PERF_CHECK=bypass switch-glm53-hyperflare-tp2-v17.sh start
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

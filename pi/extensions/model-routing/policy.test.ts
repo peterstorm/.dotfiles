@@ -273,7 +273,7 @@ describe("served targets", () => {
 	});
 
 	it("routes a cloud parent's child to whatever model the provider serves now", () => {
-		for (const id of ["glm-5.3-flash-hyperflare-tp2-v16", "warmind-1017-native"]) {
+		for (const id of ["glm-5.3-flash-hyperflare-tp2-v17", "warmind-1017-native"]) {
 			const result = resolveModelRoute(
 				servedPolicy({ served: "desktop-vllm", thinkingLevel: "high" }),
 				{ parent: binding("openai-codex", "gpt-5.6-sol", "low"), declared, workload: "subagent", served: served(id) },
@@ -293,14 +293,14 @@ describe("served targets", () => {
 				parent: binding("desktop-vllm", "warmind-1017-native", "max"),
 				declared,
 				workload: "subagent",
-				served: served("glm-5.3-flash-hyperflare-tp2-v16"),
+				served: served("glm-5.3-flash-hyperflare-tp2-v17"),
 			},
 			"digest",
 		);
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
 		// No thinking level on the target: the parent's effort carries over.
-		expect(result.value.effective).toEqual(binding("desktop-vllm", "glm-5.3-flash-hyperflare-tp2-v16", "max"));
+		expect(result.value.effective).toEqual(binding("desktop-vllm", "glm-5.3-flash-hyperflare-tp2-v17", "max"));
 	});
 
 	it("fails closed when the shell could not tell what is served", () => {

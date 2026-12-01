@@ -10,8 +10,9 @@
 # nvidia/GLM-5.3-Flash-FP4-Local) or uncensored (dealignai's, converted); each
 # has its own container and served id (v17_variant_container/_served).
 #
-# A test profile, not a primary: switch-glm53-hyperflare-tp2-v17.sh starts it
-# transactionally; switch-primary.sh and Pi's catalog do not offer it.
+# The `glm` and `uncensored` primaries since 2026-12-01: switch-primary.sh starts it
+# through switch-glm53-hyperflare-tp2-v17.sh with PREFILL=pipelined and
+# PCIE_PERF_CHECK=bypass, and Pi's catalog offers both served ids.
 #
 # Differences from v16 that are upstream's, not choices made here:
 #   - SCHEDULER is balanced (default) or throughput. Upstream has no

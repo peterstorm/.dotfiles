@@ -19,8 +19,8 @@ check() {
   fi
 }
 
-# The shipped variants and their exact names: these are the strings the receipts,
-# containers, Pi's catalog and switch-primary.sh already carry.
+# The shipped variants and their exact names: the strings v16's receipts and containers
+# carry (v17 derives its own container and id from the same variants, in its pins.sh).
 check "variants are v16 and uncensored" '[ "${HYPERFLARE_VARIANTS[*]}" = "v16 uncensored" ]'
 check "v16 model" '[ "$(hyperflare_variant_model v16)" = glm53-fp4-local ]'
 check "v16 container" '[ "$(hyperflare_variant_container v16)" = glm53-flash-hyperflare-tp2-v16 ]'

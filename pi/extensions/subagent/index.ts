@@ -69,7 +69,7 @@ import {
 const MAX_PARALLEL_TASKS = 8;
 /**
  * How many of them run at once, a separate knob from the task cap. 8 matches the
- * engines on desktop: GLM v16 serves 8 slots; ds4-native runs 4 Lanes and keeps the
+ * engines on desktop: GLM v17 serves 8 slots; ds4-native runs 4 Lanes and keeps the
  * rest alive in its queue (Loom's Wave gates and review panels issue up to 8).
  */
 const MAX_CONCURRENCY = 8;
