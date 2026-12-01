@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Statusline: Model | dir@branch (+a -d) | tokens (pct) | effort | 5h pct @reset | 7d pct @reset
 # All data comes from the statusline stdin JSON (schema: https://code.claude.com/docs/en/statusline).
 # Rate limits (Pro/Max) arrive in .rate_limits — no API calls needed.
