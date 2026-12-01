@@ -35,8 +35,9 @@
 #   - the engine by commit (DS4N_COMMIT): --install builds ds4n-glm53-serve from that commit of the
 #     desktop's clone, runs the core tests, and writes the tokenizer in Maya's form from the checkpoint
 #     (ds4-native tools/glm53-serve/write_tokenizer.py), checked id for id against HF `tokenizers`;
-#   - the Maya server by commit (MAYA_COMMIT + maya-serve-keepalive.patch): the same patched copy the
-#     DS4.1 launcher installs (keyed by commit and patch, so either launcher's install serves both);
+#   - the Maya server by commit (MAYA_COMMIT + maya-serve.patch): the same patched copy the DS4.1
+#     launcher installs (keyed by commit and patch, so either launcher's install serves both, after the
+#     same tests);
 #   - the engine's settings: context, λ, the eviction policy, the VRAM and RAM tiers' reserves, deferral,
 #     checkpoints;
 #   - the workstation gates: two idle RTX PRO 6000s, comfyui stopped, port 8000 free, no other glm53-*
@@ -63,7 +64,7 @@ DS4N_COMMIT="${DS4N_COMMIT:-d398fae043df6e50e5023bb3d463b533d558591d}"
 DS4N_SRC="${DS4N_SRC:-$HOME/dev/ds4-native}"
 MAYA_COMMIT="b3fa99ec244e7885ec04ef456eac0d52474dba95"
 MAYA_DIR="/models/ds41/project-maya"
-MAYA_PATCH="$SCRIPT_DIR/../../deepseek/ds41-1017-native/maya-serve-keepalive.patch"
+MAYA_PATCH="$SCRIPT_DIR/../../deepseek/ds41-1017-native/maya-serve.patch"
 MAYA_SERVE="/models/ds41/native/maya-${MAYA_COMMIT:0:12}-$(sha256sum "$MAYA_PATCH" | cut -c1-12)"
 GLM_DIR="/models/glm53-native"
 CHECKPOINT="$GLM_DIR/kitaniai"           # config.json, tokenizer.json, chat_template.jinja (the shards are in the store)
@@ -252,13 +253,14 @@ if [ "$MODE" = --install ]; then
   install -m 755 "$scratch/build/ds4n-glm53-serve" "$ENGINE"
   echo "$DS4N_COMMIT" >"$ENGINE.commit"
   # The server: the pinned commit's tree with the patch, its tests run (Maya's .venv; no GPU). The
-  # DS4.1 launcher installs the same copy: whichever runs first builds it.
+  # DS4.1 launcher installs the same copy: whichever runs first builds it, so both run the same tests
+  # (the DS4.1 conformance suite too: the patch touches its parser, and that copy serves DS4.1).
   if [ ! -f "$MAYA_SERVE/.installed" ]; then
     rm -rf "$MAYA_SERVE.tmp" && mkdir -p "$MAYA_SERVE.tmp"
     git -C "$MAYA_DIR" archive "$MAYA_COMMIT" | tar -x -C "$MAYA_SERVE.tmp"
     patch -d "$MAYA_SERVE.tmp" -p1 --batch --forward --quiet <"$MAYA_PATCH"
     docker run --rm "${container_run[@]}" -w "$MAYA_SERVE.tmp" "$IMAGE" "$MAYA_DIR/.venv/bin/python" -m unittest -q \
-      serve.test_keepalive serve.test_server serve.test_tools serve.test_stop serve.test_fair
+      serve.test_keepalive serve.test_server serve.test_tools serve.test_stop serve.test_ds41_conformance serve.test_fair
     echo "$MAYA_COMMIT $(sha256sum "$MAYA_PATCH" | cut -d' ' -f1)" >"$MAYA_SERVE.tmp/.installed"
     rm -rf "$MAYA_SERVE" && mv "$MAYA_SERVE.tmp" "$MAYA_SERVE"
   fi

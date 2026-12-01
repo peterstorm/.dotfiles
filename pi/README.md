@@ -448,9 +448,10 @@ pi --model desktop-vllm/deepseek-v4.1-flash:high
 (MXFP4 Experts, FP8 dense) on ds4-native (`peterstorm/ds4-native`): Experts
 streamed from the NVMe into a VRAM Expert cache, Exact against the engine's
 reference, DSpark drafting. It runs behind Project Maya's own server
-(`serve/server.py` at `b3fa99e`, plus `maya-serve-keepalive.patch`: keep-alives
-while tokens flow with nothing to send, so a large file write's held-back
-parameter no longer trips Node's 300 s read timeout), so the chat encoding,
+(`serve/server.py` at `b3fa99e`, plus `maya-serve.patch`: keep-alives while
+tokens flow with nothing to send, so a large file write's held-back parameter
+no longer trips Node's 300 s read timeout; and a DSML parameter opener the
+model aborts is skipped instead of landing in a tool argument), so the chat encoding,
 thinking levels and tool calls behave as on the Maya entry above; only the
 engine differs. Launch it with
 `scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh`
