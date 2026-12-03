@@ -160,6 +160,10 @@
         # DeepSeek primary (see RECLAW_PI_MODEL below). A chat conversation
         # keeps the backend it captured at ingress until /new, so this flips
         # new conversations and scheduled skills; claude stays the CLI default.
+        # 2026-12-03: still pi; the inference target moved to GitHub Copilot's
+        # claude-sonnet-5.5 (RECLAW_PI_PROVIDER / RECLAW_PI_MODEL below). A
+        # conversation that fell back to Claude stays there until /new (reclaw
+        # ADR 0015), so /new is what moves chat onto the new pin.
         AGENT_BACKEND = "pi";
         # 2026-11-28: chat falls back to Claude when the pi provider cannot
         # serve (unreachable, rate limited, quota, auth — the same trigger set
@@ -185,59 +189,29 @@
         VITEST_MAX_FORKS = "4";
         VITEST_MAX_THREADS = "4";
         # Pin pi's provider/model explicitly. Without these, pi falls back to
-        # ~/.pi/agent/settings.json, whose default can drift silently — the pin
-        # makes the inference target load-bearing instead of incidental.
-        # 2026-09-27: back on GLM v14 (upstream karmic-kraken-beta image,
-        # container glm53-flash-spark-tp2-v14, PRESET=glm53-spark-tp2) per user
-        # request after the one-day gpt-6-sol detour. The desktop's serving
-        # profile; vision-capable for Telegram photo attachments, free
-        # (self-hosted). The 2026-09-26 19:00–06:01 "Connection error." storm
-        # was the desktop vLLM host being unreachable, not the pin.
-        # :low thinking suffix: the model's defaultThinkingLevel is max — a
-        # plain pin means long Telegram replies; pi's parseModelPattern honours
-        # the :low suffix (thinkingLevelMap maps low → low) for responsive replies.
-        # 2026-11-21: desktop-vllm — the provider pi itself runs interactively
-        # on this host (192.168.0.80:8000, Project Maya's ds4-native WARMIND
-        # server). The pin matters: without it pi falls back to
-        # ~/.pi/agent/settings.json, whose default can drift silently.
-        RECLAW_PI_PROVIDER = "desktop-vllm";
-        # 2026-10-05: back on GLM v14 (desktop container glm53-flash-spark-tp2-v14,
-        # served as glm-5.3-flash-spark-tp2-v14) after the Qwen3.8 27B trial
-        # container exited and v14 took both GPUs. Vision-capable, so Telegram
-        # photo attachments still work; thinkingLevelMap maps low → low.
-        # 2026-10-17: GLM v15 (desktop container glm53-flash-qad2-tp2-v15,
-        # karmic-kraken-beta-20261015.2 + qad2 checkpoint, served as
-        # glm-5.3-flash-qad2-tp2-v15) replaces v14; vision-capable, and :low
-        # still maps through chat_template_kwargs over the server default high.
-        # 2026-10-22: DeepSeek-V4.1-Flash-1017 on Project Maya (desktop
-        # container ds41-1017-maya-exl35, served as deepseek-v4.1-flash) replaces
-        # v15 on the GPUs. Maya answers any model id, so the GLM pin kept
-        # working by accident but with GLM's 524K catalog window against Maya's
-        # 131,072 (262,144 since that afternoon); vision-capable, and :low maps
-        # to reasoning_effort low.
-        # 2026-10-26: github-copilot / claude-sonnet-5.5. Maya EXL3 is retired
-        # and the desktop GPUs are taken by ds4-native development, so there is
-        # no local DeepSeek to route to. Not self-hosted; no thinking suffix.
-        # 2026-11-05: pinned to :medium. Without a suffix pi falls back to
-        # defaultThinkingLevel in ~/.pi/agent/settings.json, which interactive
-        # sessions share; it went max on 2026-11-03 20:02 UTC and every scheduled
+        # ~/.pi/agent/settings.json, whose default can drift silently (interactive
+        # sessions share it) — the pin makes the inference target load-bearing
+        # instead of incidental.
+        # 2026-12-03: github-copilot / claude-sonnet-5.5, per user request: the
+        # desktop provider (desktop-vllm, 192.168.0.80:8000) was unreachable and
+        # chat had been answering from the Claude fallback.
+        # pi authenticates with its own OAuth login (~/.pi/agent/auth.json), not
+        # sops keys. Not self-hosted: Copilot quota and rate limits are the new
+        # failure mode, and both count as "cannot serve" — chat falls back to
+        # Claude (RECLAW_CHAT_FALLBACK_BACKEND), skills to their `fallback:`. The
+        # earlier pins (desktop-vllm with GLM, DeepSeek or WARMIND; github-copilot
+        # with claude-sonnet-5.5 or claude-opus-5.5) are in
+        # `git log -p -- roles/reclaw/default.nix`.
+        RECLAW_PI_PROVIDER = "github-copilot";
+        # The :medium suffix is load-bearing. Without one pi takes
+        # defaultThinkingLevel from ~/.pi/agent/settings.json, which interactive
+        # sessions share: it went max on 2026-11-03 20:02 UTC and every scheduled
         # run inherited it (5-30x slower, per-skill timeouts tripped).
-        # 2026-11-14: claude-opus-5.5 at :high (same github-copilot provider), per user request.
-        # 2026-11-21: warmind-1017-native, the model pi runs interactively on
-        # this host (jcartu's abliterated DeepSeek-V4.1-Flash-1017 on ds4-native,
-        # 256K ctx). It is text-only, unlike the previous GLM/Maya pins, so
-        # Telegram photos lose image understanding until a vision model is
-        # served again. Its thinkingLevelMap supports only low/high/max; chat
-        # stays at :high rather than inheriting defaultThinkingLevel max.
-        # 2026-11-24: deepseek-v4.1-flash-native (stock DeepSeek-V4.1-Flash-1017
-        # on the same ds4-native launcher, switch-primary.sh `deepseek`). ds4-native
-        # answers any model id, so the pin chooses pi's catalog entry (window,
-        # thinkingLevelMap low/high/max, text-only), not what the GPUs serve.
-        RECLAW_PI_MODEL = "deepseek-v4.1-flash-native:high";
-        # 2026-11-21: scheduled skills run at :low (provider shared with chat).
-        # :medium does not exist for this model, and max tripped per-skill
-        # timeouts before (see 2026-11-05 above).
-        RECLAW_PI_SCHEDULED_MODEL = "deepseek-v4.1-flash-native:low";
+        # Vision-capable, so Telegram photo attachments work again (the local
+        # DeepSeek/WARMIND pins were text-only). Scheduled skills share this pin:
+        # RECLAW_PI_SCHEDULED_MODEL is unset on purpose, and its previous value
+        # named a desktop model that does not exist on this provider.
+        RECLAW_PI_MODEL = "claude-sonnet-5.5:medium";
         AUTHORIZED_USER_IDS = "5061662914";
         OBSIDIAN_VAULT_PATH = "/home/peterstorm/dev/notes/remotevault";
         TZ = "Europe/Copenhagen";

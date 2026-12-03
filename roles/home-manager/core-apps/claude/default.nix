@@ -49,9 +49,10 @@ let
   # enforced from the dotfiles.
   managedSettings = {
     # 2026-11-24: opus-5.5 at medium effort (was opus[1m]/high). This is the
-    # machine-wide Claude Code default — the reclaw service, switched back to
-    # AGENT_BACKEND=claude today, takes it for every run without a per-skill
-    # model pin.
+    # machine-wide Claude Code default — the reclaw service takes it for every
+    # run on the Claude backend that has no per-skill model pin (the chat
+    # fallback, skills declaring `backend: claude`). AGENT_BACKEND itself is
+    # pi (roles/reclaw).
     model = "claude-opus-5.5";
     effortLevel = "medium";
     autoCompactEnabled = true;
