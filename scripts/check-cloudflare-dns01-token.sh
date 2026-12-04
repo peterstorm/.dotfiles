@@ -71,26 +71,28 @@ pass=0
 fail=0
 expected=16
 
+pass_check() { # pass_check LABEL : the one place a pass is printed and counted
+  printf 'PASS  %s\n' "$1"
+  pass=$((pass + 1))
+}
+
+fail_check() { # fail_check LABEL DETAIL : the one place a failure is printed and counted
+  printf 'FAIL  %s (%s)\n' "$1" "$2"
+  fail=$((fail + 1))
+}
+
 ok() { # ok LABEL JQ-FILTER : HTTP 200 and the filter holds on the body
   if [ "$CODE" = 200 ] && printf '%s' "$BODY" | jq -e "$2" >/dev/null 2>&1; then
-    printf 'PASS  %s\n' "$1"
-    pass=$((pass + 1))
+    pass_check "$1"
   else
-    printf 'FAIL  %s (HTTP %s)\n' "$1" "${CODE:-none}"
-    fail=$((fail + 1))
+    fail_check "$1" "HTTP ${CODE:-none}"
   fi
 }
 
 denied() { # denied LABEL : an authorization refusal (401/403); a 200 or a 404 is not one
   case "$CODE" in
-    401 | 403)
-      printf 'PASS  refused: %s\n' "$1"
-      pass=$((pass + 1))
-      ;;
-    *)
-      printf 'FAIL  not refused: %s (HTTP %s)\n' "$1" "${CODE:-none}"
-      fail=$((fail + 1))
-      ;;
+    401 | 403) pass_check "refused: $1" ;;
+    *) fail_check "not refused: $1" "HTTP ${CODE:-none}" ;;
   esac
 }
 
@@ -114,6 +116,12 @@ if [ -n "$rid" ]; then
   [ "$CODE" = 200 ] \
     || echo "LEFTOVER: TXT record $rec (id $rid) was created and not deleted; remove it by hand" >&2
 else
+  # no id came back. A clear refusal (400/401/403) means nothing was created; any other answer
+  # (200 without an id, a 5xx, a timeout) may have committed the record.
+  case "$CODE" in
+    400 | 401 | 403) ;;
+    *) echo "UNCERTAIN: the TXT create for $rec answered HTTP ${CODE:-none} without a record id; if it was committed, remove it by hand" >&2 ;;
+  esac
   CODE=none
   BODY=
 fi

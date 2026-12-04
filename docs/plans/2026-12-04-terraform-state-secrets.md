@@ -95,9 +95,8 @@ syncing the new app, the Cloudflare token's permissions (dashboard), a real DNS-
 ## Steps
 
 PR 1 = branch `fix/cert-manager-dns01-secret` in its own worktree `~/.dotfiles-cert-manager-secret`.
-PR 2 = this branch,
-`fix/terraform-state-secrets`, cut from `origin/main` `6d88b4f5` (local `main` carries two
-unrelated unpushed commits — reclaw/statusline — deliberately not included).
+PR 2 = branch `fix/terraform-state-secrets`, cut from `origin/main` `6d88b4f5` (local `main` carries
+two unrelated unpushed commits — reclaw/statusline — deliberately not included).
 
 ### Phase 0 — preconditions
 
@@ -119,10 +118,12 @@ unrelated unpushed commits — reclaw/statusline — deliberately not included).
     state), so the value has to come from you.
 1.2 **[you hand over, me seal]** the token goes from you to a mode-600 file (`read -rs` in your
     terminal, so it never enters chat or argv) or, accepting that it lands in the session log,
-    straight to me. I run the README procedure ("cert-manager DNS-01 token"): the token must pass
-    `scripts/check-cloudflare-dns01-token.sh` (16 behavioural checks, fails closed) before anything
-    is sealed, the sealed file is checked without decrypting it, and the hand-over file is deleted.
-    The README is the one living copy of the procedure; a rotation re-runs it.
+    straight to me. Sealing is `scripts/seal-cloudflare-dns01-token.sh` (the README's one
+    invocation, fed from the hand-over file instead of `read -rs`): it runs the behavioural scope
+    check, fails closed, and writes the sealed file only if that passes and sops succeeds. On top
+    of that I check the sealed file without decrypting it (one recipient, only `api-token` under
+    `stringData`, no plaintext) and delete the hand-over file. The script is the one living copy
+    of the procedure; a rotation re-runs it.
 1.3 **[me]** add `k8s/argocd-homelab/cert-manager/{kustomization.yaml,secret-generator.yaml}`
     (same ksops shape as `dotslash-dev`), a row + rotation note in `k8s/argocd-homelab/README.md`.
     The directory name *is* the namespace (ApplicationSet), and a ClusterIssuer reads its secret
@@ -135,7 +136,7 @@ unrelated unpushed commits — reclaw/statusline — deliberately not included).
     (a) app Synced/Healthy with **exactly one** managed resource, the Secret
         (`kubectl -n argocd get app cert-manager -o json | jq '.status.resources | length'` → 1),
         and `kubectl -n cert-manager get secret cloudflare-dns01-token` exists;
-    (b) the same checker, run on the token read back from the cluster Secret: 16/16 — this proves
+    (b) the same checker, run on the token read back from the cluster Secret: ALL CLEAR — this proves
         ArgoCD decrypted the right value *and* that its scope is DNS Edit + Zone Read on that one
         zone (the policy itself cannot be read back, so scope is proved by behaviour);
     Rollback: delete the directory; ArgoCD prunes the Secret. Nothing depends on it yet.
@@ -149,6 +150,8 @@ unrelated unpushed commits — reclaw/statusline — deliberately not included).
     sops unset cloudflare-ids.yaml '["api_token"]'
     for k in zone_id dotslash_zone_id account_id; do sops unset cloudflare.yaml "[\"$k\"]"; done
     ```
+    The seal script finds the ids by their `zone_id` key, so neither it nor the README needs to
+    change when the file is split.
 2.2 `main.tf`: `required_version = ">= 1.10"`; sops provider `>= 1.3.0`;
     `ephemeral "sops_file" "cloudflare"` (token file) feeds only
     `provider "cloudflare" { api_token = ephemeral.sops_file.cloudflare.data["api_token"] }`;
@@ -274,9 +277,14 @@ Per phase above. Until the token is rolled (3.1) everything is reversible with `
 - A probe is valid only if it answers 403 without its permission and something else with it:
   zone-level reads that answer 403, and writes with a body no API accepts on services that
   authorize first (403 without the permission, 400 with it; nothing is ever created or changed).
-  `scripts/check-cloudflare-dns01-token.sh` has 16 of them, and its contract test goes red for six
-  mutants: the original bug, the same without the accounting guard, "any status is a refusal",
-  "a 404 is a refusal", "a 400 is a refusal", and "probes a list endpoint with a read".
+  `scripts/check-cloudflare-dns01-token.sh` has a probe for each, every one pinned by name in its
+  contract test, and `tests/cloudflare-dns01-token-mutation.sh` makes the claim that the gates can
+  be made to fail reproducible: the original bug, the same without the accounting guard, "any
+  status is a refusal", "a 404 is a refusal", "a 400 is a refusal", "probes a list endpoint with a
+  read", a deleted miscount guard, a silent ambiguous create, a silently removed probe, a record
+  that is never deleted, and (for the seal script) sealing without checking, ignoring the checker's
+  status, clobbering the previous file, leaving a `.new` file, and a fixed ids file each turn a
+  contract red.
 
 ## Not in scope (deliberate)
 

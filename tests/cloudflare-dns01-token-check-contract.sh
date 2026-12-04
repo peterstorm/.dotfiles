@@ -4,17 +4,19 @@
 #
 # The checker is a gate: a token is sealed only when it exits 0. The first version of this gate
 # had its pass/fail counters incremented inside pipeline subshells, so it always saw "0 failed"
-# and sealed a token that could also read Zero Trust Access apps and Tunnels. What makes a gate
-# trustworthy is pinned here: every unexpected access, every "refusal" that is not an
-# authorization refusal, every empty or garbage response ends in a non-zero exit and never in
-# "ALL CLEAR", and the token reaches curl through stdin only and is never printed.
+# and sealed a token whose own output showed failures. What makes a gate trustworthy is pinned
+# here: every probe is pinned by its own name (delete one and its case goes red), every
+# unexpected access, every "refusal" that is not an authorization refusal and every empty or
+# garbage response ends in a non-zero exit and never in "ALL CLEAR", a miscount fails closed, and
+# the token reaches curl through stdin only and is never printed.
 #
-# curl is replaced by a fake that records its argv and stdin and answers from a small table.
+# curl is replaced by tests/fixtures/fake-cloudflare-curl.sh, which records its argv and stdin.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHECK="${CHECK_UNDER_TEST:-$ROOT/scripts/check-cloudflare-dns01-token.sh}" # overridable so mutants can be tried
 SH_UNDER_TEST="${SH_UNDER_TEST:-sh}"
+FAKE_CURL="$ROOT/tests/fixtures/fake-cloudflare-curl.sh"
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
@@ -22,52 +24,11 @@ fail() {
 }
 
 [ -f "$CHECK" ] || fail "missing $CHECK"
+[ -x "$FAKE_CURL" ] || fail "missing or not executable: $FAKE_CURL"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 TOKEN=FAKE_not_a_cloudflare_token_0123456789 # a fixture: neutral prefix so no secret scanner can mistake it
-
-cat >"$tmp/curl" <<'FAKE'
-#!/usr/bin/env bash
-cfg=$(cat) # `-K -`: the Authorization header arrives as a config on stdin
-printf '%s\n' "$*" >>"$FAKE_ARGV"
-printf '%s\n' "$cfg" >>"$FAKE_STDIN"
-method=GET url=
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -X) method=$2; shift ;;
-    http*) url=$1 ;;
-  esac
-  shift
-done
-path=${url#*/client/v4}
-reply() { printf '%s\n%s' "$2" "$1"; } # reply STATUS BODY, as `-w '\n%{http_code}'` appends it
-deny='{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}'
-zones='{"success":true,"result":[{"name":"example.test"}]}'
-
-if [ -n "${FAKE_GARBAGE:-}" ]; then reply 502 '<html>bad gateway</html>'; exit 0; fi
-for frag in ${FAKE_NOT_FOUND:-}; do
-  case "$path" in *"$frag"*) reply 404 '{"success":false,"errors":[{"code":7003,"message":"No route"}]}'; exit 0 ;; esac
-done
-for frag in ${FAKE_BAD_REQUEST:-}; do # got past authorization, then failed validation
-  case "$path" in *"$frag"*) reply 400 '{"success":false,"errors":[{"code":1004,"message":"invalid body"}]}'; exit 0 ;; esac
-done
-for frag in ${FAKE_ALLOW:-}; do # a too-broad token: also reaches these
-  case "$path" in *"$frag"*) reply 200 '{"success":true,"result":[]}'; exit 0 ;; esac
-done
-case "$method $path" in
-  "GET /accounts/ACCT/tokens/verify") reply 200 '{"success":true,"result":{"status":"active"}}' ;;
-  "GET /zones?name=example.test") reply 200 '{"success":true,"result":[{"id":"ZONE","name":"example.test"}]}' ;;
-  "POST /zones/ZONE/dns_records")
-    if [ -n "${FAKE_NO_DNS_EDIT:-}" ]; then reply 403 "$deny"; else reply 200 '{"success":true,"result":{"id":"rec1"}}'; fi ;;
-  "DELETE /zones/ZONE/dns_records/rec1")
-    if [ -n "${FAKE_DELETE_FAILS:-}" ]; then reply 403 "$deny"; else reply 200 '{"success":true,"result":{"id":"rec1"}}'; fi ;;
-  "GET /zones/ZONE/dns_records?type=TXT&name="*) reply 200 '{"success":true,"result":[]}' ;;
-  "GET /zones?per_page=50") reply 200 "${FAKE_ZONES:-$zones}" ;;
-  *) reply 403 "$deny" ;;
-esac
-FAKE
-chmod +x "$tmp/curl"
 
 OUT=
 RC=0
@@ -77,7 +38,7 @@ run() { # run [ENV=value ...] : the checker against the fake curl, token on stdi
   : >"$tmp/argv"
   : >"$tmp/stdin"
   RC=0
-  OUT=$(printf '%s' "$TOKEN" | env CURL="$tmp/curl" FAKE_ARGV="$tmp/argv" FAKE_STDIN="$tmp/stdin" \
+  OUT=$(printf '%s' "$TOKEN" | env CURL="$FAKE_CURL" FAKE_ARGV="$tmp/argv" FAKE_STDIN="$tmp/stdin" \
     CF_API=https://api.test/client/v4 CF_ACCOUNT_ID=ACCT CF_ZONE_ID=ZONE CF_ZONE_NAME=example.test \
     CF_DENY_ZONE_ID=OTHER "$@" "$SH_UNDER_TEST" "$CHECK" 2>&1) || RC=$?
   cases=$((cases + 1))
@@ -89,6 +50,27 @@ blocked() { # blocked LABEL [ENV=value ...] : a non-zero exit, and never "ALL CL
   run "$@"
   [ "$RC" -ne 0 ] || fail "$label: the gate passed (exit 0)"$'\n'"$OUT"
   case "$OUT" in *"ALL CLEAR"*) fail "$label: printed ALL CLEAR" ;; esac
+}
+
+pinned() { # pinned VERDICT LABEL [ENV=value ...] : blocked, and that probe is the one that failed
+  verdict=$1 # "not refused: " for a refusal probe, "" for a check that must succeed
+  label=$2
+  shift 2
+  blocked "$label" "$@"
+  case "$OUT" in
+    *"FAIL  $verdict$label (HTTP"*) ;;
+    *) fail "$label was not reported by its own probe: $OUT" ;;
+  esac
+}
+
+usage_error() { # usage_error LABEL STDIN [ENV=value ...] : bad input is exit 2, never a pass
+  label=$1
+  stdin=$2
+  shift 2
+  RC=0
+  OUT=$(printf '%s' "$stdin" | env CURL="$FAKE_CURL" "$@" "$SH_UNDER_TEST" "$CHECK" 2>&1) || RC=$?
+  cases=$((cases + 1))
+  [ "$RC" -eq 2 ] || fail "$label must exit 2, got $RC"
 }
 
 # 1. A correctly scoped token passes, with every check accounted for.
@@ -107,38 +89,61 @@ if grep -E '/(access/apps|cfd_tunnel)' "$tmp/argv" | grep -qv -- '-X POST'; then
   fail "a list endpoint that answers 200 to anyone was probed with a read"
 fi
 
-# 3. Each extra the first real token had, and a few neighbours, blocks the gate and is named.
-for frag in /access/apps /cfd_tunnel /tokens /rulesets /ssl/certificate_packs \
-  /firewall/access_rules/rules /zones/OTHER; do
-  blocked "extra access to $frag" FAKE_ALLOW="$frag"
-  case "$OUT" in *"FAIL  "*) ;; *) fail "extra access to $frag was not reported as a FAIL: $OUT" ;; esac
-done
+# 3. Every refusal probe is pinned by its own name: a token that wrongly reaches that exact path
+# fails that probe and no other. Paths are exact, so /tokens cannot also hit /tokens/verify.
+pinned "not refused: " "another zone" FAKE_ALLOW_EXACT=/zones/OTHER
+pinned "not refused: " "another zone's DNS records" "FAKE_ALLOW_EXACT=/zones/OTHER/dns_records?per_page=1"
+pinned "not refused: " "DNS write in another zone" FAKE_ALLOW_EXACT=/zones/OTHER/dns_records
+pinned "not refused: " "Zero Trust Access write" FAKE_ALLOW_EXACT=/accounts/ACCT/access/apps
+pinned "not refused: " "Cloudflare Tunnel write" FAKE_ALLOW_EXACT=/accounts/ACCT/cfd_tunnel
+pinned "not refused: " "API token creation" FAKE_ALLOW_EXACT=/accounts/ACCT/tokens
+pinned "not refused: " "API token listing" FAKE_ALLOW_EXACT=/accounts/ACCT/tokens
+pinned "not refused: " "zone rulesets read" FAKE_ALLOW_EXACT=/zones/ZONE/rulesets
+pinned "not refused: " "zone ssl/certificate_packs read" FAKE_ALLOW_EXACT=/zones/ZONE/ssl/certificate_packs
+pinned "not refused: " "zone firewall/access_rules/rules read" FAKE_ALLOW_EXACT=/zones/ZONE/firewall/access_rules/rules
 
-# 4. Missing capability, a record that cannot be cleaned up, and a second visible zone.
-blocked "DNS Edit denied" FAKE_NO_DNS_EDIT=1
-blocked "delete refused" FAKE_DELETE_FAILS=1
+# 4. Every check that must succeed is pinned too.
+pinned "" "token verifies active" FAKE_VERIFY_INACTIVE=1
+pinned "" "looks up example.test by name (Zone Read)" FAKE_LOOKUP_EMPTY=1
+pinned "" "creates a TXT record (DNS Edit)" FAKE_NO_DNS_EDIT=1
+pinned "" "deletes it again" FAKE_DELETE_FAILS=1
 case "$OUT" in *LEFTOVER*) ;; *) fail "an undeletable record was not reported as LEFTOVER: $OUT" ;; esac
-blocked "a second zone visible" \
+pinned "" "leaves no record behind" FAKE_LEFTOVER=1
+pinned "" "sees only example.test in the zone list" \
   FAKE_ZONES='{"success":true,"result":[{"name":"example.test"},{"name":"other.test"}]}'
 
-# 5. A 404 is not a refusal (a typo'd endpoint must not look like a closed door); garbage fails closed.
+# 5. A create that may have committed says so; a clean refusal stays quiet (nothing was created).
+blocked "a create that answered without a record id" FAKE_NO_RECORD_ID=1
+case "$OUT" in *UNCERTAIN*) ;; *) fail "an ambiguous create was not reported as UNCERTAIN: $OUT" ;; esac
+blocked "a create that was refused" FAKE_NO_DNS_EDIT=1
+case "$OUT" in *UNCERTAIN*) fail "a clean refusal must not raise the UNCERTAIN note: $OUT" ;; esac
+
+# 6. A 404 is not a refusal (a typo'd endpoint must not look like a closed door), and neither is
+# a 400: on a write it means authorization passed and only validation failed. Garbage fails closed.
 blocked "404 where a refusal was expected" FAKE_NOT_FOUND=/cfd_tunnel
-# 400 on a write means it got past authorization and only failed validation: the permission exists.
 blocked "400 on the Access write" FAKE_BAD_REQUEST=/access/apps
 blocked "400 on the Tunnel write" FAKE_BAD_REQUEST=/cfd_tunnel
 blocked "garbage responses" FAKE_GARBAGE=1
 
-# 6. Bad input is a usage error (exit 2), not a pass.
-RC=0
-OUT=$(printf '%s' "$TOKEN" | env CURL="$tmp/curl" "$SH_UNDER_TEST" "$CHECK" 2>&1) || RC=$?
-[ "$RC" -eq 2 ] || fail "missing ids must exit 2, got $RC"
-RC=0
-OUT=$(printf '' | env CURL="$tmp/curl" CF_ACCOUNT_ID=A CF_ZONE_ID=Z CF_ZONE_NAME=z.test CF_DENY_ZONE_ID=O \
-  "$SH_UNDER_TEST" "$CHECK" 2>&1) || RC=$?
-[ "$RC" -eq 2 ] || fail "an empty token must exit 2, got $RC"
-RC=0
-OUT=$(printf 'not a token!' | env CURL="$tmp/curl" CF_ACCOUNT_ID=A CF_ZONE_ID=Z CF_ZONE_NAME=z.test CF_DENY_ZONE_ID=O \
-  "$SH_UNDER_TEST" "$CHECK" 2>&1) || RC=$?
-[ "$RC" -eq 2 ] || fail "a malformed token must exit 2, got $RC"
+# 7. The miscount guard fails closed, in both directions: copies of the checker whose expected
+# count is wrong must exit 4 with INTERNAL ERROR and never print ALL CLEAR.
+expected=$(sed -n 's/^expected=\([0-9][0-9]*\)$/\1/p' "$CHECK")
+[ -n "$expected" ] || fail "cannot find the expected count in $CHECK"
+real_check=$CHECK
+for wrong in $((expected - 1)) $((expected + 1)); do
+  sed "s/^expected=$expected\$/expected=$wrong/" "$real_check" >"$tmp/miscount.sh"
+  cmp -s "$real_check" "$tmp/miscount.sh" && fail "the miscount mutation did not apply to $real_check"
+  CHECK="$tmp/miscount.sh"
+  run
+  CHECK=$real_check
+  [ "$RC" -eq 4 ] || fail "expected=$wrong: a miscount must exit 4, got $RC"$'\n'"$OUT"
+  case "$OUT" in *"INTERNAL ERROR"*) ;; *) fail "expected=$wrong: no INTERNAL ERROR message: $OUT" ;; esac
+  case "$OUT" in *"ALL CLEAR"*) fail "expected=$wrong: a miscount printed ALL CLEAR" ;; esac
+done
+
+# 8. Bad input is a usage error (exit 2), not a pass.
+usage_error "missing ids" "$TOKEN"
+usage_error "an empty token" "" CF_ACCOUNT_ID=A CF_ZONE_ID=Z CF_ZONE_NAME=z.test CF_DENY_ZONE_ID=O
+usage_error "a malformed token" "not a token!" CF_ACCOUNT_ID=A CF_ZONE_ID=Z CF_ZONE_NAME=z.test CF_DENY_ZONE_ID=O
 
 printf 'PASS: cloudflare DNS-01 token check contract (%s runs under %s)\n' "$cases" "$SH_UNDER_TEST"
