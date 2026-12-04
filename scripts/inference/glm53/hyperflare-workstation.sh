@@ -1,7 +1,7 @@
 # shellcheck shell=bash
-# The workstation gates every Hyperflare GLM-5.3 TP2 run script passes before it
-# reserves both GPUs (run-glm53-flash-hyperflare-tp2-v16.sh, -v17.sh). Source it;
-# it defines functions only.
+# The workstation gates every Hyperflare (Flare) TP2 run script passes before it
+# reserves both GPUs (run-glm53-flash-hyperflare-tp2-v16.sh, -v17.sh, and
+# deepseek/ds41-trellismx/run-ds41-trellismx.sh). Source it; it defines functions only.
 
 # hyperflare_require_workstation SCRIPT_DIR: status 0 when desktop can host a TP2
 # profile now: the declarative GPU power limit is pinned in

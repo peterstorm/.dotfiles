@@ -34,7 +34,11 @@ qwen38/    Qwen3.8 profiles: 27B BF16 downloaders and launchers, DSpark,
            family-12 QSA kernel is non-deterministic. Existing 27B launchers remain validated rollback pins.
 deepseek/  DeepSeek-V4-Flash-0731 r18 rollback plus the source-guarded
            DeepSeek-V4-Flash-Vision-Exp r21 overlay, downloader, launcher,
-           transactional switcher, and target/fixed-K6 qualification probes.
+           transactional switcher, and target/fixed-K6 qualification probes;
+           ds41-1017-native/ (the warmind and deepseek primaries); and
+           ds41-trellismx/, a test profile serving brandonmusic's prepared
+           DeepSeek-V4.1-Flash TrellisMX 2.25 bpw Flare package (TP2, disk
+           Engram) with its own pinned runner through the Hyperflare switch.
 glm53/     GLM-5.3-Flash profiles: immutable NVFP4 and EXL3 K4 checkpoints,
            digest-pinned custom vLLM SM120 images, a multimodal 262K NVFP4 TP2
            profile, a conservative 128K/C1 EXL3 rollback, an upstream-aligned
