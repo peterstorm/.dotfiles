@@ -11,6 +11,9 @@
 #   2. Terraform never declares a Kubernetes Secret: secrets reach the cluster through ksops.
 #   3. Terraform >= 1.10 and the sops provider >= 1.3.0 are required, in the constraints and in the
 #      lock file, so "ephemeral is available" is a constraint and not a hope.
+#   6. (static) The Secret the ClusterIssuer names is the one the seal script produces and ksops
+#      delivers: name, key and namespace. Terraform no longer declares it, so this is the only thing
+#      tying the two tools together.
 # State checks (skipped, visibly, when there is no state: it is untracked and lives only on the host
 # that runs terraform; point TF_STATE_DIR at it from anywhere else):
 #   4. In the live state, secret-looking attributes, outputs and resource types are a closed, reviewed
@@ -18,7 +21,9 @@
 #      to record them). A new one fails. A managed Kubernetes Secret, or the decrypted contents of a
 #      data "sops_file" that are not identifiers, fail too.
 #   5. No value read from an ephemeral sops file appears in ANY terraform.tfstate* file, backups
-#      included. This one needs the age key and is skipped, visibly, without it.
+#      included. Anything that would make this search nothing (a missing or key-less file, a
+#      decrypt that fails for any reason but "no usable age key", a search that errors) is a
+#      violation; the only skip is a visible "no usable age key".
 #
 # Every violation is reported (not just the first), as names and paths: never a value.
 #
@@ -37,6 +42,9 @@ MIN_SOPS_PROVIDER=1.3.0
 # <resource type>.<attribute path, list indexes dropped>. The one residual in the plan (finding 3).
 ALLOWED_STATE_SECRETS='cloudflare_zero_trust_access_service_token.client_secret'
 ALLOWED_OUTPUT_SECRETS='output.ssh_access_client_secrets output.vllm_access_client_secret'
+# The one definition of an identifier KEY in a sops file (zone_id, account_id): the static check
+# greps with it and the state check receives it as a jq argument.
+ID_KEY_RE='_id$'
 
 failures=0
 skipped=0
@@ -62,16 +70,24 @@ command -v jq >/dev/null 2>&1 || { echo "FAIL: this test needs jq" >&2; exit 1; 
 
 # --- pure helpers: text in, facts out -----------------------------------------------------------
 
-# The sops_file blocks of one .tf file, as "<data|ephemeral><TAB><name><TAB><source_file>".
+# The sops_file blocks of one .tf file, as "<data|ephemeral><TAB><name><TAB><source_file>". A block
+# whose source_file cannot be read is still printed, with an empty one, so it fails loudly and never
+# vanishes; the one-line form `data "sops_file" "x" { source_file = "..." }` is read too.
 sops_blocks() {
   awk '
+    function flush() { if (inblock && !seen) print kind "\t" name "\t"; inblock = 0 }
+    function source_of(line) { sub(/^[^"]*"/, "", line); sub(/".*$/, "", line); return line }
     /^[[:space:]]*(data|ephemeral)[[:space:]]+"sops_file"[[:space:]]+"[^"]+"[[:space:]]*\{/ {
-      kind = $1; name = $3; gsub(/"/, "", name); inblock = 1; next
+      flush()
+      kind = $1; name = $3; gsub(/"/, "", name); inblock = 1; seen = 0
+      rest = $0; sub(/^[^{]*\{/, "", rest)
+      if (rest ~ /source_file[[:space:]]*=/) { print kind "\t" name "\t" source_of(rest); seen = 1 }
+      if (rest ~ /\}[[:space:]]*$/) flush()
+      next
     }
-    inblock && /^[[:space:]]*source_file[[:space:]]*=/ {
-      s = $0; sub(/^[^"]*"/, "", s); sub(/".*$/, "", s); print kind "\t" name "\t" s; next
-    }
-    inblock && /^[[:space:]]*\}/ { inblock = 0 }
+    inblock && /^[[:space:]]*source_file[[:space:]]*=/ { print kind "\t" name "\t" source_of($0); seen = 1; next }
+    inblock && /^[[:space:]]*\}/ { flush() }
+    END { flush() }
   ' "$1"
 }
 
@@ -127,7 +143,11 @@ resolve() { # SOURCE_FILE TF_FILE
 # keys of a data "sops_file". Values are never emitted.
 STATE_FACTS='
   def secretish: test("secret|token|passw|private_key|api_key|credential|auth_key|bearer"; "i");
-  def idlike: test("_ids?$"; "i");
+  # Provider attribute names vary (token_id, client_ids, ...): this only EXCUSES a name that merely
+  # looks secret. It is deliberately a looser rule than the one for the keys of a sops file below.
+  def idattr: test("_ids?$"; "i");
+  # The keys of a sops file: the one definition of an identifier in this contract (ID_KEY_RE).
+  def idkey: test($id_key_re);
   def holder: test("secret|passw|private_key|credential"; "i");
   def address: (if .module then .module + "." else "" end) + (if .mode == "data" then "data." else "" end) + .type + "." + .name;
   (
@@ -140,19 +160,19 @@ STATE_FACTS='
               ( $a | paths(type == "string") as $p
                 | select(getpath($p) | length > 0)
                 | ($p | map(select(type == "string"))) as $names
-                | select(($names | last) as $n | ($n | secretish) and (($n | idlike) | not))
+                | select(($names | last) as $n | ($n | secretish) and (($n | idattr) | not))
                 | ["secret", ($r.type + "." + ($names | join("."))), $addr] ),
               ( select($r.type == "kubectl_manifest" and $a.kind == "Secret")
                 | ["manifest", (($a.namespace // "-") + "/" + ($a.name // "-")), $addr] ),
               ( select($r.type == "sops_file" and $r.mode == "data")
-                | ($a.data // {} | keys | map(select(idlike | not))) as $keys
+                | ($a.data // {} | keys | map(select(idkey | not))) as $keys
                 | select($keys | length > 0) | ["sopsdata", ($keys | join(",")), $addr] )
             )
         )
       )
   ),
   ( (.outputs // {}) | to_entries[]
-    | select((.key | secretish) and ((.key | idlike) | not))
+    | select((.key | secretish) and ((.key | idattr) | not))
     | select((.value.value | tostring | length) > 0)
     | ["output", ("output." + .key), "-"] )
   | @tsv
@@ -170,6 +190,10 @@ for f in $tf_files; do
   while IFS="$tab" read -r kind name src; do
     [ -n "$kind" ] || continue
     blocks=$((blocks + 1))
+    if [ -z "$src" ]; then
+      bad "$kind \"sops_file\" \"$name\" (${f#"$ROOT"/}) has no source_file the contract can read"
+      continue
+    fi
     if ! path="$(resolve "$src" "$f")"; then
       bad "$kind \"sops_file\" \"$name\" (${f#"$ROOT"/}): cannot resolve source_file \"$src\""
       continue
@@ -188,7 +212,7 @@ for f in $tf_files; do
       *.yaml | *.yml) ;;
       *) bad "data \"sops_file\" \"$name\" reads $rel: only YAML sops files can have their keys listed"; continue ;;
     esac
-    secrets="$(key_names "$path" | grep -vE '_id$' | paste -sd' ' - || true)"
+    secrets="$(key_names "$path" | grep -vE "$ID_KEY_RE" | paste -sd' ' - || true)"
     if [ -n "$secrets" ]; then
       bad "data \"sops_file\" \"$name\" reads $rel non-ephemerally, but it holds non-identifier keys: $secrets (read secrets with ephemeral \"sops_file\": Terraform persists every data-source result)"
     fi
@@ -223,6 +247,48 @@ if [ -z "$locked" ] || ! at_least "$locked" "$MIN_SOPS_PROVIDER"; then
   bad ".terraform.lock.hcl pins the sops provider at \"${locked:-<none>}\", below $MIN_SOPS_PROVIDER"
 fi
 
+# --- static check 6: the Secret the ClusterIssuer names is the one ksops delivers --------------------
+
+# Terraform no longer declares the DNS-01 Secret, so its name is a contract between two tools that
+# nothing else ties together: the ClusterIssuer (Terraform) and the Secret the seal script produces
+# for the ArgoCD app cert-manager. ksops encrypts the whole manifest, so the script's template is the
+# one plaintext definition. A rename on either side breaks ACME DNS-01 at runtime and nowhere else.
+ISSUER_TF="$TF_DIR/cert-manager-issuer/main.tf"
+CHART_TF="$TF_DIR/helm-cert-manager/main.tf"
+SEAL_SCRIPT="$ROOT/scripts/seal-cloudflare-dns01-token.sh"
+KSOPS_SECRET="$ROOT/k8s/argocd-homelab/cert-manager/secrets.enc.yaml"
+
+issuer_ref() { # FIELD: `name` or `key` inside the issuer's apiTokenSecretRef block
+  awk -v f="$1" '
+    /apiTokenSecretRef[[:space:]]*=[[:space:]]*\{/ { inb = 1; next }
+    inb && $0 ~ ("^[[:space:]]*" f "[[:space:]]*=") { s = $0; sub(/^[^"]*"/, "", s); sub(/".*$/, "", s); print s; exit }
+    inb && /^[[:space:]]*\}/ { exit }
+  ' "$ISSUER_TF" 2>/dev/null
+}
+
+issuer_name="$(issuer_ref name)"
+issuer_key="$(issuer_ref key)"
+template="$(grep -m1 'apiVersion:"v1",kind:"Secret"' "$SEAL_SCRIPT" 2>/dev/null || true)"
+seal_name="$(printf '%s' "$template" | sed -n 's/.*metadata:{name:"\([^"]*\)".*/\1/p')"
+seal_ns="$(printf '%s' "$template" | sed -n 's/.*metadata:{name:"[^"]*",namespace:"\([^"]*\)".*/\1/p')"
+seal_key="$(printf '%s' "$template" | sed -n 's/.*stringData:{"\([^"]*\)".*/\1/p')"
+chart_ns="$(sed -n 's/^[[:space:]]*namespace[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CHART_TF" 2>/dev/null | head -n 1)"
+
+if [ -z "$issuer_name" ] || [ -z "$issuer_key" ]; then
+  bad "cannot read apiTokenSecretRef (name, key) from ${ISSUER_TF#"$ROOT"/}"
+elif [ -z "$seal_name" ] || [ -z "$seal_ns" ] || [ -z "$seal_key" ]; then
+  bad "cannot read the Secret template (name, namespace, key) from ${SEAL_SCRIPT#"$ROOT"/}"
+else
+  [ "$issuer_name" = "$seal_name" ] \
+    || bad "the ClusterIssuer names Secret \"$issuer_name\" but ${SEAL_SCRIPT#"$ROOT"/} seals \"$seal_name\": DNS-01 issuance would fail at runtime"
+  [ "$issuer_key" = "$seal_key" ] \
+    || bad "the ClusterIssuer reads key \"$issuer_key\" but ${SEAL_SCRIPT#"$ROOT"/} seals key \"$seal_key\""
+  { [ -n "$chart_ns" ] && [ "$seal_ns" = "$chart_ns" ]; } \
+    || bad "the Secret is sealed into namespace \"$seal_ns\" but the cert-manager release runs in \"${chart_ns:-<unreadable>}\": a ClusterIssuer reads its Secret from the controller's namespace"
+fi
+[ -f "$KSOPS_SECRET" ] \
+  || bad "k8s/argocd-homelab/cert-manager has no secrets.enc.yaml, so nothing delivers the Secret the ClusterIssuer names"
+
 # --- state checks 4-5 ---------------------------------------------------------------------------
 
 live="$STATE_DIR/terraform.tfstate"
@@ -232,7 +298,7 @@ if [ ! -f "$live" ]; then
   skip "no terraform.tfstate in $STATE_DIR (state is untracked and lives on the host that runs terraform; set TF_STATE_DIR): checks 4 and 5 not run"
 else
   # 4. the live state: closed allow-lists, no Secret, no decrypted non-identifier data.
-  if ! jq -r "$STATE_FACTS" "$live" > "$tmp/facts" 2> "$tmp/jq.err"; then
+  if ! jq -r --arg id_key_re "$ID_KEY_RE" "$STATE_FACTS" "$live" > "$tmp/facts" 2> "$tmp/jq.err"; then
     bad "cannot read $live as Terraform state: $(head -n 1 "$tmp/jq.err")"
   else
     printf '%s %s\n' "$ALLOWED_STATE_SECRETS" "$ALLOWED_OUTPUT_SECRETS" | tr ' ' '\n' > "$tmp/allowed"
@@ -262,25 +328,47 @@ else
     while IFS= read -r file; do
       [ -n "$file" ] || continue
       rel="${file#"$ROOT"/}"
+      if [ ! -f "$file" ]; then
+        bad "ephemeral \"sops_file\" reads $rel, which does not exist, so none of its values can be searched for in state"
+        continue
+      fi
+      keys="$(key_names "$file")"
+      if [ -z "$keys" ]; then
+        bad "$rel lists no top-level keys (only YAML sops files with plain top-level keys are supported), so none of its values can be searched for in state"
+        continue
+      fi
       if ! command -v sops >/dev/null 2>&1; then
         skip "sops is not installed, so the values in $rel were not searched for in state"
         continue
       fi
-      for key in $(key_names "$file"); do
-        if ! val="$(sops -d --extract "[\"$key\"]" "$file" 2>/dev/null)"; then
-          skip "cannot decrypt \"$key\" of $rel here (no age key?): its value was not searched for in state"
+      for key in $keys; do
+        rc=0
+        val="$(sops -d --extract "[\"$key\"]" "$file" 2>"$tmp/sops.err")" || rc=$?
+        case "$rc" in
+          0) ;;
+          128) skip "no usable age key for $rel here, so its values were not searched for in state"; break ;;
+          *) bad "cannot decrypt \"$key\" of $rel (sops exit $rc): $(head -n 1 "$tmp/sops.err")"; continue ;;
+        esac
+        # The value lives only in this shell variable and in pipes (printf is a builtin): never in
+        # argv, never on disk. A line is a pattern, plain and JSON-escaped, so a multi-line value or
+        # one with quotes or backslashes is found as it is written into state.
+        if ! pats="$(printf '%s\n' "$val" | jq -Rr 'select(length >= 8) | ., (@json | .[1:-1])')"; then
+          bad "jq could not prepare the search for \"$key\" of $rel"
           continue
         fi
-        if [ "${#val}" -lt 8 ]; then
-          echo "NOTE: \"$key\" of $rel is shorter than 8 characters, too short to search for without false hits"
+        if [ -z "$pats" ]; then
+          echo "NOTE: no line of \"$key\" of $rel is 8 characters or longer, too short to search for without false hits"
           continue
         fi
         for s in $states; do
-          if printf '%s\n' "$val" | jq -Rr 'select(length >= 8) | ., (@json | .[1:-1])' | grep -qF -f - -- "$s"; then
-            bad "${s#"$ROOT"/} contains the value of \"$key\" from $rel: an ephemeral secret reached state (roll that secret, then delete this file)"
-          fi
+          rc=0
+          printf '%s\n' "$pats" | grep -qF -f - -- "$s" || rc=$?
+          case "$rc" in
+            0) bad "${s#"$ROOT"/} contains the value of \"$key\" from $rel: an ephemeral secret reached state (roll that secret, then delete this file)" ;;
+            1) ;;
+            *) bad "cannot search ${s#"$ROOT"/} for the value of \"$key\" from $rel (grep exit $rc)" ;;
+          esac
         done
-        val=""
       done
     done < "$tmp/ephemeral"
   fi

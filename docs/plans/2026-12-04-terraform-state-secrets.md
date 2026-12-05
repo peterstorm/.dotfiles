@@ -63,6 +63,9 @@ Invariants — each enforced by `tests/terraform-secrets-contract.sh`:
 4. Secret-looking attributes in state are a closed, reviewed allow-list (today: the two Access
    `client_secret`s). A new one fails the test.
 5. No value from an ephemerally-read sops file appears in any `terraform.tfstate*`.
+6. The Secret the ClusterIssuer names (name, key and the controller's namespace) is the one the seal
+   script produces and ksops delivers. Terraform no longer declares it, so this is the only thing
+   tying the two tools together: a rename on either side fails DNS-01 at runtime and nowhere else.
 
 cert-manager's token is `Zone:DNS:Edit` + `Zone:Zone:Read` on the single zone `peterstorm.io`.
 The Terraform token never leaves the Terraform provider block.
@@ -166,17 +169,22 @@ two unrelated unpushed commits — reclaw/statusline — deliberately not includ
     "cloudflare-dns01-token"`; drop the `depends_on`. Plain deletion destroys the old in-cluster
     Secret, which is the point — no `removed {}` block needed because the name changed.
 2.4 `tests/terraform-secrets-contract.sh` (POSIX sh, so it runs under dash too; house style: a
-    closing `PASS:` line): static — invariants 1–3 (key *names* in sops files are plaintext, so no
-    decrypt needed); state — invariants 4–5, skipped with a visible `SKIP:` when there is no state
-    file or no age key (`STRICT=1` turns a skip into a failure). Every violation is reported, as
-    names and paths, never values. Invariant 4 also rejects a managed Kubernetes Secret in state,
-    the decrypted non-identifier keys of a `data "sops_file"`, and a resource type that exists to
-    hold a secret (a `random_password` keeps its secret under the harmless name `result`, which a
-    name match alone would miss). `tests/terraform-secrets-mutation.sh` makes "it can fail"
-    reproducible: a clean fixture built from the real `.tf` files and a throwaway age key, then one
-    mutant per violation class (and visible skips) that must go red with the right message, and
-    controls that must stay green. The runner was attacked too: contracts deliberately weakened in
-    five ways are each caught.
+    closing `PASS:` line): static — invariants 1–3 and 6 (key *names* in sops files are plaintext,
+    so no decrypt needed); state — invariants 4–5, skipped with a visible `SKIP:` when there is no
+    state file (`STRICT=1` turns any skip into a failure). Every violation is reported, as names and
+    paths, never values. Invariant 4 also rejects a managed Kubernetes Secret in state, the decrypted
+    non-identifier keys of a `data "sops_file"`, and a resource type that exists to hold a secret (a
+    `random_password` keeps its secret under the harmless name `result`, which a name match alone
+    would miss). Nothing may make invariant 5 quietly search nothing: a missing or key-less
+    ephemeral file, a decrypt that fails for any reason but "no usable age key" (sops exit 128, the
+    one visible skip; a corrupt file is exit 51 and a violation), and a search that errors are all
+    failures. An identifier key has one definition (the `_id` suffix) shared by the grep and the jq.
+    `tests/terraform-secrets-mutation.sh` makes "it can fail" reproducible: a clean fixture built from
+    the real `.tf` files and a throwaway age key, then one mutant per violation class (and visible
+    skips) that must go red with the right message, and controls that must stay green. The runner
+    was attacked too: contracts deliberately weakened (the JSON-escaping branch dropped, a search
+    error ignored, a corrupt file skipped, only the first key or line searched, the namespace
+    comparison removed, ...) are each caught.
 2.5 Docs: `k8s/README.md` prerequisites (two files; the "no secret enters state" rule; how to run
     the contract test); `secrets/README.md` layout; vault note
     `homelab/k8s/k8s-cilium-argocd-architecture` — generalize "The age key must not enter

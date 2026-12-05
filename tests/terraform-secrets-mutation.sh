@@ -17,6 +17,7 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 CONTRACT="${CONTRACT_UNDER_TEST:-$ROOT/tests/terraform-secrets-contract.sh}"
 SH="${SH_UNDER_TEST:-sh}"
 TOKEN='fixture-api-token-7Qx2LmPz9RvKd4Wc'
+ESCAPED='quote"back\slash-fixture-9X'
 
 fail() {
   echo "FAIL: $*" >&2
@@ -39,7 +40,9 @@ seal() { # seal FILE: the YAML on stdin, encrypted to the throwaway key, written
   sops --encrypt --age "$pub" --input-type yaml --output-type yaml --filename-override "$1" /dev/stdin > "$1"
 }
 
-tree_sum() { (cd "$1" && find . -type f | sort | xargs cksum | cksum); }
+tree_sum() { # a fingerprint of a tree: its file names and their contents (an unreadable file still counts by name)
+  (cd "$1" && { find . -type f | sort; find . -type f | sort | xargs cksum 2>/dev/null; } | cksum)
+}
 
 # --- the clean fixture ----------------------------------------------------------------------------
 
@@ -49,6 +52,11 @@ mkdir -p "$clean/repo/k8s/terraform-homelab" "$clean/repo/secrets/hosts/homelab"
   | (cd "$clean/repo/k8s/terraform-homelab" && tar xf -)
 printf 'api_token: %s\n' "$TOKEN" | seal "$clean/repo/secrets/hosts/homelab/cloudflare.yaml"
 printf 'zone_id: z1\ndotslash_zone_id: z2\naccount_id: a1\n' | seal "$clean/repo/secrets/hosts/homelab/cloudflare-ids.yaml"
+# What the Terraform/ksops cross-check reads: the seal script (the one plaintext definition of the
+# Secret) and the ksops file, which only has to exist (the contract never decrypts it).
+mkdir -p "$clean/repo/scripts" "$clean/repo/k8s/argocd-homelab/cert-manager"
+cp "$ROOT/scripts/seal-cloudflare-dns01-token.sh" "$clean/repo/scripts/"
+echo placeholder > "$clean/repo/k8s/argocd-homelab/cert-manager/secrets.enc.yaml"
 
 # Shaped like the real state: the allowed Access client secrets and outputs, a token_id and client
 # ids (identifiers that merely look secret), the ids data source, and a ClusterIssuer.
@@ -131,6 +139,11 @@ state() { echo "$1/state/terraform.tfstate"; }
 state_edit() { # state_edit DIR 'jq filter'
   jq "$2" "$(state "$1")" > "$1/state/next" && mv "$1/state/next" "$(state "$1")"
 }
+sed_edit() { # sed_edit FILE sed-args...: edit a fixture file in place (no sed -i: not portable)
+  file=$1
+  shift
+  sed "$@" "$file" > "$file.next" && mv "$file.next" "$file"
+}
 
 # 1. Terraform reads a sops file non-ephemerally only if every key in it is an identifier.
 m_data_over_token_file() { printf '\ndata "sops_file" "token" {\n  source_file = "../../secrets/hosts/homelab/cloudflare.yaml"\n}\n' >> "$(tf "$1")/main.tf"; }
@@ -142,11 +155,22 @@ mutant secret-key-in-the-ids-file m_secret_key_in_ids_file 'non-identifier keys:
 m_missing_ids_file() { rm "$1/repo/secrets/hosts/homelab/cloudflare-ids.yaml"; }
 mutant data-source-file-missing m_missing_ids_file 'which does not exist'
 
-m_unresolvable_path() { sed 's#"../../secrets/hosts/homelab/cloudflare-ids.yaml"#"${var.dir}/cloudflare-ids.yaml"#' "$(tf "$1")/main.tf" > "$1/next" && mv "$1/next" "$(tf "$1")/main.tf"; }
+m_unresolvable_path() { sed_edit "$(tf "$1")/main.tf" 's#"../../secrets/hosts/homelab/cloudflare-ids.yaml"#"${var.dir}/cloudflare-ids.yaml"#'; }
 mutant source-file-cannot-be-resolved m_unresolvable_path 'cannot resolve source_file'
 
-m_no_sops_block() { sed 's/"sops_file"/"sops_other"/g' "$(tf "$1")/main.tf" > "$1/next" && mv "$1/next" "$(tf "$1")/main.tf"; }
+m_no_sops_block() { sed_edit "$(tf "$1")/main.tf" 's/"sops_file"/"sops_other"/g'; }
 mutant parser-finds-no-sops-block m_no_sops_block 'found no sops_file block'
+
+# The parser reads the one-line form too, and a block it cannot read fails instead of vanishing.
+m_one_line_data_block() { printf '\ndata "sops_file" "t" { source_file = "../../secrets/hosts/homelab/cloudflare.yaml" }\n' >> "$(tf "$1")/main.tf"; }
+mutant one-line-data-block-over-the-token-file m_one_line_data_block 'non-identifier keys: api_token'
+
+m_block_without_source() { printf '\ndata "sops_file" "t" {\n}\n' >> "$(tf "$1")/main.tf"; }
+mutant sops-block-without-a-source-file m_block_without_source 'has no source_file the contract can read'
+
+# One definition of an identifier key (`_id` at the end): a plural is not one, in the file or in state.
+m_plural_id_key() { printf 'zone_ids: z1\ndotslash_zone_id: z2\naccount_id: a1\n' | seal "$1/repo/secrets/hosts/homelab/cloudflare-ids.yaml"; }
+mutant plural-id-key-in-the-ids-file m_plural_id_key 'non-identifier keys: zone_ids'
 
 # 2. Terraform never declares a Kubernetes Secret.
 m_kind_secret_tf() { printf '\nresource "kubectl_manifest" "s" {\n  yaml_body = yamlencode({\n    kind = "Secret"\n  })\n}\n' >> "$(tf "$1")/cert-manager-issuer/main.tf"; }
@@ -159,16 +183,16 @@ m_kind_secret_yaml() { printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: 
 mutant kind-secret-in-a-yaml-manifest m_kind_secret_yaml 'declares a Kubernetes Secret'
 
 # 3. The version floors, in the constraints and in the lock file.
-m_old_terraform() { sed 's/required_version = ">= 1.10"/required_version = ">= 1.0"/' "$(tf "$1")/main.tf" > "$1/next" && mv "$1/next" "$(tf "$1")/main.tf"; }
+m_old_terraform() { sed_edit "$(tf "$1")/main.tf" 's/required_version = ">= 1.10"/required_version = ">= 1.0"/'; }
 mutant terraform-floor-lowered m_old_terraform 'admits Terraform below 1.10'
 
-m_no_terraform_floor() { sed '/required_version/d' "$(tf "$1")/main.tf" > "$1/next" && mv "$1/next" "$(tf "$1")/main.tf"; }
+m_no_terraform_floor() { sed_edit "$(tf "$1")/main.tf" '/required_version/d'; }
 mutant terraform-floor-removed m_no_terraform_floor 'required_version "<none>"'
 
-m_old_sops_provider() { sed 's/version = ">= 1.3.0"/version = ">= 1.0"/' "$(tf "$1")/main.tf" > "$1/next" && mv "$1/next" "$(tf "$1")/main.tf"; }
+m_old_sops_provider() { sed_edit "$(tf "$1")/main.tf" 's/version = ">= 1.3.0"/version = ">= 1.0"/'; }
 mutant sops-provider-floor-lowered m_old_sops_provider 'admits versions below 1.3.0'
 
-m_old_lock() { sed '/carlpett\/sops/,/^}/ s/version\([[:space:]]*\)= "[0-9.]*"/version\1= "1.2.0"/' "$(tf "$1")/.terraform.lock.hcl" > "$1/next" && mv "$1/next" "$(tf "$1")/.terraform.lock.hcl"; }
+m_old_lock() { sed_edit "$(tf "$1")/.terraform.lock.hcl" '/carlpett\/sops/,/^}/ s/version\([[:space:]]*\)= "[0-9.]*"/version\1= "1.2.0"/'; }
 mutant lock-file-pins-an-old-sops-provider m_old_lock 'pins the sops provider at "1.2.0"'
 
 # 4. The live state: closed allow-lists, no Secret, no decrypted non-identifier data.
@@ -187,6 +211,9 @@ mutant kubernetes-secret-in-state m_secret_manifest_in_state 'records a Kubernet
 m_decrypted_data_in_state() { state_edit "$1" '.resources += [{"mode":"data","type":"sops_file","name":"cloudflare","provider":"p","instances":[{"attributes":{"id":"-","data":{"api_token":"zzzzzzzzzzzz"},"raw":"x"}}]}]'; }
 mutant decrypted-token-file-in-state m_decrypted_data_in_state 'persists decrypted non-identifier keys of a data "sops_file": api_token'
 
+m_plural_id_key_in_state() { state_edit "$1" '.resources += [{"mode":"data","type":"sops_file","name":"x","provider":"p","instances":[{"attributes":{"id":"-","data":{"zone_ids":"z1"}}}]}]'; }
+mutant plural-id-key-in-a-persisted-data-source m_plural_id_key_in_state 'persists decrypted non-identifier keys of a data "sops_file": zone_ids'
+
 # 5. No value of an ephemeral sops file in any state file, whatever the attribute is called.
 m_token_in_live_state() { state_edit "$1" ".resources += [{\"mode\":\"managed\",\"type\":\"kubectl_manifest\",\"name\":\"x\",\"provider\":\"p\",\"instances\":[{\"attributes\":{\"kind\":\"ConfigMap\",\"yaml_body\":\"data: $TOKEN\"}}]}]"; }
 mutant token-hidden-under-an-innocent-name m_token_in_live_state 'terraform.tfstate contains the value of "api_token"'
@@ -197,6 +224,85 @@ mutant token-in-the-backup m_token_in_backup 'terraform.tfstate.backup contains 
 m_token_in_snapshot() { printf '{"stale":"%s"}\n' "$TOKEN" > "$1/state/terraform.tfstate.pre-something-20261204"; }
 mutant token-in-a-snapshot m_token_in_snapshot 'terraform.tfstate.pre-something-20261204 contains the value of "api_token"'
 
+# Check 5 may never search nothing without saying so.
+secrets_file() { echo "$1/repo/secrets/hosts/homelab/cloudflare.yaml"; }
+
+m_ephemeral_file_missing() { rm "$(secrets_file "$1")"; }
+mutant ephemeral-file-missing m_ephemeral_file_missing 'which does not exist, so none of its values can be searched'
+
+m_ephemeral_file_without_keys() {
+  printf '{"api_token": "%s"}\n' "$TOKEN" \
+    | sops --encrypt --age "$pub" --input-type json --output-type json --filename-override "$(secrets_file "$1")" /dev/stdin > "$1/next" \
+    && mv "$1/next" "$(secrets_file "$1")"
+  printf '{"stale":"%s"}\n' "$TOKEN" > "$1/state/terraform.tfstate.backup"
+}
+mutant ephemeral-file-with-no-top-level-keys m_ephemeral_file_without_keys 'lists no top-level keys'
+
+m_unreadable_snapshot() { printf '{"stale":"x"}\n' > "$1/state/terraform.tfstate.old"; chmod 000 "$1/state/terraform.tfstate.old"; }
+if [ "$(id -u)" = 0 ]; then
+  echo "NOTE: running as root, which can read any file, so mutant unreadable-state-snapshot was not run"
+else
+  mutant unreadable-state-snapshot m_unreadable_snapshot '(grep exit 2)'
+fi
+
+m_corrupt_secrets_file() { sed_edit "$(secrets_file "$1")" 's/^\([[:space:]]*mac: \).*/\1ENC[AES256_GCM,data:AAAA,iv:BBBB,tag:CCCC,type:str]/'; }
+fresh corrupt-secrets-file
+m_corrupt_secrets_file "$work"
+changed corrupt-secrets-file
+run_contract "$work" STRICT=0
+[ "$status" -ne 0 ] || fail "a corrupt secrets file must fail even without STRICT, not skip: $out"
+printf '%s\n' "$out" | grep -qF -- 'cannot decrypt "api_token" of secrets/hosts/homelab/cloudflare.yaml (sops exit' \
+  || fail "a corrupt secrets file was caught, but not for the right reason: $out"
+killed=$((killed + 1))
+
+# The search itself: a value written into state in escaped form, a second key of the file, and one
+# line of a multi-line value. The escaped form is found only through the JSON-escaping branch.
+m_escaped_value_in_backup() {
+  jq -n --arg v "$ESCAPED" '{api_token: $v}' | seal "$(secrets_file "$1")"
+  jq -n --arg v "$ESCAPED" '{stale: $v}' > "$1/state/terraform.tfstate.backup"
+}
+mutant value-with-quote-and-backslash-in-the-backup m_escaped_value_in_backup 'terraform.tfstate.backup contains the value of "api_token"'
+
+m_second_key_leaks() {
+  printf 'api_token: %s\nother_secret: %s\n' "$TOKEN" 'second-secret-fixture-Zk3Vb8Nq' | seal "$(secrets_file "$1")"
+  printf '{"stale":"second-secret-fixture-Zk3Vb8Nq"}\n' > "$1/state/terraform.tfstate.backup"
+}
+mutant second-key-of-the-ephemeral-file-leaks m_second_key_leaks 'contains the value of "other_secret"'
+
+m_one_line_of_a_multiline_value_leaks() {
+  printf 'api_token: |\n  first-line-fixture-aaaaaaaa\n  second-line-fixture-bbbbbbbb\n' | seal "$(secrets_file "$1")"
+  printf '{"stale":"second-line-fixture-bbbbbbbb"}\n' > "$1/state/terraform.tfstate.backup"
+}
+mutant one-line-of-a-multi-line-value-leaks m_one_line_of_a_multiline_value_leaks 'contains the value of "api_token"'
+
+# 6. The Secret the ClusterIssuer names is the one the seal script produces and ksops delivers.
+issuer_tf() { echo "$(tf "$1")/cert-manager-issuer/main.tf"; }
+seal_script() { echo "$1/repo/scripts/seal-cloudflare-dns01-token.sh"; }
+
+m_issuer_renamed() { sed_edit "$(issuer_tf "$1")" 's/"cloudflare-dns01-token"/"cloudflare-renamed-token"/'; }
+mutant issuer-names-another-secret m_issuer_renamed 'the ClusterIssuer names Secret "cloudflare-renamed-token"'
+
+m_issuer_key_renamed() { sed_edit "$(issuer_tf "$1")" 's/key  = "api-token"/key  = "token"/'; }
+mutant issuer-reads-another-key m_issuer_key_renamed 'the ClusterIssuer reads key "token"'
+
+m_seal_script_renamed() { sed_edit "$(seal_script "$1")" 's/name:"cloudflare-dns01-token"/name:"cloudflare-renamed-token"/'; }
+mutant seal-script-seals-another-name m_seal_script_renamed 'seals "cloudflare-renamed-token"'
+
+m_seal_namespace() { sed_edit "$(seal_script "$1")" 's/namespace:"cert-manager"/namespace:"elsewhere"/'; }
+mutant secret-sealed-into-another-namespace m_seal_namespace 'sealed into namespace "elsewhere"'
+
+m_chart_namespace() { sed_edit "$(tf "$1")/helm-cert-manager/main.tf" 's/^\([[:space:]]*namespace[[:space:]]*=[[:space:]]*\)"cert-manager"/\1"elsewhere"/'; }
+mutant cert-manager-release-in-another-namespace m_chart_namespace 'the cert-manager release runs in "elsewhere"'
+
+m_ksops_file_missing() { rm "$1/repo/k8s/argocd-homelab/cert-manager/secrets.enc.yaml"; }
+mutant nothing-delivers-the-secret m_ksops_file_missing 'has no secrets.enc.yaml'
+
+m_seal_template_unreadable() { sed_edit "$(seal_script "$1")" 's/apiVersion:"v1",kind:"Secret"/apiVersion:"v1",kind:"Thing"/'; }
+mutant seal-template-changed-shape m_seal_template_unreadable 'cannot read the Secret template'
+
+m_issuer_ref_unreadable() { sed_edit "$(issuer_tf "$1")" 's/apiTokenSecretRef/apiTokenRef/'; }
+mutant issuer-reference-changed-shape m_issuer_ref_unreadable 'cannot read apiTokenSecretRef'
+
 # Controls: these must stay green.
 c_second_access_token() { state_edit "$1" '.resources += [{"module":"module.cloudflare","mode":"managed","type":"cloudflare_zero_trust_access_service_token","name":"ssh","provider":"p","instances":[{"attributes":{"id":"t2","client_id":"c2","client_secret":"client-secret-ssh-0001"}}]}]'; }
 control another-access-client-secret c_second_access_token
@@ -206,6 +312,9 @@ control identifiers-that-merely-look-secret c_identifier_that_looks_secret
 
 c_short_secret_is_noted() { printf 'api_token: short\n' | seal "$1/repo/secrets/hosts/homelab/cloudflare.yaml"; }
 control a-too-short-value-is-noted-not-searched c_short_secret_is_noted
+
+c_other_identifier_keys() { printf 'zone_id: z1\ndotslash_zone_id: z2\naccount_id: a1\ntunnel_id: t1\n' | seal "$1/repo/secrets/hosts/homelab/cloudflare-ids.yaml"; }
+control more-identifier-keys-are-fine c_other_identifier_keys
 
 # Visible skips: no state, and no age key, are never a silent pass.
 fresh no-state
@@ -221,7 +330,7 @@ killed=$((killed + 1))
 fresh no-key
 run_contract "$work" STRICT=0 SOPS_AGE_KEY_FILE=/nonexistent
 [ "$status" -eq 0 ] || fail "without an age key the contract should skip, not fail: $out"
-printf '%s\n' "$out" | grep -q '^SKIP: cannot decrypt' || fail "without an age key the skip was not visible: $out"
+printf '%s\n' "$out" | grep -q '^SKIP: no usable age key' || fail "without an age key the skip was not visible: $out"
 run_contract "$work" SOPS_AGE_KEY_FILE=/nonexistent
 [ "$status" -ne 0 ] || fail "without an age key and STRICT=1 the contract should fail"
 killed=$((killed + 1))
