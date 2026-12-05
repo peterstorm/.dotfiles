@@ -3,7 +3,11 @@
 ## Prerequisites
 
 - Age key at `/var/lib/sops-nix/keys.txt` on homelab
-- SOPS secrets populated: `sops secrets/hosts/homelab/cloudflare.yaml` (api_token, zone_id, account_id)
+- SOPS secrets populated, in two files on purpose (see "Secrets and Terraform state" below):
+  - `sops secrets/hosts/homelab/cloudflare.yaml`: `api_token` only, Terraform's Cloudflare token
+  - `sops secrets/hosts/homelab/cloudflare-ids.yaml`: `zone_id`, `dotslash_zone_id`, `account_id`
+- cert-manager's DNS-01 token is not Terraform's: it is sealed in `argocd-homelab/cert-manager` (see
+  `argocd-homelab/README.md`)
 - Cloudflare tunnel `homelab-k8s` already exists (tunnel ID: `206b7a4a-a658-437d-a98b-c14c6e4cc286`)
 
 ## Full Deploy (from scratch)
@@ -87,6 +91,31 @@ kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.pas
 # https://argocd.peterstorm.io
 # user: admin
 ```
+
+## Secrets and Terraform state
+
+Terraform state is plaintext JSON: `sensitive = true` only masks CLI output, and a data source's
+result is persisted whole. So no secret may be read non-ephemerally or declared by Terraform.
+
+- The Cloudflare API token lives alone in `secrets/hosts/homelab/cloudflare.yaml` and is read with
+  `ephemeral "sops_file"`, which feeds only the provider's configuration (Terraform >= 1.10, sops
+  provider >= 1.3.0). The zone and account ids are in `cloudflare-ids.yaml`, read with an ordinary
+  `data "sops_file"`: identifiers may sit in state, a secret may not.
+- Terraform never declares a Kubernetes `Secret`. Secrets reach the cluster through ksops (the ArgoCD
+  apps; cert-manager's DNS-01 token is `argocd-homelab/cert-manager`). The one exception is the age
+  key, which the NixOS unit creates.
+- The one residual: Cloudflare generates the Access `client_secret`s, so Terraform has to record them.
+  The contract's allow-list names them, and a new one fails it.
+
+`tests/terraform-secrets-contract.sh` enforces this, and `tests/terraform-secrets-mutation.sh` proves
+it can fail. State is untracked and lives only where Terraform runs, so from anywhere else point the
+contract at it: `TF_STATE_DIR=<dir holding terraform.tfstate> STRICT=1 sh tests/terraform-secrets-contract.sh`
+(`STRICT=1` makes a check that had to be skipped, say for want of the age key, fail instead of
+passing quietly).
+
+From a git worktree there is no state: run `terraform init` once, then pass
+`-state=<path to the real terraform.tfstate>` and `-var=cloudflare_tunnel_id=...` on every plan and
+apply, or Terraform plans to create everything.
 
 ## Service URLs
 
@@ -553,13 +582,16 @@ ip link show flannel.1  # if exists, delete it
 ## Architecture
 
 ```
-terraform-homelab/     # Bootstrap: Cilium, ArgoCD, DNS, ApplicationSet
+terraform-homelab/     # Bootstrap: Cilium, cert-manager, ArgoCD, DNS, ApplicationSet
   helm-cilium/         # Cilium helm release (prefixed to avoid chart name collision)
   helm-cilium-l2/      # Cilium L2 announcement + IP pool
+  helm-cert-manager/   # cert-manager helm release
+  cert-manager-issuer/ # ClusterIssuer letsencrypt-prod (names the DNS-01 Secret; never holds it)
   argocd/              # ArgoCD helm release
   applicationset/      # Root ApplicationSet (git directory generator)
   cloudflare/          # DNS records via Cloudflare provider
 argocd-homelab/        # App manifests (auto-discovered by ApplicationSet)
+  cert-manager/        # The DNS-01 token Secret (ksops)
   cloudflared/         # Tunnel ingress (ksops secrets)
   echo-server/         # Smoke test
   plex/                # LoadBalancer 192.168.0.241

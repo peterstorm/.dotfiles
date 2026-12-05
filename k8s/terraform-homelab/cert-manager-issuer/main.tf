@@ -7,21 +7,10 @@ terraform {
   }
 }
 
-resource "kubectl_manifest" "cloudflare_api_token_secret" {
-  yaml_body = yamlencode({
-    apiVersion = "v1"
-    kind       = "Secret"
-    metadata = {
-      name      = "cloudflare-api-token"
-      namespace = "cert-manager"
-    }
-    type = "Opaque"
-    stringData = {
-      api-token = var.cloudflare_api_token
-    }
-  })
-}
-
+# The DNS-01 credential is not Terraform's. It is a narrow Cloudflare token (DNS Edit + Zone Read on
+# peterstorm.io only), sealed with ksops and delivered by the ArgoCD app `cert-manager`
+# (k8s/argocd-homelab/cert-manager). Terraform only names the Secret, so its value can never reach
+# the state.
 resource "kubectl_manifest" "letsencrypt_prod" {
   yaml_body = yamlencode({
     apiVersion = "cert-manager.io/v1"
@@ -40,7 +29,7 @@ resource "kubectl_manifest" "letsencrypt_prod" {
           dns01 = {
             cloudflare = {
               apiTokenSecretRef = {
-                name = "cloudflare-api-token"
+                name = "cloudflare-dns01-token"
                 key  = "api-token"
               }
             }
@@ -49,6 +38,4 @@ resource "kubectl_manifest" "letsencrypt_prod" {
       }
     }
   })
-
-  depends_on = [kubectl_manifest.cloudflare_api_token_secret]
 }

@@ -149,9 +149,13 @@ two unrelated unpushed commits — reclaw/statusline — deliberately not includ
     cp cloudflare.yaml cloudflare-ids.yaml
     sops unset cloudflare-ids.yaml '["api_token"]'
     for k in zone_id dotslash_zone_id account_id; do sops unset cloudflare.yaml "[\"$k\"]"; done
+    sops rotate -i cloudflare-ids.yaml   # its own data key: after the cp the two files shared one
     ```
-    The seal script finds the ids by their `zone_id` key, so neither it nor the README needs to
-    change when the file is split.
+    Verified without printing a value: the sha256 of each decrypted value, old file against new,
+    is identical; the moved keys are gone from the old place; the recipient set is identical
+    (sops 3.13 writes `enc:` before `recipient:` inside each entry, so match the key, not the
+    layout); the two files' MACs differ. The seal script finds the ids by their `zone_id` key, so
+    neither it nor the README needs to change when the file is split.
 2.2 `main.tf`: `required_version = ">= 1.10"`; sops provider `>= 1.3.0`;
     `ephemeral "sops_file" "cloudflare"` (token file) feeds only
     `provider "cloudflare" { api_token = ephemeral.sops_file.cloudflare.data["api_token"] }`;
@@ -161,11 +165,18 @@ two unrelated unpushed commits — reclaw/statusline — deliberately not includ
     `cloudflare_api_token` variable; `letsencrypt_prod` → `apiTokenSecretRef.name =
     "cloudflare-dns01-token"`; drop the `depends_on`. Plain deletion destroys the old in-cluster
     Secret, which is the point — no `removed {}` block needed because the name changed.
-2.4 `tests/terraform-secrets-contract.sh` (bash, house style: `fail()`, closing `PASS:` line):
-    static — invariants 1–3 (key *names* in sops files are plaintext, so no decrypt needed);
-    state — invariants 4–5, skipped with a visible `SKIP:` when no state file exists. Prints
-    paths and file names only, never values. Prove it can fail: reintroduce a `data "sops_file"`
-    over the token file and a `kind = "Secret"`, see RED, revert, see GREEN.
+2.4 `tests/terraform-secrets-contract.sh` (POSIX sh, so it runs under dash too; house style: a
+    closing `PASS:` line): static — invariants 1–3 (key *names* in sops files are plaintext, so no
+    decrypt needed); state — invariants 4–5, skipped with a visible `SKIP:` when there is no state
+    file or no age key (`STRICT=1` turns a skip into a failure). Every violation is reported, as
+    names and paths, never values. Invariant 4 also rejects a managed Kubernetes Secret in state,
+    the decrypted non-identifier keys of a `data "sops_file"`, and a resource type that exists to
+    hold a secret (a `random_password` keeps its secret under the harmless name `result`, which a
+    name match alone would miss). `tests/terraform-secrets-mutation.sh` makes "it can fail"
+    reproducible: a clean fixture built from the real `.tf` files and a throwaway age key, then one
+    mutant per violation class (and visible skips) that must go red with the right message, and
+    controls that must stay green. The runner was attacked too: contracts deliberately weakened in
+    five ways are each caught.
 2.5 Docs: `k8s/README.md` prerequisites (two files; the "no secret enters state" rule; how to run
     the contract test); `secrets/README.md` layout; vault note
     `homelab/k8s/k8s-cilium-argocd-architecture` — generalize "The age key must not enter
@@ -176,12 +187,19 @@ two unrelated unpushed commits — reclaw/statusline — deliberately not includ
     `terraform init && terraform plan -lock=false -state=$HOME/.dotfiles/k8s/terraform-homelab/terraform.tfstate -var=cloudflare_tunnel_id=206b7a4a-a658-437d-a98b-c14c6e4cc286`
     Expected diff, exactly: `cloudflare_api_token_secret` destroy; `letsencrypt_prod` update in
     place (secret name). Nothing in cloudflare / helm / cilium / argocd. Anything else → stop.
+    (Terraform 1.17 warns that `-state` is deprecated; it is honored. `terraform init` from a
+    worktree can reuse the providers in the main checkout: `-plugin-dir=…/.terraform/providers`,
+    still checked against the lock file.)
 2.7 Merge PR 2 → in the worktree `git fetch && git merge --ff-only origin/main` → `terraform apply`
     with the same `-state=` as 2.6, after showing you the plan. A bare `terraform apply` in a
     worktree has no state and would plan to create everything; and don't `git pull` into
     `~/.dotfiles` for this — local `main` is 2 commits ahead of `origin/main`.
 2.8 Verify:
-    (a) contract test GREEN, including the state checks;
+    (a) `TF_STATE_DIR=$HOME/.dotfiles/k8s/terraform-homelab STRICT=1 sh tests/terraform-secrets-contract.sh`:
+        the static checks and the live-state checks are GREEN. The value check still names
+        `terraform.tfstate.backup` and the snapshots, which hold the live token until 3.1 rolls it:
+        RED there is correct, and it is exactly the list 3.3 deletes (after the roll, the old value
+        is no longer the current token and the check passes whether or not they are deleted);
     (b) `kubectl -n cert-manager get secret` → `cloudflare-dns01-token` present,
         `cloudflare-api-token` gone;
     (c) `kubectl get clusterissuer letsencrypt-prod` Ready;
@@ -212,7 +230,8 @@ generated secrets are the residual. The vault note is updated in 2.5.
 
 ## Acceptance (all checkable)
 
-- [ ] `bash tests/terraform-secrets-contract.sh` → `PASS`, and shown RED for each violation class.
+- [ ] `sh tests/terraform-secrets-contract.sh` → `PASS` with `STRICT=1` against the real state, and
+      `tests/terraform-secrets-mutation.sh` → `PASS` (every violation class shown RED).
 - [ ] `jq` over `terraform.tfstate`: no occurrence of the current token; secret-looking
       attributes ⊆ `{cloudflare_zero_trust_access_service_token.*.client_secret}`.
 - [ ] Cluster: no `cloudflare-api-token` Secret; `cloudflare-dns01-token` present; ClusterIssuer
@@ -295,7 +314,7 @@ Per phase above. Until the token is rolled (3.1) everything is reversible with `
 - **Scoping the Terraform token itself** (it needs DNS + tunnel + Zero Trust rights).
 - **Who can decrypt `secrets/hosts/homelab/*`.** `.sops.yaml` includes the `hansen142` key (the
   corporate Mac, per the comments in `.sops.yaml` / `main.tf`), so that machine can decrypt the
-  broad token. Worth confirming that is intended.
+  broad token. Confirmed intended by the owner (2026-12-05); recorded here, not changed.
 - **Zone settings write on peterstorm.io.** The sealed token, declared as DNS Edit + Zone Read on
   that one zone, was authorized to PATCH a zone setting (a same-value no-op; nothing changed). A
   compromised cluster could therefore change that zone's settings (SSL mode, security level, ...):
