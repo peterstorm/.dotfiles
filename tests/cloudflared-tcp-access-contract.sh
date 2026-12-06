@@ -1,7 +1,8 @@
 #!/bin/sh
 # Contract: every raw-TCP / ssh ingress the cloudflared tunnel publishes is
 # gated by a Cloudflare Access application for the same hostname, the ssh host
-# lists agree across ingress, terraform and the Mac, and a config edit rolls the
+# lists agree across ingress, terraform and the Mac, every hostname terraform
+# points at the tunnel has an ingress rule, and a config edit rolls the
 # cloudflared pod.
 #
 # The tunnel is transport, not authorization. A `tcp://` or `ssh://` ingress on
@@ -115,6 +116,42 @@ grep -Fq 'IdentitiesOnly = "yes";' "$DARWIN" \
 grep -Eq '^ssh-ed25519 [A-Za-z0-9+/=]+ hansen142-corp-mac' "$ROOT/authorized_keys.txt" \
   || fail "authorized_keys.txt must carry the Mac's dedicated homelab key (comment hansen142-corp-mac...)"
 
+# --- every hostname terraform points at the tunnel has an ingress rule -------
+
+# A proxied CNAME to <tunnel>.cfargotunnel.com whose hostname has no ingress rule is served by
+# the catch-all `http_status:404`: the name resolves, the page 404s, and nothing reports a fault
+# (www.dotslash.dev did, until it got its rule). The ssh-<host> records are generated per host and
+# covered by the ssh checks above; every other record has a literal name.
+tunnel_records="$(awk '
+  /^resource "cloudflare_dns_record"/ { inres = 1; zone = ""; name = ""; tunnel = 0; next }
+  inres && /^[[:space:]]*zone_id[[:space:]]*=/ { zone = $3 }
+  inres && /^[[:space:]]*name[[:space:]]*=/ { name = $3; gsub(/"/, "", name) }
+  inres && /^[[:space:]]*content[[:space:]]*=.*cfargotunnel\.com/ { tunnel = 1 }
+  inres && /^}/ { if (tunnel) print zone, name; inres = 0 }
+' "$TF")"
+[ -n "$tunnel_records" ] || fail "found no DNS record pointed at the tunnel; the parser or the terraform changed shape"
+
+ingress_hosts="$(awk '/- hostname:/ { print $3 }' "$CONFIG")"
+tunnel_checked=0
+while read -r zone name; do
+  case "$zone" in
+    var.cloudflare_zone_id) domain="peterstorm.io" ;;
+    var.cloudflare_dotslash_zone_id) domain="dotslash.dev" ;;
+    *) fail "a DNS record pointed at the tunnel uses zone $zone; teach this test which domain that is" ;;
+  esac
+  case "$name" in
+    *'${'*) continue ;;
+    @) host="$domain" ;;
+    *) host="$name.$domain" ;;
+  esac
+  printf '%s\n' "$ingress_hosts" | grep -Fxq -- "$host" \
+    || fail "$host is pointed at the tunnel in terraform but has no ingress rule in cloudflared/config.yaml, so it falls through to http_status:404"
+  tunnel_checked=$((tunnel_checked + 1))
+done <<EOF
+$tunnel_records
+EOF
+[ "$tunnel_checked" -gt 0 ] || fail "checked no tunnel hostname; every record looked generated"
+
 # --- a config edit rolls the cloudflared pod ---------------------------------
 
 # The Deployment mounts the config with subPath, which Kubernetes never
@@ -129,4 +166,4 @@ if grep -Eq '^[[:space:]]*-[[:space:]]+configmap\.yaml' "$KUSTOMIZATION"; then
 fi
 [ ! -f "$CLOUDFLARED/configmap.yaml" ] || fail "configmap.yaml must not exist beside the generated config"
 
-printf 'PASS: cloudflared raw-TCP Access contract (%s gated hostnames, ssh hosts: %s)\n' "$checked" "$(oneline "$tf_hosts")"
+printf 'PASS: cloudflared raw-TCP Access contract (%s gated hostnames, ssh hosts: %s; %s tunnel hostnames with an ingress rule)\n' "$checked" "$(oneline "$tf_hosts")" "$tunnel_checked"

@@ -27,6 +27,10 @@ ingress:
     service: http://transmission.transmission:80
   - hostname: dotslash.dev
     service: http://dotslash-dev.dotslash-dev:3000
+  # www is a proxied tunnel CNAME too (terraform: dotslash_dev_www); without its own
+  # rule it fell through to the 404 catch-all below.
+  - hostname: www.dotslash.dev
+    service: http://dotslash-dev.dotslash-dev:3000
   # SemIf (formerly OpenJev) browser demo — static site; WebGPU inference
   # happens in the client's browser, so this only serves files. Runs as a
   # plain Docker container on the host (no k8s, no GPU needed).

@@ -1,5 +1,6 @@
 terraform {
-  required_version = ">= 1.0"
+  # Ephemeral resources (the API token below) need 1.10.
+  required_version = ">= 1.10"
 
   required_providers {
     helm = {
@@ -20,7 +21,7 @@ terraform {
     }
     sops = {
       source  = "carlpett/sops"
-      version = ">= 1.0"
+      version = ">= 1.3.0" # ephemeral "sops_file"
     }
   }
 }
@@ -37,12 +38,22 @@ provider "kubectl" {
 
 provider "sops" {}
 
-data "sops_file" "cloudflare" {
+# A secret is read ephemerally, so it reaches a provider's configuration and nothing else: not the
+# plan, not the state. Terraform persists every data-source result, and `sensitive` only masks CLI
+# output. The Cloudflare API token is the one secret Terraform itself needs, which is why it is the
+# only key in its file.
+ephemeral "sops_file" "cloudflare" {
   source_file = "../../secrets/hosts/homelab/cloudflare.yaml"
 }
 
 provider "cloudflare" {
-  api_token = data.sops_file.cloudflare.data["api_token"]
+  api_token = ephemeral.sops_file.cloudflare.data["api_token"]
+}
+
+# Identifiers only (zone and account ids): ordinary values, fine in state. Anything that is not an
+# identifier belongs in the ephemeral file above; tests/terraform-secrets-contract.sh enforces both.
+data "sops_file" "cloudflare_ids" {
+  source_file = "../../secrets/hosts/homelab/cloudflare-ids.yaml"
 }
 
 module "cilium" {
@@ -70,17 +81,15 @@ module "cert_manager" {
 module "cert_manager_issuer" {
   source = "./cert-manager-issuer"
 
-  cloudflare_api_token = data.sops_file.cloudflare.data["api_token"]
-
   depends_on = [module.cert_manager]
 }
 
 module "cloudflare" {
   source = "./cloudflare"
 
-  cloudflare_zone_id          = data.sops_file.cloudflare.data["zone_id"]
-  cloudflare_dotslash_zone_id = data.sops_file.cloudflare.data["dotslash_zone_id"]
-  cloudflare_account_id       = data.sops_file.cloudflare.data["account_id"]
+  cloudflare_zone_id          = data.sops_file.cloudflare_ids.data["zone_id"]
+  cloudflare_dotslash_zone_id = data.sops_file.cloudflare_ids.data["dotslash_zone_id"]
+  cloudflare_account_id       = data.sops_file.cloudflare_ids.data["account_id"]
   cloudflare_tunnel_id        = var.cloudflare_tunnel_id
 }
 

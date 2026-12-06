@@ -1,0 +1,9 @@
+# Only the ClusterIssuer's DNS-01 credential lives here. The chart and the
+# ClusterIssuer itself are Terraform's (terraform-homelab/helm-cert-manager and
+# cert-manager-issuer): Terraform references this Secret by name and never sees
+# its value. The directory name is the namespace (root ApplicationSet), and a
+# ClusterIssuer reads its secret from cert-manager's own namespace.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+generators:
+  - secret-generator.yaml

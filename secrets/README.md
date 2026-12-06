@@ -10,13 +10,23 @@ secrets/
 │   └── github-org.yaml
 ├── hosts/{hostname}/ # Host-specific secrets (NixOS)
 │   ├── homelab/
-│   │   └── cloudflare.yaml
+│   │   ├── cloudflare.yaml       # Terraform's Cloudflare API token (api_token only; read ephemerally)
+│   │   ├── cloudflare-ids.yaml   # zone and account ids (identifiers; Terraform may keep these in state)
+│   │   └── router.yaml           # Zyxel router admin login (zyxel_user, zyxel_admin_password), for the OPAL API ops script
 │   └── laptop-xps/
 │       └── example.yaml
 └── users/{username}/ # User-specific secrets (home-manager)
     └── peterstorm/
         └── personal-github.yaml
 ```
+
+## Secrets Terraform reads
+
+Terraform state is plaintext, so a secret is read there only *ephemerally* (`ephemeral "sops_file"`,
+which feeds a provider's configuration and is never persisted); an ordinary `data "sops_file"` may
+read a file only if every key in it is an identifier (`*_id`). That is why the Cloudflare files are
+split. Rules, the test that enforces them, and how to run it from a worktree: "Secrets and Terraform
+state" in `k8s/README.md`.
 
 ## Supported File Formats
 - **`.yaml`** - Key-value secrets (most common)
