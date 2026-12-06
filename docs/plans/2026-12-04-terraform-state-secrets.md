@@ -104,8 +104,9 @@ two unrelated unpushed commits — reclaw/statusline — deliberately not includ
 ### Phase 0 — preconditions
 
 - Baseline plan is clean (done, above).
-- Snapshot state before any apply, 0600 like the existing one:
-  `(umask 077; cp -p terraform.tfstate "terraform.tfstate.pre-tfstate-secrets-$(date +%Y%m%d-%H%M%S)")`
+- Snapshot state before any apply, 0600 like the existing one: plain `cp`, so the umask applies
+  (`cp -p` would keep the source's 0644):
+  `(umask 077; cp terraform.tfstate "terraform.tfstate.pre-tfstate-secrets-$(date +%Y%m%d-%H%M%S)")`
 
 ### Phase 1 — scoped credential + ksops Secret (PR 1, purely additive)
 
@@ -219,16 +220,21 @@ two unrelated unpushed commits — reclaw/statusline — deliberately not includ
 
 ### Phase 3 — closure: make every plaintext copy worthless
 
-3.1 **[you]** Roll the broad Terraform token in Cloudflare. The old value dies immediately, so
-    every copy of it — three state files, session logs, shell history — is inert. This is what
-    actually closes the incident; scrubbing logs is optional after it.
-3.2 Put the new value into `secrets/hosts/homelab/cloudflare.yaml` (`sops`, token only);
-    `terraform plan` → No changes proves it works; commit.
+3.1 **[you]** Roll the broad Terraform token in Cloudflare (My Profile → API Tokens: it is a user
+    token). The old value dies immediately, so every copy of it — state files, session logs, shell
+    history — is inert. This is what actually closes the incident; scrubbing logs is optional after
+    it. Done 2026-12-06 (see Receipts).
+3.2 Put the new value into `secrets/hosts/homelab/cloudflare.yaml` (`sops`, token only; the procedure
+    is in `k8s/README.md`, "Rotating the Terraform token"); `terraform plan` → No changes proves it
+    works; commit. Done.
 3.3 Delete the stale copies: `terraform.tfstate.pre-ssh-adopt-*`,
-    `terraform.tfstate.pre-tfstate-secrets-*`, `terraform.tfstate.backup` (it is the *previous*
-    state and still holds the old token until overwritten twice).
-3.4 Hardening: `chmod 600 terraform.tfstate*` (Terraform creates them 0644; `~` is 0700, so this
-    is defense in depth) and run Terraform under `umask 077` so new backups are 0600.
+    `terraform.tfstate.pre-tfstate-secrets-*`, and the old `terraform.tfstate.backup` (it is the
+    *previous* state and holds the old token until overwritten twice). Keep one clean backup meanwhile:
+    the live state holds no token, so `cp terraform.tfstate terraform.tfstate.backup` is safe, and
+    until the next apply there is otherwise no backup at all. Done.
+3.4 Hardening: `chmod 600 terraform.tfstate*`. Terraform creates them 0644 and keeps an existing
+    file's mode whatever the umask, so the umask only helps new files; `~` is 0700, so this is
+    defense in depth.
 
 ### Phase 4 — knowledge
 
@@ -238,15 +244,15 @@ generated secrets are the residual. The vault note is updated in 2.5.
 
 ## Acceptance (all checkable)
 
-- [ ] `sh tests/terraform-secrets-contract.sh` → `PASS` with `STRICT=1` against the real state, and
+- [x] `sh tests/terraform-secrets-contract.sh` → `PASS` with `STRICT=1` against the real state, and
       `tests/terraform-secrets-mutation.sh` → `PASS` (every violation class shown RED).
-- [ ] `jq` over `terraform.tfstate`: no occurrence of the current token; secret-looking
+- [x] `jq` over `terraform.tfstate`: no occurrence of the current token; secret-looking
       attributes ⊆ `{cloudflare_zero_trust_access_service_token.*.client_secret}`.
-- [ ] Cluster: no `cloudflare-api-token` Secret; `cloudflare-dns01-token` present; ClusterIssuer
+- [x] Cluster: no `cloudflare-api-token` Secret; `cloudflare-dns01-token` present; ClusterIssuer
       Ready; smoke certificate issued over DNS-01.
-- [ ] `terraform plan` → No changes, before and after the token roll.
-- [ ] The old broad token is revoked; stale state snapshots and `.backup` are deleted.
-- [ ] `k8s/README.md`, `secrets/README.md`, `k8s/argocd-homelab/README.md`, vault note updated.
+- [x] `terraform plan` → No changes, before and after the token roll.
+- [x] The old broad token is revoked; stale state snapshots and `.backup` are deleted.
+- [x] `k8s/README.md`, `secrets/README.md`, `k8s/argocd-homelab/README.md`, vault note updated.
 
 ## Gotchas
 
@@ -312,6 +318,38 @@ Per phase above. Until the token is rolled (3.1) everything is reversible with `
   that is never deleted, and (for the seal script) sealing without checking, ignoring the checker's
   status, clobbering the previous file, leaving a `.new` file, and a fixed ids file each turn a
   contract red.
+
+### Phase 2 (2026-12-06)
+
+- Applied from a saved plan held in a RAM-backed directory (a saved plan embeds the prior state, so it
+  holds the old token; deleted after use). The plan was re-run first because ten hours had passed since
+  it was approved: identical. `Apply complete! 0 added, 1 changed, 1 destroyed.`
+- Verified: the old Secret gone, the new one present, the issuer Ready on `cloudflare-dns01-token`, all
+  certificates still Ready, a throwaway `acme-smoke.peterstorm.io` certificate issued by Let's Encrypt over
+  DNS-01 in 82 s with the narrow token (then deleted: no order, challenge or TXT record left), and
+  `terraform plan` → No changes. A value search over every Secret and ConfigMap found nothing else
+  holding the broad token.
+- Corrections to this plan, found while doing it: `cp -p` preserves the source's mode, so the snapshot
+  came out 0644; Terraform keeps an existing state file's mode whatever the umask; Terraform destroyed the
+  old Secret *before* updating the issuer (harmless, nothing in flight); `-state` prints a deprecation
+  warning and is honored; the Terraform token cannot read or roll API tokens (403 on every
+  token-management call), so rolling is necessarily a dashboard step.
+
+### Phase 3 (2026-12-06)
+
+- The owner rolled the Terraform token (a user token; rolling keeps its id and yields a new `cfut_`
+  value). Verified before anything was sealed: the new value is active under the same token id, and the
+  old value is rejected.
+- The new value was handed over by pasting it in chat, the owner's decision (the plan offered a hidden
+  `read -rs` prompt instead). It is therefore live in that session's log, which the roll does not
+  cover; it is in no state file.
+- Sealed into `secrets/hosts/homelab/cloudflare.yaml` (token only, the same three recipients, decrypts to
+  the value given). `terraform plan` with it → No changes: it carries the permissions Terraform needs.
+- Stale copies deleted, one clean backup of the (token-free) live state kept, all 0600. Neither the old
+  nor the new token is in any `terraform.tfstate*` file, and the contract passes with `STRICT=1`.
+- Not done: rolling the cert-manager DNS-01 token. It is optional: DNS Edit on one zone only, but it was
+  also pasted in chat. Re-seal with `scripts/seal-cloudflare-dns01-token.sh`.
+- Phase 4: the Cortex gotcha is recorded; the vault note was updated in 2.5.
 
 ## Not in scope (deliberate)
 
