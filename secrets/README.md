@@ -11,7 +11,8 @@ secrets/
 ├── hosts/{hostname}/ # Host-specific secrets (NixOS)
 │   ├── homelab/
 │   │   ├── cloudflare.yaml       # Terraform's Cloudflare API token (api_token only; read ephemerally)
-│   │   └── cloudflare-ids.yaml   # zone and account ids (identifiers; Terraform may keep these in state)
+│   │   ├── cloudflare-ids.yaml   # zone and account ids (identifiers; Terraform may keep these in state)
+│   │   └── router.yaml           # Zyxel router admin login (zyxel_user, zyxel_admin_password), for the OPAL API ops script
 │   └── laptop-xps/
 │       └── example.yaml
 └── users/{username}/ # User-specific secrets (home-manager)
