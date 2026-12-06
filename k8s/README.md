@@ -117,6 +117,27 @@ From a git worktree there is no state: run `terraform init` once, then pass
 `-state=<path to the real terraform.tfstate>` and `-var=cloudflare_tunnel_id=...` on every plan and
 apply, or Terraform plans to create everything.
 
+### Rotating the Terraform token
+
+Terraform's own token cannot roll API tokens (it gets 403 on every token-management call, which is
+the point of keeping it narrow), so rolling is a dashboard step: **My Profile → API Tokens** (it is a
+user token), open it, **Roll**. The old value dies at once and the new one is shown once. Seal it
+without it touching argv or a file (`printf` is a shell builtin), then prove it:
+
+```sh
+read -rs T && printf 'api_token: %s\n' "$T" \
+  | sops --encrypt --input-type yaml --output-type yaml \
+      --filename-override secrets/hosts/homelab/cloudflare.yaml /dev/stdin \
+  > secrets/hosts/homelab/cloudflare.yaml.new \
+  && mv secrets/hosts/homelab/cloudflare.yaml.new secrets/hosts/homelab/cloudflare.yaml
+unset T
+cd k8s/terraform-homelab && terraform plan -state=<the real terraform.tfstate> -var=cloudflare_tunnel_id=...   # No changes
+```
+
+Commit and push, then pull wherever Terraform runs: a checkout still holding the old ciphertext fails
+to authenticate to Cloudflare. A rolled token needs nothing cleaned out of state (the contract above
+confirms it), only any old state copies deleted if the old value ever reached them.
+
 ## Service URLs
 
 Every hostname below is a public DNS name, but they fall into two groups that
