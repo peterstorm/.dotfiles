@@ -18,8 +18,14 @@ M.setup = function()
           }
         }
       }
-    }
+    },
+    extensions = {
+      ['ui-select'] = { require('telescope.themes').get_dropdown({}) },
+    },
   })
+  -- After setup, so it reads the dropdown theme above: every vim.ui.select (code
+  -- actions, plugin pickers) becomes a Telescope picker.
+  telescope.load_extension('ui-select')
 end
 
 return M

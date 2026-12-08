@@ -14,7 +14,8 @@ return {
       'nvim-lua/popup.nvim',
       'nvim-lua/plenary.nvim',
       'nvim-telescope/telescope-fzy-native.nvim',
-      'debugloop/telescope-undo.nvim'
+      'debugloop/telescope-undo.nvim',
+      'nvim-telescope/telescope-ui-select.nvim'
     },
     lazy = false
   },
