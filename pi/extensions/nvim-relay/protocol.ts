@@ -54,7 +54,8 @@ export const assertNever = (x: never): never => {
 	throw new Error(`unreachable: ${JSON.stringify(x)}`);
 };
 
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+/** A JSON object (not an array, not null). Shared by every parser of relay wire data. */
+export const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
 const isDelivery = (value: unknown): value is Delivery => value === "draft" || value === "submit";
@@ -167,6 +168,23 @@ export const relayPaths = (
 	return { pid, dir, socket: `${dir}/pi-${pid}.sock`, registration: `${dir}/pi-${pid}.json` };
 };
 
+/** Whether a directory with this owner and mode is private to `uid`: the registry holds the
+ * socket that prompts this agent and the replies it wrote, so no one else may reach in. */
+export const privateDir = (
+	dir: string,
+	stat: Readonly<{ uid: number; mode: number }>,
+	uid: number | undefined,
+): Result<null, string> => {
+	if (uid !== undefined && stat.uid !== uid) return err(`${dir} is owned by uid ${stat.uid}, not ${uid}`);
+	if ((stat.mode & 0o077) !== 0) return err(`${dir} is accessible to other users (mode ${(stat.mode & 0o777).toString(8)})`);
+	return ok(null);
+};
+
+/** A tmux pane id ($TMUX_PANE, `%N`), or undefined for anything else. The one pane rule:
+ * registrations, replies and the Claude hook all read panes through it. */
+export const paneOf = (pane: string | undefined): string | undefined =>
+	pane !== undefined && /^%\d+$/.test(pane) ? pane : undefined;
+
 export type Registration = Readonly<{
 	v: typeof PROTOCOL_VERSION;
 	agent: "pi";
@@ -189,5 +207,5 @@ export const registrationOf = (
 	cwd,
 	socket: paths.socket,
 	...(label !== undefined && label !== "" ? { label } : {}),
-	...(tmuxPane !== undefined && /^%\d+$/.test(tmuxPane) ? { tmuxPane } : {}),
+	...(paneOf(tmuxPane) === undefined ? {} : { tmuxPane }),
 });

@@ -87,6 +87,23 @@ let
       # dotfiles rather than needing `claude plugin marketplace add` by hand.
       local.source = { source = "directory"; path = localMarketplaceDir; };
     };
+    # relay.nvim replies: each finished turn's answer goes back to Neovim
+    # (claude/global/hooks/nvim-relay-reply.ts; spec in relay.nvim docs/replies.md).
+    # UserPromptSubmit keeps the question, Stop publishes the answer. The hook
+    # exits at once outside tmux and Neovim terminals, and when no Neovim is
+    # listening, and it never fails a turn.
+    #
+    # The settings merge (jq `*`) replaces arrays rather than joining them, so
+    # these two event lists are owned here: a hook added to settings.json by hand
+    # under UserPromptSubmit or Stop is overwritten on the next activation.
+    # Plugin hooks are unaffected; they live in the plugins.
+    hooks = lib.genAttrs [ "UserPromptSubmit" "Stop" ] (_: [{
+      hooks = [{
+        type = "command";
+        command = "${pkgs.bun}/bin/bun ${homeDir}/.dotfiles/claude/global/hooks/nvim-relay-reply.ts";
+        timeout = 5;
+      }];
+    }]);
   };
 
   managedFile = pkgs.writeText "claude-settings-managed.json"

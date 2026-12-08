@@ -5,6 +5,7 @@ import {
 	admit,
 	encodeResponse,
 	MAX_REQUEST_BYTES,
+	paneOf,
 	parseRequest,
 	planDelivery,
 	registrationOf,
@@ -15,16 +16,10 @@ import {
 	type Rejection,
 	type ReplayCache,
 } from "./protocol";
-import { idOf, relayRequest } from "./test-support";
+import { idOf, relayRequest, rng } from "./test-support";
 
 const line = (over: Readonly<Record<string, unknown>> = {}): string =>
 	JSON.stringify({ v: 1, id: "n-1", delivery: "submit", urgency: "followUp", text: "src/a.ts:1-2", ...over });
-
-/** Seeded generator so a failing property reproduces. */
-const rng = (seed: number) => () => {
-	seed = (seed * 1103515245 + 12345) % 2 ** 31;
-	return seed / 2 ** 31;
-};
 
 // ── The wire fixtures shared with relay.nvim (tests/fixtures/protocol-v1.json there) ──
 
@@ -275,5 +270,17 @@ describe("registrationOf", () => {
 		const registration = registrationOf(paths, "/p", "", "3;rm");
 		expect("label" in registration).toBe(false);
 		expect("tmuxPane" in registration).toBe(false);
+	});
+});
+
+describe("paneOf", () => {
+	it("keeps exactly the %N pane ids, unchanged", () => {
+		const next = rng(31);
+		const pieces = ["%", "1", "42", " ", ";", "\n", "a", "%0", ""];
+		for (let i = 0; i < 1000; i++) {
+			const pane = Array.from({ length: Math.floor(next() * 5) }, () => pieces[Math.floor(next() * pieces.length)]).join("");
+			expect(paneOf(pane)).toBe(/^%[0-9]+$/.test(pane) ? pane : undefined);
+		}
+		expect(paneOf(undefined)).toBeUndefined();
 	});
 });

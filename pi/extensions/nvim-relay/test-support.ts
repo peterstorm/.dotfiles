@@ -1,5 +1,11 @@
-// Builders shared by the nvim-relay tests.
+// Builders shared by the nvim-relay tests (and the Claude hook's, in claude/global/hooks).
 import { requestId, type RelayRequest, type RequestId } from "./protocol";
+
+/** Seeded generator so a failing property reproduces. */
+export const rng = (seed: number) => () => {
+	seed = (seed * 1103515245 + 12345) % 2 ** 31;
+	return seed / 2 ** 31;
+};
 
 /** A RequestId for a test, through the one real constructor. */
 export const idOf = (raw: string): RequestId => {

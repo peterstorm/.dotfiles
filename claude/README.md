@@ -9,6 +9,7 @@ Modular Claude Code configuration with domain-specific skills, rules, agents, an
 ├── global/                     # Shared across ALL projects
 │   ├── CLAUDE.md               # Global instructions (symlinked to ~/.claude/CLAUDE.md)
 │   ├── skills/                 # Universal skills (writing-clearly-and-concisely)
+│   ├── hooks/                  # nvim-relay-reply.ts (wired via settings.json hooks)
 │   └── statusline-command.sh   # Status line (wired via settings.json statusLine)
 │
 ├── project/                    # Domain-specific configs
@@ -84,8 +85,9 @@ Each Claude Code plugin is its **own git repo** that doubles as a one-plugin
    into `~/dev/claude-plugins/` (idempotent). Other tools (pi, reclaw)
    read these repos directly off disk.
 2. **Manages `~/.claude/settings.json`** — deep-merges `enabledPlugins`
-   (`loom@loom`, `cortex@cortex`, `feynman@feynman`) and `extraKnownMarketplaces`
-   (each → its GitHub repo) into the live file, preserving runtime-written keys.
+   (`loom@loom`, `cortex@cortex`, `feynman@feynman`), `extraKnownMarketplaces`
+   (each → its GitHub repo) and `hooks.UserPromptSubmit` / `hooks.Stop` (see Hooks
+   below) into the live file, preserving runtime-written keys.
 
 `roles/home-manager/core-apps/git/default.nix` rewrites the SSH URL of each
 **public** plugin repo (`loom`, `cortex`, `feynman`) → HTTPS, so they clone
@@ -146,8 +148,24 @@ Add `rules/` or `agents/` subdirs only when there is content for them. Use
 
 ## Hooks
 
-No hooks are registered from this tree. Runtime hooks (memory surface, recall)
-come from the **cortex plugin**, which registers its own hooks on install.
+One hook is registered from this tree, through `managedSettings.hooks` in the
+home-manager role: `global/hooks/nvim-relay-reply.ts`, run with bun on
+`UserPromptSubmit` and `Stop`. It hands each finished turn's answer to
+[relay.nvim](https://github.com/peterstorm/relay.nvim), which shows it next to the code
+(reply file contract: relay.nvim `docs/replies.md`). `UserPromptSubmit` keeps the
+question, because `Stop` does not carry it; `Stop` publishes `last_assistant_message`,
+or the transcript's last answer when that field is absent. A question is kept only until its
+turn's reply is published; one whose turn never reached `Stop` is deleted after a day. It does
+nothing outside tmux and Neovim terminals or when no Neovim is listening (a bun start-up, well
+under 100 ms), and it never fails a turn: errors (a malformed event, an unreadable transcript,
+a registry other users can reach) go to stderr, the exit code is 0. It shares its reply code
+with the Pi extension (`pi/extensions/nvim-relay/replies.ts`, `reply-store.ts`). Tests:
+`bun test claude/global/hooks`.
+
+The settings merge (`jq '.[0] * .[1]'`) replaces arrays, so the managed
+`UserPromptSubmit` and `Stop` lists win over anything added to `settings.json` by hand
+under those two events. Other runtime hooks (memory surface, recall) come from the
+**cortex plugin**, which registers its own hooks on install.
 
 ## Key skills
 
