@@ -53,6 +53,17 @@ map('n', '<leader>l', '<cmd>vertical res +10<cr>')
 map('n', '<leader>j', '<cmd>res +10<cr>')
 map('n', '<leader>k', '<cmd>res -10<cr>')
 
+-- zoom toggle (like tmux prefix-z): open the current window in its own tab,
+-- close that tab to return to the untouched split layout
+keyset('n', '<leader>z', function()
+  if vim.t.zoomed then
+    cmd('tabclose')
+  else
+    cmd('tab split')
+    vim.t.zoomed = true
+  end
+end, { desc = 'Toggle zoom on current split' })
+
 -- setup lazy.nvim
 require('config.lazy')
 

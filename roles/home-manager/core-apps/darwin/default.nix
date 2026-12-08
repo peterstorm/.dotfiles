@@ -109,18 +109,20 @@ in
       });
     };
 
-    # Keep the Mac awake on AC power. Long unattended runs (Loom Wave Gates,
-    # Testcontainers suites, agents working overnight) died when the machine
-    # idle-slept mid-run: pmset logged "Entering Sleep state due to 'Idle
-    # Sleep'" for 959 s in the middle of a 30-minute completion suite. `-s`
-    # holds a system-sleep assertion that macOS honours only on AC power, so on
-    # battery the laptop still sleeps normally; the display still sleeps, and
-    # closing the lid still sleeps the machine. caffeinate ships with macOS
-    # (/usr/bin), so there is nothing to install.
+    # Keep the Mac awake. Long unattended runs (Loom Wave Gates, Testcontainers
+    # suites, agents working overnight) died when the machine idle-slept
+    # mid-run: pmset logged "Entering Sleep state due to 'Idle Sleep'" for 959 s
+    # in the middle of a 30-minute completion suite. `-s` alone (a system-sleep
+    # assertion, honoured only on AC power) did not stop it: pmset still logged
+    # "Entering DarkWake state due to 'Idle Sleep'" on AC with the agent
+    # running. Idle sleep needs `-i` (PreventUserIdleSystemSleep), which also
+    # holds on battery; `-m` keeps the disk awake and `-s` stays for AC. The
+    # display still sleeps, and closing the lid still sleeps the machine.
+    # caffeinate ships with macOS (/usr/bin), so there is nothing to install.
     launchd.agents.caffeinate = {
       enable = true;
       config = {
-        ProgramArguments = [ "/usr/bin/caffeinate" "-s" ];
+        ProgramArguments = [ "/usr/bin/caffeinate" "-i" "-m" "-s" ];
         RunAtLoad = true;
         KeepAlive = true;
         ProcessType = "Background";

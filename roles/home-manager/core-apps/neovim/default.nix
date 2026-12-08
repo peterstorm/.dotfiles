@@ -18,5 +18,6 @@
     ".config/nvim/lua/settings/telescope.lua".source = ./lua/settings/telescope.lua;
     ".config/nvim/lua/settings/emmet-ls.lua".source = ./lua/settings/emmet-ls.lua;
     ".config/nvim/lua/plugins/copilot-chat.lua".source = ./lua/plugins/copilot-chat.lua;
+    ".config/nvim/lua/plugins/relay.lua".source = ./lua/plugins/relay.lua;
   };
 }

@@ -24,6 +24,9 @@ require("lazy").setup({
   -- Configure any other settings here. See the documentation for more details.
   -- colorscheme that will be used when installing plugins.
   install = { colorscheme = { "habamax" } },
+  -- Plugins marked `dev = true` load from a checkout under ~/dev/nvim-plugins when one
+  -- exists (where they are developed), and are cloned from GitHub on every other machine.
+  dev = { path = "~/dev/nvim-plugins", fallback = true },
   -- automatically check for plugin updates
   checker = { enabled = true },
 })
