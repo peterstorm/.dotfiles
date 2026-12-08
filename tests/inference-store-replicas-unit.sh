@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Unit tests for scripts/inference/shared/inference-store-replicas.sh: the Store-replica parser both
-# ds4-native launchers (DS4.1-1017, GLM-5.3 full) call before reserving the GPUs. Files only, in a
+# Unit tests for scripts/inference/shared/inference-store-replicas.sh: the Store-replica parser the
+# ds4-native launcher (DS4.1-1017) calls before reserving the GPUs. Files only, in a
 # scratch directory: no Docker, GPU or ssh.
 # shellcheck disable=SC2016,SC2034 # each check is a single-quoted expression check() evaluates (L is read there)
 set -euo pipefail
@@ -94,17 +94,15 @@ check "default on a missing drive: none" '[ -z "$(defaults "$T/not-mounted" "$T/
 check "default on a missing drive: says so" 'grep -Fq "$T/not-mounted is not mounted" "$T/warning" && grep -Fq "serving the store alone" "$T/warning"'
 check "default on an absent mount point: none" '[ -z "$(defaults "$T/absent" "$T/absent/experts.ds4n")" ]'
 
-# Both launchers: the default replica only from a mounted drive, and the strict check after --install,
+# The ds4-native launcher: the default replica only from a mounted drive, and the strict check after --install,
 # which builds the engine and reads no store (so a missing drive never blocks an install). The drive's
 # mount is ordered before Docker, which restarts containers that bind-mount their replica from it.
-for launcher in scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh \
-                scripts/inference/glm53/glm53-native/run-glm53-native.sh; do
-  L="$ROOT/$launcher"
-  check "$launcher: the default replica is the mounted drive's" \
-    'grep -Fq "STORE_REPLICAS=\"\$(inference_default_replicas /models/nvme2 /models/nvme2/" "$L" && grep -Fq "if [ -z \"\${STORE_REPLICAS+set}\" ]; then" "$L"'
-  check "$launcher: the replica check follows --install" \
-    '(( $(grep -n "^if \[ \"\$MODE\" = --install \]; then" "$L" | cut -d: -f1) < $(grep -n "^inference_store_replicas " "$L" | cut -d: -f1) ))'
-done
+launcher=scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh
+L="$ROOT/$launcher"
+check "$launcher: the default replica is the mounted drive's" \
+  'grep -Fq "STORE_REPLICAS=\"\$(inference_default_replicas /models/nvme2 /models/nvme2/" "$L" && grep -Fq "if [ -z \"\${STORE_REPLICAS+set}\" ]; then" "$L"'
+check "$launcher: the replica check follows --install" \
+  '(( $(grep -n "^if \[ \"\$MODE\" = --install \]; then" "$L" | cut -d: -f1) < $(grep -n "^inference_store_replicas " "$L" | cut -d: -f1) ))'
 check "the second drive mounts before Docker starts" \
   'grep -Fq "mountOptions = [ \"noatime\" \"nofail\" \"x-systemd.before=docker.service\" ];" "$ROOT/machines/desktop/disks.nix"'
 

@@ -290,7 +290,7 @@ jq -e '.defaultProvider == "desktop-vllm" and .defaultModel == "warmind-1017-nat
 # the ds41 engine's own default for requests that name no effort.
 jq -e '.defaultThinkingLevel == "max"' "$ROOT/pi/settings.json" >/dev/null ||
   fail "pi's global defaultThinkingLevel must be max"
-jq -e '[.providers["desktop-vllm"].models[].defaultThinkingLevel] | length == 7 and all(. == "max")' \
+jq -e '[.providers["desktop-vllm"].models[].defaultThinkingLevel] | length == 4 and all(. == "max")' \
   "$PI_MODELS" >/dev/null || fail "every primary must default to max thinking"
 jq -e '.targets["served-max"] == {"served": "desktop-vllm", "thinkingLevel": "max"}
   and any(.rules[]; .when.parentClass == "cloud" and .use.target == "served-max")' \

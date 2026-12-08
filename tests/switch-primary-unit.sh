@@ -20,28 +20,27 @@ check() {
   fi
 }
 
-PRIMARIES=(glm uncensored warmind deepseek glm-native uncensored-native cyber-native)
-PRIMARY_RE='(glm|uncensored|warmind|deepseek|glm-native|uncensored-native|cyber-native)'
-# The primaries toggle pairs up: each model's stock release and its uncensored build on one engine.
-# cyber-native (a security tuning of GLM-5.3 full) has no counterpart.
-PAIRED=(glm uncensored warmind deepseek glm-native uncensored-native)
-REQUESTS=("${PRIMARIES[@]}" toggle bogus "")
-ACTIVES=("${PRIMARIES[@]}" none multiple other:qwen38-27b-bf16 weird "")
-LASTS=("${PRIMARIES[@]}" none "")
+PRIMARIES=(glm uncensored warmind deepseek)
+PRIMARY_RE='(glm|uncensored|warmind|deepseek)'
+# Toggle pairs every primary up: each model's stock release and its uncensored build on one engine.
+# The GLM-5.3 full primaries were retired on 2026-12-08 with their model stores: no longer
+# primaries, served ids, launchers or catalog profiles, and the exhaustive loops below keep proving it.
+RETIRED=(glm-native uncensored-native cyber-native)
+REQUESTS=("${PRIMARIES[@]}" "${RETIRED[@]}" toggle bogus "")
+ACTIVES=("${PRIMARIES[@]}" "${RETIRED[@]}" none multiple other:qwen38-27b-bf16 weird "")
+LASTS=("${PRIMARIES[@]}" "${RETIRED[@]}" none "")
 engine() {
   case "$1" in
     glm | uncensored) echo hyperflare ;;
     warmind | deepseek) echo ds4-native ;;
-    glm-native | uncensored-native | cyber-native) echo ds4-native-glm53 ;;
     *) echo none ;;
   esac
 }
 # Whether a primary is its model's stock release or a dealigned build (dealignai's GLM, WARMIND).
 alignment() {
   case "$1" in
-    glm | deepseek | glm-native) echo stock ;;
-    uncensored | warmind | uncensored-native) echo uncensored ;;
-    cyber-native) echo cyber ;;
+    glm | deepseek) echo stock ;;
+    uncensored | warmind) echo uncensored ;;
     *) echo none ;;
   esac
 }
@@ -61,16 +60,13 @@ for request in "${REQUESTS[@]}"; do
       fi
       if [[ "$active" =~ ^${PRIMARY_RE}$ ]] || [ "$active" = none ]; then
         case "$request" in
-          glm | uncensored | warmind | deepseek | glm-native | uncensored-native | cyber-native)
+          glm | uncensored | warmind | deepseek)
             # An explicit request lands on exactly that primary.
             check "explicit: $ctx" '[ "$d" = "noop:$request" ] || [ "$d" = "start:$request" ]'
             check "noop iff already: $ctx" '[ "$active" != "$request" ] || [ "$d" = "noop:$request" ]'
             ;;
           toggle)
-            if [ "$active" = cyber-native ]; then
-              # No counterpart: refused, naming the primaries to choose from.
-              check "toggle refused without a counterpart: $ctx" '[[ "$d" == error:*"name a primary"* ]]'
-            elif [ "$active" != none ]; then
+            if [ "$active" != none ]; then
               # Toggle stays on the engine that serves and flips stock <-> uncensored: the counterpart.
               check "toggle stays on its engine: $ctx" \
                 '[[ "$d" == start:* ]] && [ "$(engine "${d#start:}")" = "$(engine "$active")" ]'
@@ -98,25 +94,23 @@ check "toggle from GLM goes to uncensored" '[ "$(primary_decide toggle glm none)
 check "toggle from uncensored goes to GLM" '[ "$(primary_decide toggle uncensored none)" = start:glm ]'
 check "toggle from DeepSeek goes to WARMIND" '[ "$(primary_decide toggle deepseek none)" = start:warmind ]'
 check "toggle from WARMIND goes to DeepSeek" '[ "$(primary_decide toggle warmind none)" = start:deepseek ]'
-check "toggle from GLM-5.3 full stock goes to its uncensored" '[ "$(primary_decide toggle glm-native none)" = start:uncensored-native ]'
-check "toggle from GLM-5.3 full uncensored goes to stock" '[ "$(primary_decide toggle uncensored-native none)" = start:glm-native ]'
 # An involution: two toggles return to where they began.
-for p in "${PAIRED[@]}"; do
+for p in "${PRIMARIES[@]}"; do
   first="$(primary_decide toggle "$p" none)"
   second="$(primary_decide toggle "${first#start:}" none)"
   check "toggling twice from $p returns to it ($first, $second)" '[ "$second" = "start:$p" ]'
 done
-# The counterpart is defined for the paired primaries only.
-for x in cyber-native none multiple other:qwen38-27b-bf16 weird ""; do
+# The counterpart is defined for the primaries only, and for every one of them.
+for x in "${RETIRED[@]}" none multiple other:qwen38-27b-bf16 weird ""; do
   check "no counterpart for '$x'" '[ -z "$(counterpart_of "$x")" ]'
 done
-# Every primary is either paired or cyber-native: no primary is forgotten by the toggle graph.
+# Every primary is paired: no primary is forgotten by the toggle graph.
 for p in "${PRIMARIES[@]}"; do
-  check "$p is paired or is cyber-native" '[ -n "$(counterpart_of "$p")" ] || [ "$p" = cyber-native ]'
+  check "$p is paired" '[ -n "$(counterpart_of "$p")" ]'
 done
-# is_primary is exactly the primaries.
+# is_primary is exactly the primaries: the retired GLM-5.3 full names are not.
 for p in "${PRIMARIES[@]}"; do check "is_primary $p" 'is_primary "$p"'; done
-for x in none multiple toggle status glm53-native other:x ""; do check "not a primary: '$x'" '! is_primary "$x"'; done
+for x in "${RETIRED[@]}" none multiple toggle status glm53-native other:x ""; do check "not a primary: '$x'" '! is_primary "$x"'; done
 
 # Sourcing must never run main, whatever $0 is: on 2026-11-14 a test sourced the
 # script as `bash -c 'source "$0"; …' SCRIPT`, the old BASH_SOURCE==$0 guard
@@ -147,22 +141,15 @@ for primary in "${PRIMARIES[@]}"; do
   check "round-trip $primary" '[ "$(primary_of_served "$(served_of_primary "$primary")")" = "$primary" ]'
 done
 check "unknown served id" '[ -z "$(primary_of_served qwen3.8-27b)" ]'
+for retired_id in glm-5.3-native glm-5.3-uncensored-native glm-5.3-cyber-native; do
+  check "retired served id $retired_id maps to no primary" '[ -z "$(primary_of_served "$retired_id")" ]'
+done
 # The two Hyperflare primaries are told apart by served id alone.
 check "glm serves the v18 id" '[ "$(served_of_primary glm)" = glm-5.3-flash-hyperflare-tp2-v18 ]'
 check "uncensored serves its variant's id" '[ "$(served_of_primary uncensored)" = glm-5.3-flash-hyperflare-tp2-v18-uncensored ]'
-check "glm-native serves GLM-5.3 full's stock id" '[ "$(served_of_primary glm-native)" = glm-5.3-native ]'
-check "uncensored-native serves GLM-5.3 full's uncensored id" '[ "$(served_of_primary uncensored-native)" = glm-5.3-uncensored-native ]'
-check "cyber-native serves GLM-5.3 full's cyber id" '[ "$(served_of_primary cyber-native)" = glm-5.3-cyber-native ]'
 check "the uncensored variant's id is uncensored" '[ "$(primary_of_served glm-5.3-flash-hyperflare-tp2-v18-uncensored)" = uncensored ]'
 check "each Hyperflare primary has its own variant" \
   '[ "$(variant_of_primary glm)" = v16 ] && [ "$(variant_of_primary uncensored)" = uncensored ] && [ -z "$(variant_of_primary warmind)" ]'
-check "each GLM-5.3 full primary has its own Backbone" \
-  '[ "$(weights_of_primary glm-native)" = stock ] && [ "$(weights_of_primary uncensored-native)" = uncensored ] &&
-   [ "$(weights_of_primary cyber-native)" = cyber ] && [ -z "$(weights_of_primary glm)" ] && [ -z "$(weights_of_primary warmind)" ]'
-# A primary has a variant, a Backbone, or neither (DS4.1's launcher takes WEIGHTS=<primary>), never both.
-for p in "${PRIMARIES[@]}"; do
-  check "$p has at most one of variant/Backbone" '[ -z "$(variant_of_primary "$p")" ] || [ -z "$(weights_of_primary "$p")" ]'
-done
 # Each Hyperflare primary's container is the one v18's pins derive for its variant,
 # and every primary is in the real profile catalog (the Hyperflare switcher quiesces only
 # catalog profiles). The cyber-hybrid variants were retired on 2026-11-15: no longer a
@@ -183,17 +170,19 @@ check "the retired cyber variants are neither primaries nor catalog profiles" \
      for c in glm53-flash-hyperflare-tp2-cyber-hybrid glm53-flash-hyperflare-tp2-cyber-hybrid-bf16; do
        printf "%s\n" "${PRIMARY_CONTAINERS[@]}" "${INFERENCE_PROFILE_CONTAINERS[@]}" | grep -Fxq "$c" && exit 1
      done; exit 0 )'
+check "the retired GLM-5.3 full container is neither a primary nor a catalog profile" \
+  '( source "$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
+     printf "%s\n" "${PRIMARY_CONTAINERS[@]}" "${INFERENCE_PROFILE_CONTAINERS[@]}" | grep -Fxq glm53-native && exit 1; exit 0 )'
 
 # --- dispatch: the real start/stop reach the right launcher with the right variant ---
 # Stub launchers print what they were given; the stubs further down replace these functions.
 dispatch_dir="$(mktemp -d)"
-for stub in glm-switch ds41-run glm-native-run; do
+for stub in glm-switch ds41-run; do
   printf '#!/usr/bin/env bash\necho "%s VARIANT=${VARIANT-unset} PREFILL=${PREFILL-unset} PCIE=${PCIE_PERF_CHECK-unset} WEIGHTS=${WEIGHTS-unset} $*"\n' "$stub" >"$dispatch_dir/$stub"
   chmod +x "$dispatch_dir/$stub"
 done
 GLM_SWITCH="$dispatch_dir/glm-switch"
 DS41_RUN="$dispatch_dir/ds41-run"
-GLM_NATIVE_RUN="$dispatch_dir/glm-native-run"
 check "start glm serves variant v16" '[ "$(start_primary glm)" = "glm-switch VARIANT=v16 PREFILL=pipelined PCIE=bypass WEIGHTS=unset start" ]'
 check "start uncensored serves variant uncensored" '[ "$(start_primary uncensored)" = "glm-switch VARIANT=uncensored PREFILL=pipelined PCIE=bypass WEIGHTS=unset start" ]'
 check "stop glm stops v16" '[ "$(stop_primary glm)" = "glm-switch VARIANT=v16 PREFILL=pipelined PCIE=bypass WEIGHTS=unset stop" ]'
@@ -206,14 +195,9 @@ check "start warmind launches the ds41 weights" '[ "$(start_primary warmind)" = 
 check "start deepseek launches the ds41 weights" '[ "$(start_primary deepseek)" = "ds41-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=deepseek --launch" ]'
 check "stop warmind stops ds41" '[ "$(stop_primary warmind)" = "ds41-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=unset --stop" ]'
 check "stop none does nothing" '[ -z "$(stop_primary none)" ]'
-check "start glm-native launches the stock Backbone" '[ "$(start_primary glm-native)" = "glm-native-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=stock --launch" ]'
-check "start uncensored-native launches the uncensored Backbone" \
-  '[ "$(start_primary uncensored-native)" = "glm-native-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=uncensored --launch" ]'
-check "start cyber-native launches the cyber Backbone" '[ "$(start_primary cyber-native)" = "glm-native-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=cyber --launch" ]'
-check "an inherited WEIGHTS cannot pick glm-native's Backbone" \
-  '[ "$(WEIGHTS=cyber start_primary glm-native)" = "glm-native-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=stock --launch" ]'
-for p in glm-native uncensored-native cyber-native; do
-  check "stop $p stops the GLM-5.3 container" '[ "$(stop_primary "$p")" = "glm-native-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=unset --stop" ]'
+# The dispatcher has no hidden route to a retired launcher: it launches and stops nothing.
+for p in "${RETIRED[@]}"; do
+  check "a retired primary ($p) launches and stops nothing" '[ -z "$(start_primary "$p")" ] && [ -z "$(stop_primary "$p")" ]'
 done
 rm -rf "$dispatch_dir"
 
@@ -232,7 +216,7 @@ unset NVIDIA_RC
 unset -f nvidia-smi
 
 # --- read_active / read_last against stubbed container state ----------------
-INFERENCE_PROFILE_CONTAINERS=(qwen38-27b-bf16 "$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DS41_CONTAINER" "$GLM_NATIVE_CONTAINER")
+INFERENCE_PROFILE_CONTAINERS=(qwen38-27b-bf16 "$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DS41_CONTAINER")
 declare -A running=() label=() finished=()
 inference_container_running() { [ "${running[$1]:-1}" = 0 ]; }
 container_label() { printf '%s' "${label[$1]:-}"; }
@@ -255,22 +239,6 @@ state; running[$UNCENSORED_CONTAINER]=0; running[$DS41_CONTAINER]=0
 check "uncensored and ds41 up" '[ "$(read_active)" = multiple ]'
 state; running[qwen38-27b-bf16]=0
 check "foreign profile on the GPUs" '[ "$(read_active)" = "other:qwen38-27b-bf16" ]'
-state; running[$GLM_NATIVE_CONTAINER]=0; label[$GLM_NATIVE_CONTAINER]=glm-5.3-native
-check "active glm-native (stock Backbone)" '[ "$(read_active)" = glm-native ]'
-state; running[$GLM_NATIVE_CONTAINER]=0; label[$GLM_NATIVE_CONTAINER]=glm-5.3-uncensored-native
-check "active uncensored-native" '[ "$(read_active)" = uncensored-native ]'
-state; running[$GLM_NATIVE_CONTAINER]=0; label[$GLM_NATIVE_CONTAINER]=glm-5.3-cyber-native
-check "active cyber-native" '[ "$(read_active)" = cyber-native ]'
-state; running[$GLM_NATIVE_CONTAINER]=0; label[$GLM_NATIVE_CONTAINER]=mystery
-check "the GLM container with an unknown label is foreign" '[[ "$(read_active)" == other:"$GLM_NATIVE_CONTAINER"* ]]'
-state; running[$GLM_NATIVE_CONTAINER]=0; running[$DS41_CONTAINER]=0; label[$GLM_NATIVE_CONTAINER]=glm-5.3-uncensored-native
-check "uncensored-native and ds41 up" '[ "$(read_active)" = multiple ]'
-state; finished[$DS41_CONTAINER]=2026-11-14T09:00:00Z; finished[$GLM_NATIVE_CONTAINER]=2026-11-14T10:00:00Z
-check "the GLM container stopped last without a label defaults to its launcher's uncensored" '[ "$(read_last)" = uncensored-native ]'
-state; finished[$GLM_NATIVE_CONTAINER]=2026-11-14T10:00:00Z; label[$GLM_NATIVE_CONTAINER]=glm-5.3-cyber-native
-check "the GLM container stopped last on its cyber Backbone resumes as cyber-native" '[ "$(read_last)" = cyber-native ]'
-state; finished[$GLM_NATIVE_CONTAINER]=2026-11-14T10:00:00Z; label[$GLM_NATIVE_CONTAINER]=glm-5.3-native
-check "the GLM container stopped last on its stock Backbone resumes as glm-native" '[ "$(read_last)" = glm-native ]'
 state
 check "nothing running" '[ "$(read_active)" = none ]'
 state; finished[$GLM_CONTAINER]=2026-11-14T10:00:00Z; finished[$DS41_CONTAINER]=2026-11-14T09:00:00Z
@@ -334,15 +302,6 @@ check "from uncensored to warmind: gate, stop uncensored, wait, start, report" \
 FAIL_STARTS="warmind" run_switch warmind uncensored
 check "a failed ds41 start restores uncensored" \
   '[ "$switch_rc" = 1 ] && [ "$calls" = "idle stop:uncensored gpus start:warmind gpus start:uncensored" ]'
-run_switch glm-native warmind
-check "to glm-native: gate, stop, wait, start, report" \
-  '[ "$switch_rc" = 0 ] && [ "$calls" = "idle stop:warmind gpus start:glm-native report:glm-native" ]'
-FAIL_STARTS="glm-native" run_switch glm-native uncensored
-check "a failed glm-native start restores the previous primary" \
-  '[ "$switch_rc" = 1 ] && [ "$calls" = "idle stop:uncensored gpus start:glm-native gpus start:uncensored" ]'
-run_switch deepseek glm-native
-check "from glm-native to deepseek: gate, stop glm-native, wait, start, report" \
-  '[ "$switch_rc" = 0 ] && [ "$calls" = "idle stop:glm-native gpus start:deepseek report:deepseek" ]'
 REPORT_RC=1
 report() { echo "report:$1" >>"$log_file"; return "${REPORT_RC:-0}"; }
 run_switch glm warmind
@@ -399,25 +358,10 @@ check "toggle with nothing running resumes uncensored" '[ "$request_rc" = 0 ] &&
 state
 run uncensored
 check "uncensored from nothing goes straight to its switcher" '[ "$request_rc" = 0 ] && [ "$calls" = "start:uncensored report:uncensored" ]'
-state; running[$GLM_NATIVE_CONTAINER]=0; label[$GLM_NATIVE_CONTAINER]=glm-5.3-native
-run status
-check "status names glm-native's stock id and toggles it to uncensored-native" \
-  '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     glm-native (glm-5.3-native)"* ]] && [[ "$request_out" == *"toggle ->   start:uncensored-native"* ]]'
-run toggle
-check "toggle from glm-native swaps the Backbone to uncensored" \
-  '[ "$request_rc" = 0 ] && [ "$calls" = "idle stop:glm-native gpus start:uncensored-native report:uncensored-native" ]'
-run warmind
-check "glm-native to warmind: gate, stop glm-native, wait, start, report" \
-  '[ "$request_rc" = 0 ] && [ "$calls" = "idle stop:glm-native gpus start:warmind report:warmind" ]'
-state; running[$GLM_NATIVE_CONTAINER]=0; label[$GLM_NATIVE_CONTAINER]=glm-5.3-cyber-native
-run status
-check "status names cyber-native's id and that toggle has nowhere to go" \
-  '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     cyber-native (glm-5.3-cyber-native)"* ]] && [[ "$request_out" == *"toggle ->   error:"* ]]'
-run toggle
-check "toggle from cyber-native is refused and touches nothing" '[ "$request_rc" = 1 ] && [ -z "$calls" ]'
+state; running[$GLM_CONTAINER]=0
 run glm-native
-check "cyber-native to glm-native swaps the Backbone" \
-  '[ "$request_rc" = 0 ] && [ "$calls" = "idle stop:cyber-native gpus start:glm-native report:glm-native" ]'
+check "a retired primary cannot be requested: refused, nothing touched" \
+  '[ "$request_rc" = 1 ] && [ -z "$calls" ] && [[ "$request_out" == *"unknown request"* ]]'
 state; running[qwen38-27b-bf16]=0
 run toggle
 check "a foreign profile refuses the switch and touches nothing" \

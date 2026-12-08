@@ -135,9 +135,8 @@ Mixed agent traffic 44–85 tok/s fleet; single-stream ~60–100. Five reviewers
 - **The patch renamed** from `maya-serve-keepalive.patch` to `maya-serve.patch` when it took the
   DSML fix. The installed copy is keyed by the patch's hash, so the new patch is a new
   `/models/ds41/native/maya-b3fa99ec244e-<sha>` directory. `--install` builds it beside the old one,
-  and the old one stays the rollback until it is removed by hand. Both launchers (this one and
-  `run-glm53-native.sh`) serve that one copy and run the same Maya tests before installing it.
-  `tests/glm53-native-contract.sh` asserts that.
+  and the old one stays the rollback until it is removed by hand. (The GLM-5.3 full launcher,
+  `run-glm53-native.sh`, served the same copy until it was retired on 2026-12-08.)
   Deployed 2026-11-30 from this branch:
   - `--install` built `maya-b3fa99ec244e-0b24b1de2a2b` and its 180 launcher tests passed.
   - `WEIGHTS=deepseek` was relaunched by `--stop` then `--launch`. `switch-primary.sh` is a

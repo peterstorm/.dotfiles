@@ -3,13 +3,14 @@
 # contract; it defines functions only.
 #
 # Since 2026-11-14 the primaries (warmind-1017-native,
-# deepseek-v4.1-flash-native, glm-5.3-flash-hyperflare-tp2-v16, and since
-# 2026-11-15 glm-5.3-flash-hyperflare-tp2-uncensored, and since 2026-11-21
-# GLM-5.3 full's glm-5.3-native, glm-5.3-uncensored-native and
-# glm-5.3-cyber-native) are the only
-# local models Pi offers (scripts/inference/switch-primary.sh). Retired profiles
-# stay launchable; restore a profile's catalog entry from git history before
-# pointing Pi at it.
+# deepseek-v4.1-flash-native, and the GLM-5.3 Flash pair on Hyperflare: v16's
+# ids, then v17's, and since 2026-12-08 glm-5.3-flash-hyperflare-tp2-v18 and its
+# -uncensored build) are the only
+# local models Pi offers (scripts/inference/switch-primary.sh). GLM-5.3 full's three
+# ds4-native ids (glm-5.3-native, glm-5.3-uncensored-native, glm-5.3-cyber-native)
+# were retired on 2026-12-08 with their model stores. Retired profiles
+# stay launchable where their launcher survives; restore a profile's catalog entry
+# from git history before pointing Pi at it.
 
 PI_CATALOG_FILE="${PI_CATALOG_FILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/pi/models.json}"
 

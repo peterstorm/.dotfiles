@@ -1,26 +1,23 @@
 #!/usr/bin/env bash
-# Switch desktop's primary model. The primaries are seven served models on three
+# Switch desktop's primary model. The primaries are four served models on two
 # engines, one engine on both GPUs at a time:
 #   glm                glm-5.3-flash-hyperflare-tp2-v18             NVIDIA Hyperflare v18  (glm53/switch-glm53-hyperflare-tp2-v18.sh, VARIANT=v16: nvidia's FP4-Local)
 #   uncensored         glm-5.3-flash-hyperflare-tp2-v18-uncensored  NVIDIA Hyperflare v18  (same switcher, VARIANT=uncensored: dealignai's UNCENSORED build in v16's storage)
 #   warmind            warmind-1017-native                          ds4-native + Maya  (deepseek/ds41-1017-native/run-ds41-1017-native.sh)
 #   deepseek           deepseek-v4.1-flash-native                   ds4-native + Maya  (same launcher, WEIGHTS=deepseek)
-#   glm-native         glm-5.3-native                               ds4-native GLM-5.3 full + Maya  (glm53/glm53-native/run-glm53-native.sh, WEIGHTS=stock: zai's release)
-#   uncensored-native  glm-5.3-uncensored-native                    same launcher, WEIGHTS=uncensored (kitaniai's: dealignai's UNCENSORED surgery)
-#   cyber-native       glm-5.3-cyber-native                         same launcher, WEIGHTS=cyber (dealignai's CYBERSECURITY surgery)
 #
 # The GLM pair moved from v16 (the AzallazA fork) to v17 (upstream Hyperflare v0.5.0, pipelined
-# prefill) on 2026-12-01, and moves to v18 (Hyperflare v0.7.2, every core exported with the
-# NVFP4 MTP draft quantization) once the v18 cores pass their bench. v16's and v17's switchers
-# still launch their containers, now plain catalog profiles.
+# prefill) on 2026-12-01, and to v18 (Hyperflare v0.7.2, every core exported with the NVFP4 MTP
+# draft quantization) on 2026-12-08. v16's and v17's switchers still launch their containers,
+# now plain catalog profiles. The GLM-5.3 full primaries on ds4-native (glm-native,
+# uncensored-native, cyber-native) were retired on 2026-12-08 with their model stores.
 #
 # Usage: switch-primary.sh [toggle|PRIMARY|status]   (default: toggle)
 #   toggle    stock <-> uncensored on the engine that serves: GLM <-> uncensored (Hyperflare),
-#             DeepSeek <-> WARMIND (ds4-native), glm-native <-> uncensored-native (GLM-5.3 full);
-#             with nothing running, bring back whichever primary stopped last. cyber-native has
-#             no counterpart: toggling it is refused
-#   PRIMARY   glm, uncensored, warmind, deepseek, glm-native, uncensored-native or cyber-native:
-#             make that one the primary (no-op if it already is)
+#             DeepSeek <-> WARMIND (ds4-native); with nothing running, bring back whichever
+#             primary stopped last
+#   PRIMARY   glm, uncensored, warmind or deepseek: make that one the primary (no-op if it
+#             already is)
 #   status    what serves now, and what toggle would do
 #
 # Run anywhere: off desktop it re-runs itself there over ssh. Each engine keeps
@@ -36,13 +33,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GLM_CONTAINER="glm53-flash-hyperflare-tp2-v18"
 UNCENSORED_CONTAINER="glm53-flash-hyperflare-tp2-v18-uncensored"
 DS41_CONTAINER="ds41-1017-native"
-GLM_NATIVE_CONTAINER="glm53-native"
 # Every container that can be a primary; the catalog's other profiles are foreign to the switcher.
-PRIMARY_CONTAINERS=("$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DS41_CONTAINER" "$GLM_NATIVE_CONTAINER")
+PRIMARY_CONTAINERS=("$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DS41_CONTAINER")
 # The Hyperflare primaries share one switcher; it serves the variant it is given.
 GLM_SWITCH="$SCRIPT_DIR/glm53/switch-glm53-hyperflare-tp2-v18.sh"
 DS41_RUN="$SCRIPT_DIR/deepseek/ds41-1017-native/run-ds41-1017-native.sh"
-GLM_NATIVE_RUN="$SCRIPT_DIR/glm53/glm53-native/run-glm53-native.sh"
 SERVING_HOST="desktop"
 
 # --- functional core -------------------------------------------------------
@@ -54,9 +49,6 @@ primary_of_served() {
     glm-5.3-flash-hyperflare-tp2-v18-uncensored) echo uncensored ;;
     warmind-1017-native) echo warmind ;;
     deepseek-v4.1-flash-native) echo deepseek ;;
-    glm-5.3-native) echo glm-native ;;
-    glm-5.3-uncensored-native) echo uncensored-native ;;
-    glm-5.3-cyber-native) echo cyber-native ;;
     *) echo "" ;;
   esac
 }
@@ -66,17 +58,14 @@ served_of_primary() {
     uncensored) echo glm-5.3-flash-hyperflare-tp2-v18-uncensored ;;
     warmind) echo warmind-1017-native ;;
     deepseek) echo deepseek-v4.1-flash-native ;;
-    glm-native) echo glm-5.3-native ;;
-    uncensored-native) echo glm-5.3-uncensored-native ;;
-    cyber-native) echo glm-5.3-cyber-native ;;
   esac
 }
 
 # Whether a name is a primary: the one list every decision below checks against.
-PRIMARY_NAMES="glm, uncensored, warmind, deepseek, glm-native, uncensored-native or cyber-native"
+PRIMARY_NAMES="glm, uncensored, warmind or deepseek"
 is_primary() {
   case "$1" in
-    glm | uncensored | warmind | deepseek | glm-native | uncensored-native | cyber-native) return 0 ;;
+    glm | uncensored | warmind | deepseek) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -90,26 +79,15 @@ variant_of_primary() {
   esac
 }
 
-# The Backbone a GLM-5.3 full primary serves (run-glm53-native.sh's WEIGHTS); empty for the others.
-weights_of_primary() {
-  case "$1" in
-    glm-native) echo stock ;;
-    uncensored-native) echo uncensored ;;
-    cyber-native) echo cyber ;;
-  esac
-}
-
 # A primary's counterpart: the same model on the same engine, stock <-> uncensored (dealignai's
-# GLM builds, jcartu's WARMIND). Toggle's whole graph (operator choice, 2026-11-19); empty for
-# anything that is not a primary, and for cyber-native (a security tuning, reached by name).
+# GLM builds, jcartu's WARMIND). Toggle's whole graph (operator choice, 2026-11-19). Every
+# primary has one, so toggle always has somewhere to go; empty only for what is not a primary.
 counterpart_of() {
   case "$1" in
     glm) echo uncensored ;;
     uncensored) echo glm ;;
     deepseek) echo warmind ;;
     warmind) echo deepseek ;;
-    glm-native) echo uncensored-native ;;
-    uncensored-native) echo glm-native ;;
   esac
 }
 
@@ -118,11 +96,11 @@ counterpart_of() {
 #   REQUEST    toggle | <primary>
 #   ACTIVE     <primary> | none | multiple | other:<container>
 #   LAST       <primary> | none   (the primary that stopped most recently)
-# Toggle goes to the active primary's counterpart, so it stays on the engine that serves and two
-# toggles return to where they began; a primary without one (cyber-native) refuses it; with nothing
-# active it brings back LAST. Total over its inputs: every combination yields one of the three forms.
+# Toggle goes to the active primary's counterpart (every primary has one), so it stays on the
+# engine that serves and two toggles return to where they began; with nothing active it brings
+# back LAST. Total over its inputs: every combination yields one of the three forms.
 primary_decide() {
-  local request="$1" active="$2" last="$3" counterpart
+  local request="$1" active="$2" last="$3"
   case "$active" in
     multiple) echo "error:more than one primary is running; stop all but one by hand"; return ;;
     other:*) echo "error:${active#other:} holds the GPUs; stop it before switching primaries"; return ;;
@@ -138,12 +116,7 @@ primary_decide() {
       fi
       return
     fi
-    counterpart="$(counterpart_of "$active")"
-    if [ -n "$counterpart" ]; then
-      echo "start:$counterpart"
-    else
-      echo "error:$active has no stock/uncensored counterpart to toggle to; name a primary: $PRIMARY_NAMES"
-    fi
+    echo "start:$(counterpart_of "$active")"
   elif is_primary "$request"; then
     if [ "$active" = "$request" ]; then echo "noop:$request"; else echo "start:$request"; fi
   else
@@ -204,14 +177,14 @@ primary_of_container() {
   case "$1" in
     "$GLM_CONTAINER") echo glm ;;
     "$UNCENSORED_CONTAINER") echo uncensored ;;
-    "$DS41_CONTAINER" | "$GLM_NATIVE_CONTAINER") labelled_primary "$1" ;;
+    "$DS41_CONTAINER") labelled_primary "$1" ;;
   esac
 }
 
 # LAST: of the primary containers that exist, the one that stopped most recently
 # (RFC 3339 UTC timestamps sort lexically); a ds4-native stop counts as the
-# weights it last served, its launcher's default (WARMIND, GLM-5.3 uncensored)
-# when the label is missing or names no primary.
+# weights it last served, its launcher's default (WARMIND) when the label is missing or
+# names no primary.
 read_last() {
   local container stopped_at primary newest="" newest_at="0001-01-01T00:00:00Z"
   for container in "${PRIMARY_CONTAINERS[@]}"; do
@@ -220,10 +193,7 @@ read_last() {
   done
   [ -n "$newest" ] || { echo none; return; }
   primary="$(primary_of_container "$newest")"
-  if [ -z "$primary" ]; then
-    case "$newest" in "$GLM_NATIVE_CONTAINER") primary=uncensored-native ;; *) primary=warmind ;; esac
-  fi
-  echo "$primary"
+  echo "${primary:-warmind}"
 }
 
 # Returns 1 (does not exit) so the rollback path can still run after a timeout.
@@ -263,7 +233,6 @@ stop_primary() {
       VARIANT="$(variant_of_primary "$1")" PREFILL="$HYPERFLARE_PREFILL" PCIE_PERF_CHECK="$HYPERFLARE_PCIE_PERF_CHECK" \
         "$GLM_SWITCH" stop ;;
     warmind | deepseek) "$DS41_RUN" --stop ;;
-    glm-native | uncensored-native | cyber-native) "$GLM_NATIVE_RUN" --stop ;;
     none) ;;
   esac
 }
@@ -277,8 +246,6 @@ start_primary() {
       VARIANT="$(variant_of_primary "$1")" PREFILL="$HYPERFLARE_PREFILL" PCIE_PERF_CHECK="$HYPERFLARE_PCIE_PERF_CHECK" \
         "$GLM_SWITCH" start ;;
     warmind | deepseek) WEIGHTS="$1" "$DS41_RUN" --launch ;;
-    # WEIGHTS explicit, as VARIANT above: an inherited WEIGHTS cannot pick the Backbone.
-    glm-native | uncensored-native | cyber-native) WEIGHTS="$(weights_of_primary "$1")" "$GLM_NATIVE_RUN" --launch ;;
   esac
 }
 

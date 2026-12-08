@@ -4,9 +4,7 @@
  * ARTEX (the agent platform on homelab's k8s) sends its LLM calls to whatever desktop
  * serves on :8000. After a `/switch` it must name the model that now serves, with that
  * model's context window, and run no more agents at once than the engine has Lanes.
- * GLM-5.3 full takes one request at a time and sets aside only ~42K tokens of other
- * conversations, so parallel agents re-read each other's prompts from scratch; the
- * Flash engines batch and want the parallelism.
+ * Both engines batch (Hyperflare's slots, ds4-native's Lanes) and want the parallelism.
  *
  * /switch owns one ARTEX profile, MANAGED_PROFILE, and points it at the primary; the
  * other profiles are the operator's and are never edited. The core here is pure (the
@@ -18,28 +16,23 @@ import { errorMessage } from "../model-routing/served.js";
 import type { Primary } from "./switch.js";
 
 /** The engines the primaries run on. */
-export type Engine = "hyperflare" | "ds4-native" | "glm53-native";
+export type Engine = "hyperflare" | "ds4-native";
 
 export const ENGINE_OF: Readonly<Record<Primary, Engine>> = Object.freeze({
 	glm: "hyperflare",
 	uncensored: "hyperflare",
 	warmind: "ds4-native",
 	deepseek: "ds4-native",
-	"glm-native": "glm53-native",
-	"uncensored-native": "glm53-native",
-	"cyber-native": "glm53-native",
 });
 
 /**
  * Requests each engine decodes at once, as its launcher configures it, checked against
  * the launchers by artex.test.ts: Hyperflare's package has 8 slots and ds4-native runs
- * LANES=4 (both numbers read from the launcher), while the GLM-5.3 full launcher is
- * checked only for its one-request-at-a-time statement.
+ * LANES=4 (both numbers read from the launcher).
  */
 export const ENGINE_LANES: Readonly<Record<Engine, number>> = Object.freeze({
 	hyperflare: 8,
 	"ds4-native": 4,
-	"glm53-native": 1,
 });
 
 /**

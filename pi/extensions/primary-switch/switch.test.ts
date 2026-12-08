@@ -20,8 +20,8 @@ import {
 	type SwitchRequest,
 } from "./switch";
 
-const GLM = "glm-5.3-flash-hyperflare-tp2-v17";
-const UNCENSORED = "glm-5.3-flash-hyperflare-tp2-v17-uncensored";
+const GLM = "glm-5.3-flash-hyperflare-tp2-v18";
+const UNCENSORED = "glm-5.3-flash-hyperflare-tp2-v18-uncensored";
 const WARMIND = "warmind-1017-native";
 /** Every primary's served id; the Record type makes a new primary a compile error until it is listed. */
 const SERVED: Readonly<Record<Primary, string>> = {
@@ -29,10 +29,9 @@ const SERVED: Readonly<Record<Primary, string>> = {
 	uncensored: UNCENSORED,
 	warmind: WARMIND,
 	deepseek: "deepseek-v4.1-flash-native",
-	"glm-native": "glm-5.3-native",
-	"uncensored-native": "glm-5.3-uncensored-native",
-	"cyber-native": "glm-5.3-cyber-native",
 };
+/** The GLM-5.3 full primaries, retired on 2026-12-08: no word, report or status line may name one again. */
+const RETIRED = ["glm-native", "uncensored-native", "cyber-native"] as const;
 const SCRIPT = join(import.meta.dir, "../../../scripts/inference/switch-primary.sh");
 const CATALOG = join(import.meta.dir, "../../models.json");
 
@@ -115,7 +114,7 @@ describe("parsing the /switch request", () => {
 	});
 
 	it("refuses unknown words and extra arguments with the usage", () => {
-		for (const args of ["qwen", "glm warmind", "--force", "stop"]) {
+		for (const args of ["qwen", "glm warmind", "--force", "stop", ...RETIRED]) {
 			const parsed = parseSwitchRequest(args);
 			expect(parsed.ok).toBe(false);
 			if (!parsed.ok) expect(parsed.error).toContain("usage: /switch");
@@ -124,10 +123,11 @@ describe("parsing the /switch request", () => {
 
 	it("completes request words by prefix, each with a description", () => {
 		expect(switchCompletions("").map((item) => item.value)).toEqual([...SWITCH_REQUESTS]);
-		expect(switchCompletions("g").map((item) => item.value)).toEqual(["glm", "glm-native"]);
-		expect(switchCompletions("glm-").map((item) => item.value)).toEqual(["glm-native"]);
-		expect(switchCompletions("u").map((item) => item.value)).toEqual(["uncensored", "uncensored-native"]);
-		expect(switchCompletions("c").map((item) => item.value)).toEqual(["cyber-native"]);
+		expect(switchCompletions("g").map((item) => item.value)).toEqual(["glm"]);
+		expect(switchCompletions("u").map((item) => item.value)).toEqual(["uncensored"]);
+		expect(switchCompletions("d").map((item) => item.value)).toEqual(["deepseek"]);
+		expect(switchCompletions("glm-")).toEqual([]);
+		expect(switchCompletions("c")).toEqual([]);
 		expect(switchCompletions("x")).toEqual([]);
 		expect(switchCompletions("").every((item) => item.description.length > 0)).toBe(true);
 	});
@@ -206,6 +206,10 @@ describe("parsing the switch-primary.sh report", () => {
 			ok: false,
 			error: 'switch-primary.sh reported an unknown primary "x"',
 		});
+		for (const retired of RETIRED) {
+			expect(parseSwitchReport(reportOf(retired, "glm-5.3-native")).ok).toBe(false);
+			expect(parseStatusActive(`active:     ${retired} (glm-5.3-native)\n`)).toBeUndefined();
+		}
 	});
 
 	it("keeps the meaningful tail of a failure and drops ssh banners", () => {

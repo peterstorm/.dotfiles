@@ -44,8 +44,8 @@ check "no tty means no -t flag, and ssh gets the host first" '[ "$(sed -n 1p "$w
 check "the request is forwarded to the serving host's copy of the script" \
   'grep -q "switch-primary.sh status" "$work/ssh-args"'
 
-run_off_host glm-native
-check "a named primary is forwarded too" 'grep -q "switch-primary.sh glm-native" "$work/ssh-args"'
+run_off_host deepseek
+check "a named primary is forwarded too" 'grep -q "switch-primary.sh deepseek" "$work/ssh-args"'
 
 run_off_host
 check "no argument forwards a bare invocation (the script defaults to toggle)" \

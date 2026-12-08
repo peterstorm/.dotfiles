@@ -10,7 +10,6 @@ pi/
 ├── extensions/       # Custom extensions (→ ~/.pi/agent/extensions/)
 │   ├── creative-project-scope/ # Trusted ~/dev/creative subtree resources
 │   ├── glm-guard/    # Keeps a served GLM's reasoning from poisoning its own context
-│   ├── glm-native-compaction/ # Compacts on GLM-5.3 full (ds4-native) without thinking
 │   ├── monitor/      # Background monitors whose completion wakes the session
 │   ├── model-routing/ # Pure child-model routing policy
 │   ├── nvim-relay/   # Socket relay.nvim ships Neovim selections into; replies back out
@@ -242,13 +241,13 @@ this server with the real Neovim adapter, and reads replies this extension write
 ## Local AI Workstation
 
 `models.json` registers one OpenAI-compatible provider on the `desktop` workstation
-with the seven **primary** models, served by three engines that take turns on port 8000
-(the full table, with launchers and pins, is `scripts/inference/INDEX.md`). The Flash ones:
+with the four **primary** models, served by two engines that take turns on port 8000
+(the full table, with launchers and pins, is `scripts/inference/INDEX.md`):
 
 - `desktop-vllm/warmind-1017-native` — jcartu's abliterated WARMIND-1017 on ds4-native behind Maya's server: Experts streamed from the NVMe, DSpark, 262,144-token context, conversations kept as KV checkpoints in RAM. **Pi's default model.**
 - `desktop-vllm/deepseek-v4.1-flash-native` — stock DeepSeek-V4.1-Flash-1017 at released precision on the same engine; only the Backbone differs.
-- `desktop-vllm/glm-5.3-flash-hyperflare-tp2-v17` — the `glm` primary since 2026-12-01: GLM-5.3-Flash (NVIDIA FP4-Local) on upstream NVIDIA Hyperflare v0.5.0 with hyperflare-recipes PR #55's pipelined prefill and the token embedding in host memory, TP2/DCP2: 8 slots, MTP 5, ~2.34M KV tokens, vision. Against v16 (the AzallazA fork it replaced, `…-tp2-v16`, still launchable as the rollback): prefill +18–20 %, c8 decode +14 %, KV +4.6 %. The engine serves a 1,048,576-token context but the catalog caps it at **400K** (2026-11-15: at 1M both GLM builds spiral into degenerate reasoning, so Pi compacts earlier). GLM always thinks; `reasoning_effort` `low`/`high` select that effort and anything else gives max. Runbook `scripts/inference/runbooks/glm53-flash-hyperflare-tp2-v17-runbook-2026-11-27.md`.
-- `desktop-vllm/glm-5.3-flash-hyperflare-tp2-v17-uncensored` — the `uncensored` primary (variant `uncensored`, since 2026-11-15; on v17 since 2026-12-01, `…-tp2-uncensored` on v16 before): dealignai's GLM-5.3-Flash-UNCENSORED-NVFP4 (`745aac2f`, the refusal edit in every layer, experts included) converted by `scripts/inference/glm53/glm53-uncensored-convert.py` into v16's storage formats — dense FP8, slab-CSF expert scales with the gate/up globals folded, and v16's vision tower, expert input scales and chat template — so it fits v16's GPU budget (on v17 2,335,232 KV tokens, against stock's 2,342,912). Same engine, flags, 400K catalog cap and vision as `glm`. On the 21-prompt refusal probe it refused none at default effort (four answers ran out of the probe's 4K-token cap mid-thinking) and one at low effort (a request for copyrighted lyrics), against v16's 3 and the retired `cyber-hybrid-bf16`'s 6. Reached by name and as GLM's toggle counterpart (since 2026-11-19 toggle flips stock ↔ uncensored on the engine that serves: GLM ↔ this, DeepSeek ↔ WARMIND). It replaced the CYBERSECURITY splices (`cyber-hybrid`, `cyber-hybrid-bf16`), retired the same day. Build and rationale in the runbook's *Variant: uncensored* section.
+- `desktop-vllm/glm-5.3-flash-hyperflare-tp2-v18` — the `glm` primary since 2026-12-08: GLM-5.3-Flash (NVIDIA FP4-Local) on upstream NVIDIA Hyperflare v0.7.2 with hyperflare-recipes' pipelined prefill, the token embedding in host memory and the NVFP4 MTP draft quantization, TP2/DCP2: 8 slots, MTP 5, ~2.39M KV tokens, vision. Against v17 (Hyperflare v0.5.0, still launchable as the rollback): decode +9 / +6 / +2 % at c1 / c4 / c8, cold prefill −9 to −12 % (upstream's two-term A4 activation quantization, traded for ~24 % lower KLD), KV +2 %. The engine serves a 1,048,576-token context but the catalog caps it at **400K** (2026-11-15: at 1M both GLM builds spiral into degenerate reasoning, so Pi compacts earlier). GLM always thinks; `reasoning_effort` `low`/`high` select that effort and anything else gives max. Runbook `scripts/inference/runbooks/glm53-flash-hyperflare-tp2-v18-runbook-2026-12-08.md`.
+- `desktop-vllm/glm-5.3-flash-hyperflare-tp2-v18-uncensored` — the `uncensored` primary (variant `uncensored`, since 2026-11-15; on v18 since 2026-12-08, v17 before it and `…-tp2-uncensored` on v16 before that): dealignai's GLM-5.3-Flash-UNCENSORED-NVFP4 (`745aac2f`, the refusal edit in every layer, experts included) converted by `scripts/inference/glm53/glm53-uncensored-convert.py` into v16's storage formats — dense FP8, slab-CSF expert scales with the gate/up globals folded, and v16's vision tower, expert input scales and chat template — so it fits v16's GPU budget (on v17 2,335,232 KV tokens, against stock's 2,342,912). Same engine, flags, 400K catalog cap and vision as `glm`. On the 21-prompt refusal probe it refused none at default effort (four answers ran out of the probe's 4K-token cap mid-thinking) and one at low effort (a request for copyrighted lyrics), against v16's 3 and the retired `cyber-hybrid-bf16`'s 6. Reached by name and as GLM's toggle counterpart (since 2026-11-19 toggle flips stock ↔ uncensored on the engine that serves: GLM ↔ this, DeepSeek ↔ WARMIND). It replaced the CYBERSECURITY splices (`cyber-hybrid`, `cyber-hybrid-bf16`), retired the same day. Build and rationale in the runbook's *Variant: uncensored* section.
 
 Thinking defaults to **max** everywhere (2026-11-14): each primary's `defaultThinkingLevel`,
 Pi's global `defaultThinkingLevel` (cloud models start at `max` too; Home Manager copies
@@ -276,7 +275,7 @@ From inside Pi, `/switch` does the same and moves the session along
 
 ```text
 /switch                 toggle, like the script with no argument
-/switch glm             or uncensored / warmind / deepseek / glm-native / uncensored-native / cyber-native
+/switch glm             or uncensored / warmind / deepseek
 /switch status          what serves now, what toggle would do, and whether ARTEX matches
 ```
 
@@ -295,11 +294,11 @@ ARTEX runs at once, all through ARTEX's HTTP API, hot-applied, no restart:
 
 - **The model.** `/switch` owns one ARTEX LLM profile, `desktop-primary`, and makes it the
   active one with the served id, `desktop-vllm`'s base URL and the catalog's context
-  window (in ARTEX's K of 1,000 tokens, rounded down: 202K for GLM-5.3 full). It creates
+  window (in ARTEX's K of 1,000 tokens, rounded down: 400K for GLM-5.3 Flash). It creates
   the profile on first use with `desktop-vllm`'s key; later updates keep the stored key.
   ARTEX's other profiles are never edited, only deactivated by the activation.
 - **The agent shape.** Each engine decodes a fixed number of requests at once (its Lanes,
-  read from the launchers by the tests): Hyperflare 8, ds4-native 4, GLM-5.3 full 1. An
+  read from the launchers by the tests): Hyperflare 8, ds4-native 4. An
   ARTEX task calls the model from one planner plus `workers` workers, so `/switch` sets
   the widest shape whose callers fit, with task concurrency on:
 
@@ -307,12 +306,8 @@ ARTEX runs at once, all through ARTEX's HTTP API, hot-applied, no restart:
   |---|---|---|---|
   | `glm`, `uncensored` (Hyperflare) | 8 | 3 | 2 |
   | `warmind`, `deepseek` (ds4-native) | 4 | 3 | 1 |
-  | `glm-native`, `uncensored-native`, `cyber-native` (GLM-5.3 full) | 1 | 1 | 1 |
 
-  GLM-5.3 full gets ARTEX's floor (two callers on one Lane, queued by the engine): it
-  serves one request at a time and sets aside only ~42K tokens of other conversations,
-  so parallel agents would re-read each other's prompts from scratch. ARTEX reads the
-  worker count when a task starts, so running tasks keep theirs.
+  ARTEX reads the worker count when a task starts, so running tasks keep theirs.
 
 The sync is idempotent and keyed on the profile's name: an ARTEX already on target gets
 no writes, and a sync cut off mid-way converges on the next run instead of creating a
@@ -361,47 +356,12 @@ request afterwards re-prefills the shorter prompt once. `clear_thinking` clears 
 *earlier user turns*; reasoning inside the current tool chain stays, and a budget bounds a runaway
 thinking block without preventing it. Probe and evidence: `scripts/inference/shared/probe-glm-drift.py`.
 
-### glm-native-compaction: compaction without thinking on GLM-5.3 full (`extensions/glm-native-compaction/`)
-
-Pi compacts with the session's thinking level (`max` for the GLM-5.3 full primaries) and Maya caps a
-reply's thinking at 8,192 tokens. At ~6 tok/s that made compaction the slowest thing the session did.
-On 2026-11-21 four compactions of one uncensored-native session (50-56K tokens each, all split turns,
-so two summary requests apiece) wrote **10.6K-18.7K tokens** for summaries of 1.7K-6K: 30-50 minutes
-each, most of it thinking. Reading the prompt took about a minute of that.
-
-Turning Pi's thinking off is not enough on its own. For these models Pi says "off" as
-`thinking: {type: "disabled"}` (the `deepseek` thinking format), which Maya's OpenAI path does not
-read, so Maya's own default effort (`high`) applies. Maya does read `reasoning_effort: "none"`: the GLM
-template then writes its `Low` header and a closed think block, and the model writes the summary
-directly.
-
-A `session_before_compact` hook: when the session's model is on `desktop-vllm` and the server reports
-serving GLM-5.3 full (`glm-5.3-native`, `glm-5.3-uncensored-native`, `glm-5.3-cyber-native`; asked, not
-assumed from the session's id, as glm-guard does), it runs Pi's own exported `compact()` (the same
-prompts, cut point, split-turn handling and failure checks) with thinking off, sending every summary
-request with `reasoning_effort: "none"`. Expected: the summary tokens only, so 5-17 minutes instead of
-30-50 for summaries of the sizes above. Hyperflare's GLM-5.3-Flash and the DeepSeek primaries keep
-Pi's own compaction.
-
-Any failure hands the compaction back to Pi unchanged, with a warning that Pi is about to compact the
-slow way. That covers no key, the server refusing, a summary that tries to call a tool, a served-model
-probe that cannot say what `desktop-vllm` serves, and a summary request that is not a chat completion
-(it is failed, never sent with thinking). The warning goes to the UI, or to stderr in print and RPC
-sessions. An aborted compaction is cancelled rather than retried, even when Pi's `compact()` came back
-with an empty summary. `PI_GLM_COMPACTION=off` disables it, and a session picks it up on `/reload`.
-
-Why not continue the cached conversation instead, so the engine reuses its prompt? Two things in the
-current stack make that impossible: the GLM template writes the effort into the prompt's first line
-(`<|system|>Reasoning Effort: Max`), so any change of effort changes the whole prompt; and Maya
-rewrites a late system message as a user message, which moves the template's last-user marker and
-drops the current turn's reasoning from the prompt. Saving the ~1 minute prompt read would cost the
-thinking this extension removes. At a much longer context (400K) the read grows to 10+ minutes and the
-trade reverses; that needs a Maya change first.
-
 Every other local profile (DeepSeek V4 Flash and Vision, the GLM-5.3 v10–v15 vLLM
 builds, Qwen3.8 27B/Blackfrost/Flash-Next, the Maya EXL3 DeepSeek-V4.1) left the
 catalog on 2026-11-14. Their launchers and runbooks stay, and their contracts assert
-the ids are absent; restore an entry from git history before pointing Pi at one. The
+the ids are absent; restore an entry from git history before pointing Pi at one. GLM-5.3 full
+(the three ds4-native primaries offered from 2026-11-21) left it on 2026-12-08 with its
+model stores, and its launcher, runbook and Pi compaction extension were deleted. The
 sections below are the history of those profiles.
 
 Every launcher synchronizes the DeepSeek, Qwen, and GLM key
