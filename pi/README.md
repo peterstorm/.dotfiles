@@ -13,6 +13,7 @@ pi/
 │   ├── glm-native-compaction/ # Compacts on GLM-5.3 full (ds4-native) without thinking
 │   ├── monitor/      # Background monitors whose completion wakes the session
 │   ├── model-routing/ # Pure child-model routing policy
+│   ├── nvim-relay/   # Socket relay.nvim ships Neovim selections into
 │   ├── subagent/     # Generic subagent tool with skill injection
 │   ├── global-instructions.ts  # Standalone extension
 │   └── reload-runtime.ts       # LLM-callable parent-session reload with auto-continue
@@ -183,6 +184,34 @@ end-to-end against a fake model server, including the reload re-adoption and mis
 paths) and `tests/pi-monitor-contract.sh` (deployed CLI binary; a fast command's completion
 lands mid-turn and is asserted through to the final assistant stop — long-running completions
 after teardown are the SDK contract's subject, mirroring the reload carve-out).
+
+### nvim-relay: selections from Neovim into this session (`extensions/nvim-relay/`)
+
+relay.nvim (`~/dev/nvim-plugins/relay.nvim`) ships a selection, or a basket of them, from
+Neovim into an agent that is already running. Claude Code is reached through tmux; Pi through
+this extension, so a Pi session is reachable from any terminal, not only tmux. On
+`session_start` in an interactive TUI session the extension serves
+`$XDG_RUNTIME_DIR/relay/pi-<pid>.sock` (mode `0600`) and writes `pi-<pid>.json` beside it
+with the session's pid, cwd, `/name` label and `$TMUX_PANE` — how Neovim finds the session
+matching its cwd. Print, json and rpc runs do not register. Both files are removed on
+`session_shutdown`, and the registration is rewritten when the session is renamed.
+
+Each connection carries one JSON request line and gets one response line (protocol v1, spec
+in relay.nvim's `docs/protocol.md`). A `draft` lands in the editor through
+`ctx.ui.pasteToEditor`, so you finish the question in Pi; a `submit` starts a turn when the
+session is idle and queues as `followUp` (or `steer`, when Neovim asks for it) behind a
+running one. A retried request id is answered from a 64-entry replay cache, not delivered
+twice.
+
+Trust boundary: whoever can write the socket can prompt this agent, so the extension refuses
+to serve (and says so in a notice) unless the directory is owned by this user with no group or
+other access. Requests are capped at 1 MiB.
+
+The pure half — parsing, delivery planning, response encoding, the replay cache, paths and the
+registration record — is `protocol.ts`; `server.ts` is the socket server with delivery as a
+port; `index.ts` is the lifecycle. Contracts: `protocol.test.ts` (with seeded property checks),
+`server.test.ts` (the real socket with a fake session) and `index.test.ts` (the lifecycle
+against a stub Pi API in a temporary runtime directory).
 
 ## Local AI Workstation
 

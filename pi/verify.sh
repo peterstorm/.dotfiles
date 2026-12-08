@@ -47,6 +47,7 @@ if [ "${1:-}" = "--tests" ]; then
     "$here/extensions/glm-guard" \
     "$here/extensions/glm-native-compaction" \
     "$here/extensions/creative-project-scope/index.test.ts" \
+    "$here/extensions/nvim-relay" \
     "$here/root-extensions.test.ts" \
     "$here/tests/reload-runtime.test.ts" \
     "$here/tests/reload-command-dispatch.test.ts" \
