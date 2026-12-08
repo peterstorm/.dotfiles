@@ -35,7 +35,7 @@ LEGACY_COLUMNS = ["ts", "when", "prompt_tokens", "generation_tokens", "requests"
 # $0 API-fee) usage as if it had been served by a hosted API.
 PRICING_SOURCE = "LiteLLM model DB"
 PRICING_AS_OF = "15 Sep 2026"
-DEFAULT_CACHE_HIT = 0.80
+DEFAULT_CACHE_HIT = 0.95
 # Electricity price per kWh, USD, for the energy cost shown next to the cloud equivalent.
 DEFAULT_TARIFF = 0.30
 # Intervals longer than this span downtime inside the observation gap; they
