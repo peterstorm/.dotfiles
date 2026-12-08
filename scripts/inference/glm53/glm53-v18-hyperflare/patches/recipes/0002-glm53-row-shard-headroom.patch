@@ -1,0 +1,86 @@
+From: v18 profile (peterstorm/.dotfiles glm53-v18-hyperflare)
+Subject: [PATCH] glm53: --row-shard-headroom prices chunk headroom at the rows a rank holds
+
+Applies to local-inference-lab/hyperflare-recipes b4d815a7c91bf691d3b7035f8de19ecf0a8ac280,
+after 0001-glm53-host-embedding.patch. Rebased from the v17 patch (against 18c9055e):
+recipe.py gained the draft-projection parameter between the advanced options. The
+adjust_headroom_bytes hook and ignition.planning's HEADROOM_* constants are the same at
+hyperflare-inference 6c4fef40 (v0.7.2; HEADROOM_BYTES, HEADROOM_CHUNK_TOKENS,
+HEADROOM_CHUNK_TOKEN_BYTES).
+
+ignition's planner reserves 1 GiB + (prefill chunk - 4096) x 128 KiB of headroom for
+chunk activations during warm-up and capture: 2 GiB at the 12,288-token chunk that
+row-sharded attention needs over PCIe. Kernel tuning subtracts it from free memory
+before admitting candidates. At TP2 on 96 GB GPUs that leaves the KDA segment and
+MoE decode tuners no scratch, so --row-shard-prefill --row-shard-attention cannot
+export at any concurrency (VISION=0, CONC 8/4/2, with the host embedding).
+
+--row-shard-headroom (opt-in, DEPLOYMENT scope, requires --row-shard-attention)
+prices the chunk term at prefill_chunk / TP rows, what each rank holds under
+row-sharded attention, whose exchange buffers are allocated explicitly. It
+lowers the planner's base before parameter subgroups adjust it, so their increases
+(mixed prefill) stand.
+
+It is opt-in because it is measured, not derived: the catalog's head-sharded
+prefill graphs under the attention threshold (10,752 and 9,216 tokens at TP2) put
+more rows on a rank than chunk / TP. Measured on 2x RTX PRO 6000 (TP2, VISION=0
+CONC=4, 2026-11-29): tuning, warm-up, graph measurement and capture pass; the core
+serves; 22K/80K/160K-token prompts, each ending on such a remainder graph, ran
+without an out-of-memory at 12,320/12,046/11,787 prefill tok/s.
+---
+diff --git a/hyperflare_recipes/recipes/glm53/recipe.py b/hyperflare_recipes/recipes/glm53/recipe.py
+index 3d37630..e5bd465 100644
+--- a/hyperflare_recipes/recipes/glm53/recipe.py
++++ b/hyperflare_recipes/recipes/glm53/recipe.py
+@@ -107,6 +107,16 @@ class Glm53Parameters(RecipeParameters):
+              " memory that the embedding gather reads over PCIe, instead of device memory",
+         status_label=lambda v: "host embedding" if v else None,
+     )
++    row_shard_headroom: bool = param(
++        False,
++        flag="--row-shard-headroom",
++        group="advanced options",
++        scope=ParameterScope.DEPLOYMENT,
++        default_label="full chunk",
++        help="price the planner's chunk-activation headroom at the rows each rank holds under row-sharded"
++             " attention (prefill chunk / TP) instead of the full chunk; requires --row-shard-attention",
++        status_label=lambda v: "row-shard headroom" if v else None,
++    )
+     draft_projection_quantization: str | None = param(
+         None,
+         flag="--draft-projection-quantization",
+@@ -132,9 +142,25 @@ class Glm53Parameters(RecipeParameters):
+             raise TypeError("row_shard_attention must be a boolean")
+         if type(self.host_embedding) is not bool:
+             raise TypeError("host_embedding must be a boolean")
++        if type(self.row_shard_headroom) is not bool:
++            raise TypeError("row_shard_headroom must be a boolean")
+         if self.draft_projection_quantization not in (None, "nvfp4"):
+             raise ValueError("draft_projection_quantization must be None or 'nvfp4'")
+ 
++    def adjust_headroom_bytes(self, headroom_bytes: int, context: ParameterContext) -> int:
++        # The planner prices chunk activations per token of the whole chunk. Under
++        # row-sharded attention each rank holds prefill_chunk / TP rows, and the
++        # row-shard exchange buffers that hold them are allocated explicitly. The
++        # incoming value is the planner's base; subgroups adjust after, so their
++        # increases (mixed prefill) are kept.
++        if self.row_shard_headroom and context.root is not None and context.world_size:
++            from ignition import planning
++
++            rows = context.root.prefill_chunk // context.world_size
++            row_sharded = planning.HEADROOM_BYTES + max(0, rows - planning.HEADROOM_CHUNK_TOKENS) * planning.HEADROOM_CHUNK_TOKEN_BYTES
++            headroom_bytes = min(headroom_bytes, row_sharded)
++        return super().adjust_headroom_bytes(headroom_bytes, context)
++
+     def filter_world_sizes(self, world_sizes: tuple[int, ...], context: ParameterContext) -> tuple[int, ...]:
+         sizes = super().filter_world_sizes(world_sizes, context)
+         if self.row_shard_prefill:
+@@ -148,6 +174,8 @@ class Glm53Parameters(RecipeParameters):
+                 raise UsageError("draft projection quantization requires positive learned draft depth")
+         if self.row_shard_attention and not self.row_shard_prefill:
+             raise UsageError("--row-shard-attention requires --row-shard-prefill")
++        if self.row_shard_headroom and not self.row_shard_attention:
++            raise UsageError("--row-shard-headroom requires --row-shard-attention")
+         if self.row_shard_prefill:
+             if context.world_size is not None:
+                 if context.world_size < 2:

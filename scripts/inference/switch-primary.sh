@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Switch desktop's primary model. The primaries are seven served models on three
 # engines, one engine on both GPUs at a time:
-#   glm                glm-5.3-flash-hyperflare-tp2-v17             NVIDIA Hyperflare v17  (glm53/switch-glm53-hyperflare-tp2-v17.sh, VARIANT=v16: nvidia's FP4-Local)
-#   uncensored         glm-5.3-flash-hyperflare-tp2-v17-uncensored  NVIDIA Hyperflare v17  (same switcher, VARIANT=uncensored: dealignai's UNCENSORED build in v16's storage)
+#   glm                glm-5.3-flash-hyperflare-tp2-v18             NVIDIA Hyperflare v18  (glm53/switch-glm53-hyperflare-tp2-v18.sh, VARIANT=v16: nvidia's FP4-Local)
+#   uncensored         glm-5.3-flash-hyperflare-tp2-v18-uncensored  NVIDIA Hyperflare v18  (same switcher, VARIANT=uncensored: dealignai's UNCENSORED build in v16's storage)
 #   warmind            warmind-1017-native                          ds4-native + Maya  (deepseek/ds41-1017-native/run-ds41-1017-native.sh)
 #   deepseek           deepseek-v4.1-flash-native                   ds4-native + Maya  (same launcher, WEIGHTS=deepseek)
 #   glm-native         glm-5.3-native                               ds4-native GLM-5.3 full + Maya  (glm53/glm53-native/run-glm53-native.sh, WEIGHTS=stock: zai's release)
@@ -10,7 +10,9 @@
 #   cyber-native       glm-5.3-cyber-native                         same launcher, WEIGHTS=cyber (dealignai's CYBERSECURITY surgery)
 #
 # The GLM pair moved from v16 (the AzallazA fork) to v17 (upstream Hyperflare v0.5.0, pipelined
-# prefill) on 2026-12-01. v16's switcher still launches its containers, now plain catalog profiles.
+# prefill) on 2026-12-01, and moves to v18 (Hyperflare v0.7.2, every core exported with the
+# NVFP4 MTP draft quantization) once the v18 cores pass their bench. v16's and v17's switchers
+# still launch their containers, now plain catalog profiles.
 #
 # Usage: switch-primary.sh [toggle|PRIMARY|status]   (default: toggle)
 #   toggle    stock <-> uncensored on the engine that serves: GLM <-> uncensored (Hyperflare),
@@ -31,14 +33,14 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GLM_CONTAINER="glm53-flash-hyperflare-tp2-v17"
-UNCENSORED_CONTAINER="glm53-flash-hyperflare-tp2-v17-uncensored"
+GLM_CONTAINER="glm53-flash-hyperflare-tp2-v18"
+UNCENSORED_CONTAINER="glm53-flash-hyperflare-tp2-v18-uncensored"
 DS41_CONTAINER="ds41-1017-native"
 GLM_NATIVE_CONTAINER="glm53-native"
 # Every container that can be a primary; the catalog's other profiles are foreign to the switcher.
 PRIMARY_CONTAINERS=("$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DS41_CONTAINER" "$GLM_NATIVE_CONTAINER")
 # The Hyperflare primaries share one switcher; it serves the variant it is given.
-GLM_SWITCH="$SCRIPT_DIR/glm53/switch-glm53-hyperflare-tp2-v17.sh"
+GLM_SWITCH="$SCRIPT_DIR/glm53/switch-glm53-hyperflare-tp2-v18.sh"
 DS41_RUN="$SCRIPT_DIR/deepseek/ds41-1017-native/run-ds41-1017-native.sh"
 GLM_NATIVE_RUN="$SCRIPT_DIR/glm53/glm53-native/run-glm53-native.sh"
 SERVING_HOST="desktop"
@@ -48,8 +50,8 @@ SERVING_HOST="desktop"
 # served model id -> primary name, and back. Unknown ids map to nothing.
 primary_of_served() {
   case "$1" in
-    glm-5.3-flash-hyperflare-tp2-v17) echo glm ;;
-    glm-5.3-flash-hyperflare-tp2-v17-uncensored) echo uncensored ;;
+    glm-5.3-flash-hyperflare-tp2-v18) echo glm ;;
+    glm-5.3-flash-hyperflare-tp2-v18-uncensored) echo uncensored ;;
     warmind-1017-native) echo warmind ;;
     deepseek-v4.1-flash-native) echo deepseek ;;
     glm-5.3-native) echo glm-native ;;
@@ -60,8 +62,8 @@ primary_of_served() {
 }
 served_of_primary() {
   case "$1" in
-    glm) echo glm-5.3-flash-hyperflare-tp2-v17 ;;
-    uncensored) echo glm-5.3-flash-hyperflare-tp2-v17-uncensored ;;
+    glm) echo glm-5.3-flash-hyperflare-tp2-v18 ;;
+    uncensored) echo glm-5.3-flash-hyperflare-tp2-v18-uncensored ;;
     warmind) echo warmind-1017-native ;;
     deepseek) echo deepseek-v4.1-flash-native ;;
     glm-native) echo glm-5.3-native ;;
@@ -79,7 +81,7 @@ is_primary() {
   esac
 }
 
-# The Hyperflare variant a Hyperflare primary serves (hyperflare-variants.sh names it; v17's
+# The Hyperflare variant a Hyperflare primary serves (hyperflare-variants.sh names it; v18's
 # pins.sh derives its container and id); empty for ds4-native's.
 variant_of_primary() {
   case "$1" in

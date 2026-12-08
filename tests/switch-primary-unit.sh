@@ -148,12 +148,12 @@ for primary in "${PRIMARIES[@]}"; do
 done
 check "unknown served id" '[ -z "$(primary_of_served qwen3.8-27b)" ]'
 # The two Hyperflare primaries are told apart by served id alone.
-check "glm serves the v17 id" '[ "$(served_of_primary glm)" = glm-5.3-flash-hyperflare-tp2-v17 ]'
-check "uncensored serves its variant's id" '[ "$(served_of_primary uncensored)" = glm-5.3-flash-hyperflare-tp2-v17-uncensored ]'
+check "glm serves the v18 id" '[ "$(served_of_primary glm)" = glm-5.3-flash-hyperflare-tp2-v18 ]'
+check "uncensored serves its variant's id" '[ "$(served_of_primary uncensored)" = glm-5.3-flash-hyperflare-tp2-v18-uncensored ]'
 check "glm-native serves GLM-5.3 full's stock id" '[ "$(served_of_primary glm-native)" = glm-5.3-native ]'
 check "uncensored-native serves GLM-5.3 full's uncensored id" '[ "$(served_of_primary uncensored-native)" = glm-5.3-uncensored-native ]'
 check "cyber-native serves GLM-5.3 full's cyber id" '[ "$(served_of_primary cyber-native)" = glm-5.3-cyber-native ]'
-check "the uncensored variant's id is uncensored" '[ "$(primary_of_served glm-5.3-flash-hyperflare-tp2-v17-uncensored)" = uncensored ]'
+check "the uncensored variant's id is uncensored" '[ "$(primary_of_served glm-5.3-flash-hyperflare-tp2-v18-uncensored)" = uncensored ]'
 check "each Hyperflare primary has its own variant" \
   '[ "$(variant_of_primary glm)" = v16 ] && [ "$(variant_of_primary uncensored)" = uncensored ] && [ -z "$(variant_of_primary warmind)" ]'
 check "each GLM-5.3 full primary has its own Backbone" \
@@ -163,16 +163,16 @@ check "each GLM-5.3 full primary has its own Backbone" \
 for p in "${PRIMARIES[@]}"; do
   check "$p has at most one of variant/Backbone" '[ -z "$(variant_of_primary "$p")" ] || [ -z "$(weights_of_primary "$p")" ]'
 done
-# Each Hyperflare primary's container is the one v17's pins derive for its variant,
+# Each Hyperflare primary's container is the one v18's pins derive for its variant,
 # and every primary is in the real profile catalog (the Hyperflare switcher quiesces only
 # catalog profiles). The cyber-hybrid variants were retired on 2026-11-15: no longer a
 # primary, a variant or a catalog profile.
-check "Hyperflare primary containers and ids derive from v17's pins" \
-  '( source "$ROOT/scripts/inference/glm53/glm53-v17-hyperflare/pins.sh"
-     [ "$(v17_variant_container "$(variant_of_primary glm)")" = "$GLM_CONTAINER" ] &&
-     [ "$(v17_variant_container "$(variant_of_primary uncensored)")" = "$UNCENSORED_CONTAINER" ] &&
-     [ "$(v17_variant_served "$(variant_of_primary glm)")" = "$(served_of_primary glm)" ] &&
-     [ "$(v17_variant_served "$(variant_of_primary uncensored)")" = "$(served_of_primary uncensored)" ] )'
+check "Hyperflare primary containers and ids derive from v18's pins" \
+  '( source "$ROOT/scripts/inference/glm53/glm53-v18-hyperflare/pins.sh"
+     [ "$(v18_variant_container "$(variant_of_primary glm)")" = "$GLM_CONTAINER" ] &&
+     [ "$(v18_variant_container "$(variant_of_primary uncensored)")" = "$UNCENSORED_CONTAINER" ] &&
+     [ "$(v18_variant_served "$(variant_of_primary glm)")" = "$(served_of_primary glm)" ] &&
+     [ "$(v18_variant_served "$(variant_of_primary uncensored)")" = "$(served_of_primary uncensored)" ] )'
 check "every primary is a catalog profile" \
   '( source "$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
      for c in "${PRIMARY_CONTAINERS[@]}"; do
@@ -363,7 +363,7 @@ state; running[$GLM_CONTAINER]=0; label[$DS41_CONTAINER]=deepseek-v4.1-flash-nat
 finished[$DS41_CONTAINER]=2026-11-14T10:00:00Z
 run status
 check "status names the served id and toggles GLM to uncensored whatever ran last" \
-  '[ "$request_rc" = 0 ] && [ "$request_out" = "active:     glm (glm-5.3-flash-hyperflare-tp2-v17)"$'"'"'\n'"'"'"last:       deepseek"$'"'"'\n'"'"'"toggle ->   start:uncensored" ] && [ -z "$calls" ]'
+  '[ "$request_rc" = 0 ] && [ "$request_out" = "active:     glm (glm-5.3-flash-hyperflare-tp2-v18)"$'"'"'\n'"'"'"last:       deepseek"$'"'"'\n'"'"'"toggle ->   start:uncensored" ] && [ -z "$calls" ]'
 run toggle
 check "toggle from GLM switches to uncensored through the Hyperflare switcher" \
   '[ "$request_rc" = 0 ] && [ "$calls" = "start:uncensored report:uncensored" ]'
@@ -382,7 +382,7 @@ check "toggle from DeepSeek swaps the ds41 weights to WARMIND" \
 state; running[$UNCENSORED_CONTAINER]=0
 run status
 check "status names uncensored's served id and toggles uncensored to GLM" \
-  '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     uncensored (glm-5.3-flash-hyperflare-tp2-v17-uncensored)"* ]] && [[ "$request_out" == *"toggle ->   start:glm"* ]]'
+  '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     uncensored (glm-5.3-flash-hyperflare-tp2-v18-uncensored)"* ]] && [[ "$request_out" == *"toggle ->   start:glm"* ]]'
 run toggle
 check "toggle from uncensored switches to GLM through the Hyperflare switcher" \
   '[ "$request_rc" = 0 ] && [ "$calls" = "start:glm report:glm" ]'

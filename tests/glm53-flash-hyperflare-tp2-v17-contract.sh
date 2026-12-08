@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Static release contract for the GLM-5.3 v17 Hyperflare TP2 profile, the glm and
-# uncensored primaries since 2026-12-01 (v16's before; v16 stays their rollback).
+# Static release contract for the GLM-5.3 v17 Hyperflare TP2 profile. The two
+# variants were the glm and uncensored primaries from 2026-12-01 until the v18
+# promotion (glm53-flash-hyperflare-tp2-v18-contract.sh); v17 stays launchable as
+# their rollback.
 #
 # v17 serves v16's two Hyperflare checkpoints (v16, nvidia/GLM-5.3-Flash-FP4-Local,
 # and uncensored, dealignai's converted) through upstream NVIDIA Hyperflare with
@@ -12,8 +14,7 @@
 # that the image re-locks the recipes onto those pins and verifies the result,
 # that export and run fail closed on the receipt, the signing key and the
 # workstation, that v17 shares v16's switch transaction and gates rather than
-# copying them, and that switch-primary.sh starts both variants through its
-# switcher with the core and PCIe choice fixed, as Pi's catalog offers them.
+# copying them, and that it is a catalogued rollback rather than a primary.
 # shellcheck disable=SC2016
 set -euo pipefail
 
@@ -266,38 +267,24 @@ contains "$SWITCH" 'hyperflare_switch_main'
 absent "$SWITCH" 'generation_verdict()'
 contains "$SWITCH_LIB" 'if ! wait_for_target || ! require_generation || ! require_metrics_bridge'
 
-# --- the glm and uncensored primaries (2026-12-01) -------------------------------------
+# --- a catalogued rollback since the v18 promotion --------------------------------------
 for container in "$CONTAINER" "$UNCENSORED_CONTAINER"; do
   # Catalogued, so every switcher quiesces it; the stop-and-export driver's scope covers it.
   grep -Fxq "  $container" "$CATALOG" || fail "the catalog does not list $container"
   [[ "$container" == glm53-flash-hyperflare-tp2-* ]] || fail "$container is outside the export driver's scope"
 done
 ! hyperflare_variant_model v17 >/dev/null 2>&1 || fail "v17 is a runtime profile, not a checkpoint variant"
-contains "$SWITCH_PRIMARY" "GLM_CONTAINER=\"$CONTAINER\""
-contains "$SWITCH_PRIMARY" "UNCENSORED_CONTAINER=\"$UNCENSORED_CONTAINER\""
-contains "$SWITCH_PRIMARY" "glm) echo $SERVED_MODEL ;;"
-contains "$SWITCH_PRIMARY" "uncensored) echo $UNCENSORED_SERVED_MODEL ;;"
-contains "$SWITCH_PRIMARY" 'GLM_SWITCH="$SCRIPT_DIR/glm53/switch-glm53-hyperflare-tp2-v17.sh"'
-# The primary serves the default core with the preflight bypassed (the runbook's "PCIe
-# performance preflight"), fixed in switch-primary so nothing inherited can change either.
-contains "$SWITCH_PRIMARY" 'HYPERFLARE_PREFILL=pipelined'
-contains "$SWITCH_PRIMARY" 'HYPERFLARE_PCIE_PERF_CHECK=bypass'
-contains "$SWITCH_PRIMARY" 'PREFILL="$HYPERFLARE_PREFILL" PCIE_PERF_CHECK="$HYPERFLARE_PCIE_PERF_CHECK"'
-bash "$ROOT/tests/switch-primary-unit.sh" >/dev/null || fail "switch-primary decision core failed its unit tests"
-# Pi's catalog: both ids, the 400K cap (the GLM builds spiral into degenerate reasoning
-# toward the engine's 1M) and image input; exactly the seven primaries, v16's ids gone.
-for id in "$SERVED_MODEL" "$UNCENSORED_SERVED_MODEL"; do
-  jq -e --arg id "$id" '
-    .providers["desktop-vllm"].models
-    | map(select(.id == $id))
-    | length == 1 and .[0].contextWindow == 400000 and (.[0].input | index("image") != null)
-      and .[0].defaultThinkingLevel == "max"
-  ' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry $id with its 400K context cap, image input and max thinking"
+
+# A rollback since the v18 promotion: catalogued (above), so the switchers quiesce it, but
+# neither a primary nor in Pi's catalog. Back to v17 is a revert of the v18 primary change
+# (or switch-glm53-hyperflare-tp2-v17.sh start while the v18 cores are benched).
+for container in "$CONTAINER" "$UNCENSORED_CONTAINER"; do
+  absent "$ROOT/scripts/inference/switch-primary.sh" "\"$container\""
 done
-jq -e '[.providers["desktop-vllm"].models[].id] | sort == ["deepseek-v4.1-flash-native","glm-5.3-cyber-native","glm-5.3-flash-hyperflare-tp2-v17","glm-5.3-flash-hyperflare-tp2-v17-uncensored","glm-5.3-native","glm-5.3-uncensored-native","warmind-1017-native"]' \
-  "$PI_MODELS" >/dev/null || fail "pi/models.json must list exactly the seven primaries"
-# The ARTEX bootstrap model follows the glm primary (Pi's /switch keeps its profile in step after).
-contains "$ROOT/k8s/argocd-homelab/artex/deployment.yaml" "value: $SERVED_MODEL"
+absent "$ROOT/scripts/inference/switch-primary.sh" 'switch-glm53-hyperflare-tp2-v17.sh'
+# shellcheck source=tests/lib/pi-catalog.sh
+source "$ROOT/tests/lib/pi-catalog.sh"
+assert_not_in_pi_catalog "$SERVED_MODEL" "$UNCENSORED_SERVED_MODEL"
 
 # --- monitoring: the bridge reads only series upstream Helios still exports ------------
 contains "$BRIDGE" 'flare_prefill_tokens_total'
