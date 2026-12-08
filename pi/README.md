@@ -213,8 +213,9 @@ and holds them in the `serving` state; on `agent_settled` (after any retry or co
 retried run is published once) it writes `replies/pi-<pid>.<at>.<nonce>.json` beside the
 registration, with `aborted` when the run was interrupted. It writes only while a Neovim
 listener (`nvim-<pid>.json`) is alive, keeps the session's newest 20 replies, and cuts an
-answer over 256 KiB on a character boundary, marking it `truncated`. A reply that cannot be
-written is reported in a notice; the socket keeps serving.
+answer over 256 KiB on a character boundary, marking it `truncated`. `at`, the time in the file
+name, is always 13-digit epoch milliseconds. A reply that cannot be written is reported in a
+notice (the store returns every failure as a value); the socket keeps serving.
 
 Trust boundary: whoever can write the socket can prompt this agent, so the extension refuses
 to serve (and says so in a notice) unless the directory is owned by this user with no group or
@@ -223,8 +224,10 @@ other access. A request line is capped at 1 MiB.
 The pure half is `protocol.ts`: parsing, delivery planning, response encoding, the replay
 decision (`admit`, `settle`) and cache, paths and the registration record; and `replies.ts`:
 the reply record's one constructor (`replyOf`, the same rules relay.nvim parses with),
-`lastTurn`, byte truncation, file names and retention. `reply-store.ts` is the reply I/O
-(listener check, atomic write, prune), shared with the Claude Code hook in
+`lastTurn`, byte truncation, file names, retention and stale saved questions. A reply record is
+a union by agent: a `pi` reply carries its `socket`, a `claude` reply may carry `nvim` and
+`pids`, and neither can carry the other's. `reply-store.ts` is the reply I/O (listener check,
+atomic write, prune, saved questions), shared with the Claude Code hook in
 `claude/global/hooks/`. `server.ts` is the
 socket server with delivery as a port; `index.ts` is the lifecycle, one `State` union
 (off, starting, serving). Contracts: `protocol.test.ts` (seeded property checks, and the wire

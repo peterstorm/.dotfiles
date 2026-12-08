@@ -154,9 +154,11 @@ home-manager role: `global/hooks/nvim-relay-reply.ts`, run with bun on
 [relay.nvim](https://github.com/peterstorm/relay.nvim), which shows it next to the code
 (reply file contract: relay.nvim `docs/replies.md`). `UserPromptSubmit` keeps the
 question, because `Stop` does not carry it; `Stop` publishes `last_assistant_message`,
-or the transcript's last answer when that field is absent. It does nothing outside tmux
-and Neovim terminals or when no Neovim is listening (about 15 ms either way), and it
-never fails a turn: errors go to stderr, the exit code is 0. It shares its reply code
+or the transcript's last answer when that field is absent. A question is kept only until its
+turn's reply is published; one whose turn never reached `Stop` is deleted after a day. It does
+nothing outside tmux and Neovim terminals or when no Neovim is listening (a bun start-up, well
+under 100 ms), and it never fails a turn: errors (a malformed event, an unreadable transcript,
+a registry other users can reach) go to stderr, the exit code is 0. It shares its reply code
 with the Pi extension (`pi/extensions/nvim-relay/replies.ts`, `reply-store.ts`). Tests:
 `bun test claude/global/hooks`.
 

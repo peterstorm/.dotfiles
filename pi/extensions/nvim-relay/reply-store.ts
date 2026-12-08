@@ -1,13 +1,15 @@
 /**
  * relay replies on disk: the I/O half of replies.ts, shared by the Pi extension and the
- * Claude Code hook. Every write is a dot-named temporary file renamed into place.
+ * Claude Code hook. Every write is a dot-named temporary file renamed into place, and every
+ * failure comes back as a StoreError: nothing here throws.
  */
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Result } from "../model-routing/policy";
+import { errorMessage } from "../model-routing/served";
 import { privateDir } from "./protocol";
-import { fileName, listenerPid, toPrune, type Reply } from "./replies";
+import { fileName, listenerPid, promptFile, stalePrompts, toPrune, type Reply } from "./replies";
 
 /** Whether a process exists (signal 0 checks without sending anything). */
 export const processAlive = (pid: number): boolean => {
@@ -44,40 +46,63 @@ const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 /** A nonce for a reply file name: 8 characters of [a-z0-9]. */
 export const nonce = (): string => Array.from(randomBytes(8), (b) => ALPHABET.charAt(b % ALPHABET.length)).join("");
 
-/** Why a reply could not be stored. */
-export type StoreError = Readonly<{ kind: "not-private"; message: string }>;
+/** Why a reply or a question could not be stored. */
+export type StoreError =
+	| Readonly<{ kind: "not-private"; message: string }> // the directory is reachable by other users
+	| Readonly<{ kind: "io"; message: string }>; // the filesystem refused (full, read-only, gone)
 
-/** Whether every one of `dirs` is private to this user (protocol.ts's privateDir). */
-const ownedPrivately = (dirs: readonly string[]): Result<null, StoreError> => {
-	for (const d of dirs) {
-		const checked = privateDir(d, statSync(d), process.getuid?.());
-		if (!checked.ok) return { ok: false, error: { kind: "not-private", message: checked.error } };
-	}
-	return { ok: true, value: null };
+const ioError = (error: unknown): Result<never, StoreError> => ({
+	ok: false,
+	error: { kind: "io", message: errorMessage(error) },
+});
+
+/** Whether `dir` is private to this user (protocol.ts's privateDir). */
+const ownedPrivately = (dir: string): Result<null, StoreError> => {
+	const checked = privateDir(dir, statSync(dir), process.getuid?.());
+	return checked.ok ? checked : { ok: false, error: { kind: "not-private", message: checked.error } };
 };
 
-/** The replies directory, private to this user, created if needed. */
-const ensureRepliesDir = (registryDir: string): Result<string, StoreError> => {
-	const dir = join(registryDir, "replies");
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const checked = ownedPrivately([registryDir, dir]);
-	return checked.ok ? { ok: true, value: dir } : checked;
-};
-
-const writeAtomically = (dir: string, name: string, content: string): void => {
+/** Write `content` to `dir/name` through `.name.tmp`: readers never see half a file, and the
+ * dot keeps a scan of the replies directory from picking up one being written. */
+export const writeAtomically = (dir: string, name: string, content: string): void => {
 	const tmp = join(dir, `.${name}.tmp`);
 	writeFileSync(tmp, content, { mode: 0o600 });
 	renameSync(tmp, join(dir, name));
 };
 
-const promptFile = (session: string): string => `${session}.prompt`;
+const unlinkIfPresent = (path: string): void => {
+	try {
+		unlinkSync(path);
+	} catch {
+		// Already gone: another writer removed it first.
+	}
+};
 
 /** Keep the question that started a session's turn until the turn's reply is published (for
- * agents, like Claude Code, whose end-of-turn event does not carry it). */
-export const savePrompt = (registryDir: string, session: string, prompt: string): Result<null, StoreError> => {
-	const checked = ownedPrivately([registryDir]);
-	if (checked.ok) writeAtomically(registryDir, promptFile(session), prompt);
-	return checked;
+ * agents, like Claude Code, whose end-of-turn event does not carry it). Questions left by turns
+ * that never finished are deleted on the way. */
+export const savePrompt = (
+	registryDir: string,
+	session: string,
+	prompt: string,
+	now: number = Date.now(),
+): Result<null, StoreError> => {
+	try {
+		const checked = ownedPrivately(registryDir);
+		if (!checked.ok) return checked;
+		writeAtomically(registryDir, promptFile(session), prompt);
+		const files = readdirSync(registryDir).flatMap((name) => {
+			try {
+				return [{ name, mtimeMs: statSync(join(registryDir, name)).mtimeMs }];
+			} catch {
+				return []; // removed since the listing
+			}
+		});
+		for (const stale of stalePrompts(files, now)) unlinkIfPresent(join(registryDir, stale));
+		return { ok: true, value: null };
+	} catch (error) {
+		return ioError(error);
+	}
 };
 
 /** The saved question of a session's turn, removed as it is read; undefined when none was. */
@@ -94,23 +119,25 @@ export const takePrompt = (registryDir: string, session: string): string | undef
 
 export type Published = "written" | "no-listener";
 
-/** Write a reply for Neovim, if one is listening, and prune the session's old replies.
- * Filesystem failures other than a non-private directory throw: this is the shell. */
+/** Write a reply for Neovim, if one is listening, and prune the session's old replies. This
+ * listener check is the one that counts; a caller's earlier check only saves it work. */
 export const publish = (
 	registryDir: string,
 	reply: Reply,
 	alive: (pid: number) => boolean = processAlive,
 ): Result<Published, StoreError> => {
 	if (!listenerLive(registryDir, alive)) return { ok: true, value: "no-listener" };
-	const dir = ensureRepliesDir(registryDir);
-	if (!dir.ok) return dir;
-	writeAtomically(dir.value, fileName(reply, nonce()), `${JSON.stringify(reply)}\n`);
-	for (const old of toPrune(readdirSync(dir.value), reply.session)) {
-		try {
-			unlinkSync(join(dir.value, old));
-		} catch {
-			// Already gone: another writer for the same session pruned it first.
+	try {
+		const dir = join(registryDir, "replies");
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		for (const d of [registryDir, dir]) {
+			const checked = ownedPrivately(d);
+			if (!checked.ok) return checked;
 		}
+		writeAtomically(dir, fileName(reply, nonce()), `${JSON.stringify(reply)}\n`);
+		for (const old of toPrune(readdirSync(dir), reply.session)) unlinkIfPresent(join(dir, old));
+		return { ok: true, value: "written" };
+	} catch (error) {
+		return ioError(error);
 	}
-	return { ok: true, value: "written" };
 };

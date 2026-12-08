@@ -1,6 +1,6 @@
 // The reply store against a real temporary registry directory.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { replyOf, type Reply } from "./replies";
@@ -79,6 +79,19 @@ describe("publish", () => {
 		expect(publish(registry(), reply(1_765_190_000_000)).ok).toBe(false);
 		expect(replies()).toEqual([]);
 	});
+
+	it("refuses a registry other users can read", () => {
+		listen(process.pid);
+		chmodSync(registry(), 0o755);
+		expect(publish(registry(), reply(1_765_190_000_000))).toMatchObject({ ok: false, error: { kind: "not-private" } });
+		expect(replies()).toEqual([]);
+	});
+
+	it("returns a filesystem failure instead of throwing it", () => {
+		listen(process.pid);
+		writeFileSync(join(registry(), "replies"), "a file where the directory should be");
+		expect(publish(registry(), reply(1_765_190_000_000))).toMatchObject({ ok: false, error: { kind: "io" } });
+	});
 });
 
 describe("savePrompt and takePrompt", () => {
@@ -92,8 +105,19 @@ describe("savePrompt and takePrompt", () => {
 
 	it("refuse a registry other users can read", () => {
 		chmodSync(registry(), 0o755);
-		expect(savePrompt(registry(), "claude-s", "q").ok).toBe(false);
+		expect(savePrompt(registry(), "claude-s", "q")).toMatchObject({ ok: false, error: { kind: "not-private" } });
 		expect(readdirSync(registry())).toEqual([]);
+	});
+
+	it("delete questions whose turn never finished, and nothing else", () => {
+		const old = (Date.now() - 2 * 24 * 60 * 60 * 1000) / 1000;
+		for (const f of ["claude-gone.prompt", "nvim-1.json"]) {
+			writeFileSync(join(registry(), f), "x");
+			utimesSync(join(registry(), f), old, old);
+		}
+		writeFileSync(join(registry(), "claude-recent.prompt"), "still running");
+		expect(savePrompt(registry(), "claude-s", "q").ok).toBe(true);
+		expect(readdirSync(registry()).sort()).toEqual(["claude-recent.prompt", "claude-s.prompt", "nvim-1.json"]);
 	});
 });
 

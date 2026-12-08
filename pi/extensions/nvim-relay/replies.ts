@@ -4,35 +4,46 @@
  * A finished turn becomes a reply file that Neovim shows next to the code. This module builds
  * and checks reply records, picks a turn's prompt and answer out of a message list, names and
  * prunes reply files, and reads listener registrations. It is shared by the Pi extension
- * (index.ts) and the Claude Code hook (claude/hooks/nvim-relay-reply.ts); reply-store.ts does
- * the file I/O for both.
+ * (index.ts) and the Claude Code hook (claude/global/hooks/nvim-relay-reply.ts); reply-store.ts
+ * does the file I/O for both.
  */
 import type { Result } from "../model-routing/policy";
+import { isRecord, paneOf } from "./protocol";
+
+export { isRecord };
 
 export const REPLY_VERSION = 1;
 export const MAX_TEXT_BYTES = 262_144;
 export const MAX_PROMPT_BYTES = 16_384;
 export const KEEP_PER_SESSION = 20;
+/** The most pids a claude reply may carry: what a writer's process ancestry is cut to. */
+export const MAX_PIDS = 16;
+/** A saved question older than this belongs to a turn that never finished (no Stop came). */
+export const PROMPT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSION = 128;
-const MAX_PIDS = 16;
 
 export type Agent = "pi" | "claude";
 
-export type ReplyRecord = Readonly<{
+/** The fields every reply has. */
+type Common = Readonly<{
 	v: typeof REPLY_VERSION;
-	agent: Agent;
 	session: string;
 	at: number;
 	cwd: string;
 	text: string;
 	prompt?: string;
-	socket?: string;
 	tmuxPane?: string;
-	nvim?: string;
-	pids?: readonly number[];
 	aborted?: boolean;
 	truncated?: boolean;
 }>;
+
+/** A Pi reply names the socket of the session that wrote it. */
+export type PiFields = Readonly<{ agent: "pi"; socket: string }>;
+/** A Claude reply in a Neovim terminal names that Neovim and the hook's process ancestry. */
+export type ClaudeFields = Readonly<{ agent: "claude"; nvim?: string; pids?: readonly number[] }>;
+
+/** A reply record. Which agent wrote it decides which matching fields it can have. */
+export type ReplyRecord = Common & (PiFields | ClaudeFields);
 
 const REPLY: unique symbol = Symbol("Reply");
 /** A record that satisfies docs/replies.md. Only `replyOf` makes one. */
@@ -44,12 +55,15 @@ export type ReplyInvalid = Readonly<{ kind: "invalid-reply"; message: string }>;
 const ok = <T>(value: T): Result<T, never> => ({ ok: true, value });
 const invalid = (message: string): Result<never, ReplyInvalid> => ({ ok: false, error: { kind: "invalid-reply", message } });
 
-const isRecord = (x: unknown): x is Readonly<Record<string, unknown>> => typeof x === "object" && x !== null && !Array.isArray(x);
 const isAbs = (x: unknown): x is string => typeof x === "string" && x.startsWith("/");
 const isPosInt = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x > 0;
 const isPidList = (x: unknown): x is readonly number[] => Array.isArray(x) && x.length <= MAX_PIDS && x.every((p: unknown) => isPosInt(p));
 const isFlag = (x: unknown): x is boolean | undefined => x === undefined || typeof x === "boolean";
 const bytes = (s: string): number => Buffer.byteLength(s, "utf8");
+
+/** Milliseconds since the epoch with exactly 13 digits: the only times a reply file name can
+ * carry, so the only times a reply may have (relay.nvim's core/reply.lua agrees). */
+export const isEpochMs = (x: unknown): x is number => isPosInt(x) && x >= 1e12 && x < 1e13;
 
 export const isSession = (x: unknown): x is string =>
 	typeof x === "string" && x.length > 0 && x.length <= MAX_SESSION && /^[A-Za-z0-9_-]+$/.test(x);
@@ -62,33 +76,39 @@ export const replyOf = (d: unknown): Result<Reply, ReplyInvalid> => {
 	if (v !== REPLY_VERSION) return invalid(`unsupported version ${String(v)}`);
 	if (agent !== "pi" && agent !== "claude") return invalid(`unknown agent ${String(agent)}`);
 	if (!isSession(session)) return invalid("bad session");
-	if (!isPosInt(at)) return invalid("at must be a positive integer");
+	if (!isEpochMs(at)) return invalid("at must be milliseconds since the epoch (13 digits)");
 	if (!isAbs(cwd)) return invalid("cwd must be absolute");
 	if (typeof text !== "string" || text.trim() === "" || bytes(text) > MAX_TEXT_BYTES) {
 		return invalid(`text must be non-blank and at most ${MAX_TEXT_BYTES} bytes`);
 	}
 	if (prompt !== undefined && (typeof prompt !== "string" || bytes(prompt) > MAX_PROMPT_BYTES)) return invalid("bad prompt");
-	if (tmuxPane !== undefined && (typeof tmuxPane !== "string" || !/^%\d+$/.test(tmuxPane))) return invalid("tmuxPane must be %N");
+	if (tmuxPane !== undefined && (typeof tmuxPane !== "string" || paneOf(tmuxPane) === undefined)) return invalid("tmuxPane must be %N");
 	if (!isFlag(aborted) || !isFlag(truncated)) return invalid("aborted and truncated must be booleans");
-	if (agent === "pi" && !isAbs(socket)) return invalid("a pi reply needs its socket");
-	if (agent === "pi" && (nvim !== undefined || pids !== undefined)) return invalid("nvim and pids are claude-only");
-	if (agent === "claude" && socket !== undefined) return invalid("socket is pi-only");
-	if (nvim !== undefined && (typeof nvim !== "string" || nvim === "")) return invalid("bad nvim");
-	if (pids !== undefined && !isPidList(pids)) return invalid("bad pids");
-	const record: ReplyRecord = {
+	const common: Common = {
 		v,
-		agent,
 		session,
 		at,
 		cwd,
 		text,
 		...(typeof prompt === "string" ? { prompt } : {}),
-		...(isAbs(socket) ? { socket } : {}),
 		...(typeof tmuxPane === "string" ? { tmuxPane } : {}),
-		...(typeof nvim === "string" ? { nvim } : {}),
-		...(isPidList(pids) ? { pids } : {}),
 		...(aborted !== undefined ? { aborted } : {}),
 		...(truncated !== undefined ? { truncated } : {}),
+	};
+	if (agent === "pi") {
+		if (!isAbs(socket)) return invalid("a pi reply needs its socket");
+		if (nvim !== undefined || pids !== undefined) return invalid("nvim and pids are claude-only");
+		const record: ReplyRecord = { ...common, agent, socket };
+		return ok(record as Reply);
+	}
+	if (socket !== undefined) return invalid("socket is pi-only");
+	if (nvim !== undefined && (typeof nvim !== "string" || nvim === "")) return invalid("bad nvim");
+	if (pids !== undefined && !isPidList(pids)) return invalid("bad pids");
+	const record: ReplyRecord = {
+		...common,
+		agent,
+		...(typeof nvim === "string" ? { nvim } : {}),
+		...(isPidList(pids) ? { pids } : {}),
 	};
 	return ok(record as Reply);
 };
@@ -139,8 +159,11 @@ export const lastTurn = (messages: readonly unknown[]): Turn => {
 	return {};
 };
 
+/** Omit, applied to each member of a union, so the agent variants survive it. */
+type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
 /** The fields of a reply before its limits are applied. */
-export type ReplyDraft = Omit<ReplyRecord, "v" | "truncated">;
+export type ReplyDraft = OmitEach<ReplyRecord, "v" | "truncated">;
 
 /** A Reply from a draft, with text and prompt cut to their limits (marked `truncated`). */
 export const buildReply = (draft: ReplyDraft): Result<Reply, ReplyInvalid> => {
@@ -162,9 +185,9 @@ export const fileName = (reply: Reply, nonce: string): string => `${reply.sessio
 /** The session and time a reply file name carries, or null for anything else. */
 export const nameInfo = (file: string): Readonly<{ session: string; at: number }> | null => {
 	const m = /^([A-Za-z0-9_-]+)\.(\d{13})\.[a-z0-9]{1,16}\.json$/.exec(file);
-	return m !== null && m[1] !== undefined && m[2] !== undefined && m[1].length <= MAX_SESSION
-		? { session: m[1], at: Number(m[2]) }
-		: null;
+	if (m === null || m[1] === undefined || m[2] === undefined) return null;
+	const at = Number(m[2]);
+	return isSession(m[1]) && isEpochMs(at) ? { session: m[1], at } : null;
 };
 
 /** The files to delete so that `session` keeps its newest `keep`. Other sessions' files, and
@@ -178,6 +201,22 @@ export const toPrune = (files: readonly string[], session: string, keep: number 
 		.sort((a, b) => b.at - a.at || (a.file < b.file ? 1 : -1))
 		.slice(keep)
 		.map((m) => m.file);
+
+const PROMPT_SUFFIX = ".prompt";
+
+/** The saved question of `session`, as a file name in the registry. */
+export const promptFile = (session: string): string => `${session}${PROMPT_SUFFIX}`;
+
+/** The saved questions to delete: those older than `maxAgeMs`, whose turn never reached Stop
+ * (an interrupt, a session that ended mid-turn). Nothing that is not a saved question is chosen. */
+export const stalePrompts = (
+	files: readonly Readonly<{ name: string; mtimeMs: number }>[],
+	now: number,
+	maxAgeMs: number = PROMPT_MAX_AGE_MS,
+): readonly string[] =>
+	files
+		.filter((f) => f.name.endsWith(PROMPT_SUFFIX) && isSession(f.name.slice(0, -PROMPT_SUFFIX.length)) && now - f.mtimeMs > maxAgeMs)
+		.map((f) => f.name);
 
 /** The pid of a listener registration (nvim-<pid>.json), or null for anything else. */
 export const listenerPid = (decoded: unknown): number | null =>

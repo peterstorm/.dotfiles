@@ -14,13 +14,14 @@
  * Trust boundary: whoever can write the socket can prompt this agent. The directory must be
  * owned by this user with no group/other access, or the extension refuses to serve.
  */
-import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
+import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Result } from "../model-routing/policy";
 import { errorMessage } from "../model-routing/served";
-import { assertNever, planDelivery, privateDir, registrationOf, relayPaths, type RelayPaths } from "./protocol";
+import { assertNever, paneOf, planDelivery, privateDir, registrationOf, relayPaths, type RelayPaths } from "./protocol";
 import { buildReply, lastTurn } from "./replies";
-import { publish } from "./reply-store";
+import { publish, writeAtomically } from "./reply-store";
 import { startRelayServer, unlinkIfPresent, type DeliverPort, type RelayServer } from "./server";
 
 /** A run's answer, held from agent_end until the run settles (after any retry or compaction). */
@@ -38,12 +39,6 @@ type State =
 const ensurePrivateDir = (dir: string): Result<null, string> => {
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	return privateDir(dir, statSync(dir), process.getuid?.());
-};
-
-const writeAtomically = (path: string, content: string): void => {
-	const tmp = `${path}.tmp`;
-	writeFileSync(tmp, content, { mode: 0o600 });
-	renameSync(tmp, path);
 };
 
 export const STATUS_KEY = "nvim-relay";
@@ -103,7 +98,7 @@ export default function nvimRelay(pi: ExtensionAPI): void {
 
 	const register = (ctx: ExtensionContext, paths: RelayPaths): void => {
 		const registration = registrationOf(paths, ctx.cwd, pi.getSessionName(), process.env.TMUX_PANE);
-		writeAtomically(paths.registration, `${JSON.stringify(registration)}\n`);
+		writeAtomically(paths.dir, basename(paths.registration), `${JSON.stringify(registration)}\n`);
 	};
 
 	/** Move to `next`, then tear down what the previous state held. */
@@ -176,7 +171,7 @@ export default function nvimRelay(pi: ExtensionAPI): void {
 		if (state.kind !== "serving" || state.pending === undefined) return;
 		const { pending, ...settled } = state;
 		state = settled;
-		const tmuxPane = process.env.TMUX_PANE;
+		const tmuxPane = paneOf(process.env.TMUX_PANE);
 		const reply = buildReply({
 			agent: "pi",
 			session: `pi-${settled.paths.pid}`,
@@ -185,14 +180,10 @@ export default function nvimRelay(pi: ExtensionAPI): void {
 			socket: settled.paths.socket,
 			text: pending.text,
 			...(pending.prompt === undefined ? {} : { prompt: pending.prompt }),
-			...(tmuxPane !== undefined && /^%\d+$/.test(tmuxPane) ? { tmuxPane } : {}),
+			...(tmuxPane === undefined ? {} : { tmuxPane }),
 			...(event.aborted ? { aborted: true } : {}),
 		});
-		try {
-			const published = reply.ok ? publish(settled.paths.dir, reply.value) : reply;
-			if (!published.ok) ctx.ui.notify(`nvim-relay could not publish the reply: ${published.error.message}`, "warning");
-		} catch (error) {
-			ctx.ui.notify(`nvim-relay could not publish the reply: ${errorMessage(error)}`, "warning");
-		}
+		const published = reply.ok ? publish(settled.paths.dir, reply.value) : reply;
+		if (!published.ok) ctx.ui.notify(`nvim-relay could not publish the reply: ${published.error.message}`, "warning");
 	});
 }

@@ -4,27 +4,29 @@ import { join } from "node:path";
 import {
 	buildReply,
 	fileName,
+	isEpochMs,
+	isRecord,
 	lastTurn,
 	listenerPid,
 	MAX_PROMPT_BYTES,
 	MAX_TEXT_BYTES,
 	nameInfo,
+	PROMPT_MAX_AGE_MS,
 	replyOf,
+	stalePrompts,
 	toPrune,
 	truncateUtf8,
 	type Reply,
+	type ReplyDraft,
 } from "./replies";
+import { rng } from "./test-support";
 
-/** Seeded generator so a failing property reproduces. */
-const rng = (seed: number) => () => {
-	seed = (seed * 1103515245 + 12345) % 2 ** 31;
-	return seed / 2 ** 31;
-};
+const AT = 1_765_190_000_000; // a 13-digit epoch time, as reply files carry
 
 const bytes = (s: string): number => Buffer.byteLength(s, "utf8");
 
 const reply = (over: unknown = {}): Reply => {
-	const r = replyOf({ v: 1, agent: "pi", session: "pi-7", at: 1_765_190_000_000, cwd: "/p", socket: "/s", text: "t", ...(over as object) });
+	const r = replyOf({ v: 1, agent: "pi", session: "pi-7", at: AT, cwd: "/p", socket: "/s", text: "t", ...(over as object) });
 	if (!r.ok) throw new Error(r.error.message);
 	return r.value;
 };
@@ -37,10 +39,8 @@ type Fixtures = Readonly<{
 	names: ReadonlyArray<Readonly<{ file: string; session: string | null; at?: number }>>;
 }>;
 
-const isObject = (x: unknown): x is Readonly<Record<string, unknown>> => typeof x === "object" && x !== null;
-
 const parseFixtures = (raw: unknown): Fixtures => {
-	if (!isObject(raw) || !Array.isArray(raw.valid) || !Array.isArray(raw.invalid) || !Array.isArray(raw.names)) {
+	if (!isRecord(raw) || !Array.isArray(raw.valid) || !Array.isArray(raw.invalid) || !Array.isArray(raw.names)) {
 		throw new Error("replies-v1.json: expected valid, invalid and names arrays");
 	}
 	return raw as Fixtures; // this repo's own test data, its shape checked above
@@ -76,15 +76,24 @@ describe("the shared reply fixtures", () => {
 
 describe("replyOf", () => {
 	it("drops fields outside the contract", () => {
-		const r = replyOf({ v: 1, agent: "pi", session: "pi-7", at: 1, cwd: "/p", socket: "/s", text: "t", secret: "x" });
+		const r = replyOf({ v: 1, agent: "pi", session: "pi-7", at: AT, cwd: "/p", socket: "/s", text: "t", secret: "x" });
 		expect(r.ok && "secret" in r.value).toBe(false);
 	});
 
 	it("holds text and prompt to their byte limits, not their lengths", () => {
 		const wide = "漢".repeat(Math.floor(MAX_TEXT_BYTES / 3) + 1); // under the limit in characters, over it in bytes
-		expect(replyOf({ v: 1, agent: "pi", session: "pi-7", at: 1, cwd: "/p", socket: "/s", text: wide }).ok).toBe(false);
+		expect(replyOf({ v: 1, agent: "pi", session: "pi-7", at: AT, cwd: "/p", socket: "/s", text: wide }).ok).toBe(false);
 		const prompt = "x".repeat(MAX_PROMPT_BYTES + 1);
-		expect(replyOf({ v: 1, agent: "pi", session: "pi-7", at: 1, cwd: "/p", socket: "/s", text: "t", prompt }).ok).toBe(false);
+		expect(replyOf({ v: 1, agent: "pi", session: "pi-7", at: AT, cwd: "/p", socket: "/s", text: "t", prompt }).ok).toBe(false);
+		expect(replyOf({ v: 1, agent: "pi", session: "pi-7", at: AT, cwd: "/p", socket: "/s", text: "t", prompt: prompt.slice(1) }).ok).toBe(true);
+	});
+
+	it("takes a time only when its file name can carry it: exactly 13 digits", () => {
+		for (const at of [1, 999_999_999_999, 10_000_000_000_000, 1.5e12 + 0.5]) expect(isEpochMs(at)).toBe(false);
+		for (const at of [1_000_000_000_000, AT, 9_999_999_999_999]) {
+			expect(isEpochMs(at)).toBe(true);
+			expect(nameInfo(fileName(reply({ at }), "n"))?.at).toBe(at); // every time a reply can have, its name carries
+		}
 	});
 
 	it("never throws, and what it accepts it accepts again", () => {
@@ -138,7 +147,7 @@ describe("truncateUtf8", () => {
 });
 
 describe("buildReply", () => {
-	const draft = { agent: "pi" as const, session: "pi-7", at: 1, cwd: "/p", socket: "/s", text: "answer" };
+	const draft = { agent: "pi" as const, session: "pi-7", at: AT, cwd: "/p", socket: "/s", text: "answer" };
 
 	it("builds a reply with no truncated flag when nothing was cut", () => {
 		const r = buildReply({ ...draft, prompt: "q" });
@@ -157,8 +166,35 @@ describe("buildReply", () => {
 
 	it("refuses what no cutting can repair", () => {
 		expect(buildReply({ ...draft, text: "  " }).ok).toBe(false);
+		expect(buildReply({ ...draft, at: 1 }).ok).toBe(false);
+	});
+
+	it("cannot be given a draft that mixes the agents' fields", () => {
 		const { socket: _, ...noSocket } = draft;
-		expect(buildReply(noSocket).ok).toBe(false);
+		// @ts-expect-error a pi draft without its socket is not a ReplyDraft
+		const piWithoutSocket: ReplyDraft = noSocket;
+		// @ts-expect-error a claude draft cannot carry a socket
+		const claudeWithSocket: ReplyDraft = { agent: "claude", session: "c", at: AT, cwd: "/p", text: "t", socket: "/s" };
+		// @ts-expect-error a pi draft cannot carry pids
+		const piWithPids: ReplyDraft = { ...draft, pids: [1] };
+		for (const d of [piWithoutSocket, claudeWithSocket, piWithPids]) expect(buildReply(d).ok).toBe(false); // and at run time too
+	});
+});
+
+describe("stalePrompts", () => {
+	const now = AT + 10 * PROMPT_MAX_AGE_MS;
+
+	it("chooses saved questions past their age, and nothing else", () => {
+		const next = rng(17);
+		const names = ["claude-a.prompt", "claude-b.prompt", "pi-7.prompt", "nvim-1.json", "pi-7.sock", ".claude-a.prompt.tmp", "bad.name.prompt"];
+		for (let i = 0; i < 300; i++) {
+			const files = names.map((name) => ({ name, mtimeMs: now - Math.floor(next() * 2 * PROMPT_MAX_AGE_MS) }));
+			const stale = stalePrompts(files, now);
+			for (const f of files) {
+				const isQuestion = /^[A-Za-z0-9_-]+\.prompt$/.test(f.name);
+				expect(stale.includes(f.name)).toBe(isQuestion && now - f.mtimeMs > PROMPT_MAX_AGE_MS);
+			}
+		}
 	});
 });
 

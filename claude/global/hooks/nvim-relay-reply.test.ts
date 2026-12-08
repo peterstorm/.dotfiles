@@ -1,44 +1,63 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ancestry, handle, parseHookInput, placeOf, transcriptAnswer } from "./nvim-relay-reply";
-
-/** Seeded generator so a failing property reproduces. */
-const rng = (seed: number) => () => {
-	seed = (seed * 1103515245 + 12345) % 2 ** 31;
-	return seed / 2 ** 31;
-};
+import { MAX_PROMPT_BYTES, MAX_TEXT_BYTES } from "../../../pi/extensions/nvim-relay/replies";
+import { rng } from "../../../pi/extensions/nvim-relay/test-support";
+import { ancestry, handle, parseHookInput, parsePpid, placeOf, transcriptAnswer } from "./nvim-relay-reply";
 
 const SESSION = "7f3c2a10-1b2c-4d5e-8f90-0123456789ab";
 
 describe("parseHookInput", () => {
 	it("reads the two events it handles", () => {
 		expect(parseHookInput({ hook_event_name: "UserPromptSubmit", session_id: SESSION, cwd: "/p", prompt: "Explain this" }, "/x")).toEqual({
-			event: "UserPromptSubmit",
-			session: `claude-${SESSION}`,
-			cwd: "/p",
-			prompt: "Explain this",
+			ok: true,
+			value: { event: "UserPromptSubmit", session: `claude-${SESSION}`, cwd: "/p", prompt: "Explain this" },
 		});
 		expect(
 			parseHookInput(
 				{ hook_event_name: "Stop", session_id: SESSION, cwd: "/p", stop_hook_active: false, last_assistant_message: "done", transcript_path: "/t.jsonl" },
 				"/x",
 			),
-		).toEqual({ event: "Stop", session: `claude-${SESSION}`, cwd: "/p", stopHookActive: false, answer: "done", transcriptPath: "/t.jsonl" });
+		).toEqual({
+			ok: true,
+			value: { event: "Stop", session: `claude-${SESSION}`, cwd: "/p", stopHookActive: false, answer: "done", transcriptPath: "/t.jsonl" },
+		});
 	});
 
 	it("falls back to the hook's own cwd when Claude's is missing or relative", () => {
-		expect(parseHookInput({ hook_event_name: "Stop", session_id: "s" }, "/x")).toMatchObject({ cwd: "/x", stopHookActive: false });
-		expect(parseHookInput({ hook_event_name: "Stop", session_id: "s", cwd: "rel" }, "/x")).toMatchObject({ cwd: "/x" });
+		expect(parseHookInput({ hook_event_name: "Stop", session_id: "s" }, "/x")).toMatchObject({ value: { cwd: "/x", stopHookActive: false } });
+		expect(parseHookInput({ hook_event_name: "Stop", session_id: "s", cwd: "rel" }, "/x")).toMatchObject({ value: { cwd: "/x" } });
 	});
 
-	it("ignores other events, sessions a file name cannot carry, and non-objects", () => {
-		expect(parseHookInput({ hook_event_name: "PreToolUse", session_id: SESSION }, "/x")).toBeNull();
-		expect(parseHookInput({ hook_event_name: "Stop", session_id: "../evil" }, "/x")).toBeNull();
-		expect(parseHookInput({ hook_event_name: "Stop" }, "/x")).toBeNull();
-		expect(parseHookInput({ hook_event_name: "UserPromptSubmit", session_id: SESSION }, "/x")).toBeNull();
-		expect(parseHookInput([1], "/x")).toBeNull();
+	it("passes over other events", () => {
+		expect(parseHookInput({ hook_event_name: "PreToolUse", session_id: SESSION }, "/x")).toEqual({ ok: true, value: null });
+		expect(parseHookInput({ hook_event_name: "PreToolUse" }, "/x")).toEqual({ ok: true, value: null });
+	});
+
+	it("refuses its own events when malformed, and anything that is not an object", () => {
+		for (const raw of [
+			{ hook_event_name: "Stop", session_id: "../evil" },
+			{ hook_event_name: "Stop" },
+			{ hook_event_name: "Stop", session_id: "x".repeat(200) },
+			{ hook_event_name: "UserPromptSubmit", session_id: SESSION },
+			[1],
+		]) {
+			expect(parseHookInput(raw, "/x").ok).toBe(false);
+		}
+	});
+});
+
+describe("parsePpid", () => {
+	it.each([
+		["4242 (bash) S 123 4242 4242 0 -1", 123],
+		["77 (a (b) c) S 9 77 77 0", 9], // a command name with parentheses and spaces
+		["1 (systemd) S 0 1 1 0", 0],
+		["garbage", undefined],
+		["5 (x) S notapid", undefined],
+		["5 (x)", undefined],
+	])("%j has parent %j", (stat, ppid) => {
+		expect(parsePpid(stat)).toBe(ppid);
 	});
 });
 
@@ -182,6 +201,49 @@ describe("handle", () => {
 		handle(prompt("q"), env(), 1);
 		expect(readdirSync(registry())).toEqual([]);
 	});
+
+	it("cuts an oversized question and answer, and the reply says so", () => {
+		listen();
+		handle(prompt("q".repeat(MAX_PROMPT_BYTES + 100)), env(), 1);
+		handle(stop({ last_assistant_message: "a".repeat(MAX_TEXT_BYTES + 100) }), env(), 1_765_190_000_005);
+		const [reply] = published();
+		expect(reply?.truncated).toBe(true);
+		expect(Buffer.byteLength(String(reply?.prompt))).toBe(MAX_PROMPT_BYTES);
+		expect(Buffer.byteLength(String(reply?.text))).toBe(MAX_TEXT_BYTES);
+	});
+
+	it("marks a reply truncated when only the question was cut", () => {
+		listen();
+		handle(prompt("q".repeat(MAX_PROMPT_BYTES + 1)), env(), 1);
+		handle(stop(), env(), 1_765_190_000_006);
+		expect(published()[0]).toMatchObject({ truncated: true, text: "Two issues." });
+	});
+
+	it("keeps the question for the turn's next Stop when this one has no answer text", () => {
+		listen();
+		handle(prompt("Explain this"), env(), 1);
+		expect(handle(stop({ last_assistant_message: " " }), env(), 1_765_190_000_007)).toMatchObject({ kind: "skipped" });
+		handle(stop(), env(), 1_765_190_000_008);
+		expect(published()[0]).toMatchObject({ prompt: "Explain this" });
+	});
+
+	it("reports a transcript it cannot read, and a session id no file can carry", () => {
+		listen();
+		const missing = handle(stop({ last_assistant_message: undefined, transcript_path: join(root, "gone.jsonl") }), env(), 1_765_190_000_009);
+		expect(missing).toMatchObject({ kind: "failed", message: expect.stringContaining("gone.jsonl") });
+		expect(handle(stop({ session_id: "../evil" }), env(), 1_765_190_000_010)).toMatchObject({ kind: "failed" });
+		expect(published()).toEqual([]);
+	});
+
+	it("deletes questions left by turns that never finished", () => {
+		listen();
+		const stale = join(registry(), "claude-gone.prompt");
+		writeFileSync(stale, "abandoned");
+		const twoDaysAgo = (Date.now() - 2 * 24 * 60 * 60 * 1000) / 1000;
+		utimesSync(stale, twoDaysAgo, twoDaysAgo);
+		handle(prompt("new"), env(), Date.now());
+		expect(readdirSync(registry()).filter((f) => f.endsWith(".prompt"))).toEqual([`claude-${SESSION}.prompt`]);
+	});
 });
 
 describe("the hook process", () => {
@@ -204,6 +266,6 @@ describe("the hook process", () => {
 		const started = performance.now();
 		const r = run(JSON.stringify({ hook_event_name: "Stop", session_id: SESSION, stop_hook_active: false }));
 		expect(r.exitCode).toBe(0);
-		expect(performance.now() - started).toBeLessThan(1000); // budget ~100 ms; generous for loaded CI
+		expect(performance.now() - started).toBeLessThan(1000); // a bun start-up, well under 100 ms; generous for loaded CI
 	});
 });
