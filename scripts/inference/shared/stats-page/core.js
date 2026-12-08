@@ -183,6 +183,21 @@ const StatsCore = (() => {
     return { families: list, idle };
   }
 
+  // ---- chart scales -----------------------------------------------------------------
+  /** Axis for values up to `max`: 2-5 intervals of 1, 2, 2.5 or 5 times a power of ten, so ticks read 0, 50K, 100K ... */
+  function niceScale(max) {
+    if (!(max > 0)) return { max: 1, step: 0.25, n: 4 };
+    const mag = 10 ** Math.floor(Math.log10(max));
+    for (const decade of [mag / 10, mag, mag * 10]) {
+      for (const m of [1, 2, 2.5, 5]) {
+        const step = Number((m * decade).toPrecision(12));
+        const n = Math.ceil(max / step - 1e-9);
+        if (n >= 2 && n <= 5) return { max: Number((n * step).toPrecision(12)), step, n };
+      }
+    }
+    return { max, step: max / 4, n: 4 };
+  }
+
   // ---- derived figures ------------------------------------------------------------
   const perKwh = (gen, kwh) => (kwh > 0 && gen > 0 ? gen / kwh : null);
   const activeHourRate = (active) => (active.secs > 0 ? (active.gen / active.secs) * 3600 : null);
@@ -236,7 +251,7 @@ const StatsCore = (() => {
     toUtc, fromUtc, addDays, daysBetween, monthOf, monthStart, monthEnd, addMonths, monthName, monthLabel, shortDay, weekday,
     SPEC, defaultSpec, resolvePeriod, latestMonthWithTraffic,
     sumRange, energyRange, buckets, costEstimate, modelBreakdown,
-    perKwh, activeHourRate, change, calendarCells,
+    niceScale, perKwh, activeHourRate, change, calendarCells,
     fmt: { compact, kwh, usd, percent, ago },
   };
 })();
