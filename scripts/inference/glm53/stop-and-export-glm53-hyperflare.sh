@@ -232,7 +232,10 @@ main() {
     # driver stopped: the switcher's own rollback cannot be relied on, because the
     # primaries were already down when it ran.
     status "cutting over: ${START_AFTER_EXPORT##*/} start"
-    if bash "$START_AFTER_EXPORT" start >>"$LOG" 2>&1; then
+    # The variant goes to the switcher explicitly: it is this driver's shell variable, not
+    # exported, and the switcher's own default (v16) would start the wrong checkpoint after
+    # an uncensored export.
+    if VARIANT="$VARIANT" bash "$START_AFTER_EXPORT" start >>"$LOG" 2>&1; then
       status "done $package (serving via ${START_AFTER_EXPORT##*/})"
       return 0
     fi

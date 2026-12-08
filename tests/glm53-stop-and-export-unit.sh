@@ -261,11 +261,11 @@ check "missing VARIANT refuses with status 2" '[ "$result" = 2 ]'
 # Switcher stubs: record their argument, then succeed or fail.
 cat > "$TMP/switcher-ok" <<EOF
 #!/usr/bin/env bash
-echo "switcher \$*" >> "$TMP/switcher-calls.txt"
+echo "switcher \$* variant=\${VARIANT:-}" >> "$TMP/switcher-calls.txt"
 EOF
 cat > "$TMP/switcher-fail" <<EOF
 #!/usr/bin/env bash
-echo "switcher \$*" >> "$TMP/switcher-calls.txt"
+echo "switcher \$* variant=\${VARIANT:-}" >> "$TMP/switcher-calls.txt"
 exit 5
 EOF
 chmod +x "$TMP/switcher-ok" "$TMP/switcher-fail"
@@ -275,8 +275,8 @@ rm -f "$TMP/running.txt" "$TMP/status.txt" "$TMP/docker-actions.txt" "$TMP/switc
 echo glm53-flash-hyperflare-tp2-v16 > "$TMP/running.txt"
 write_gpu 500 500
 START_AFTER_EXPORT="$TMP/switcher-ok" EXPORT_WRAPPER="$TMP/wrapper-ok" main uncensored 2>/dev/null && result=0 || result=$?
-check "a successful cutover runs the switcher once with start" \
-  '[ "$result" = 0 ] && [ "$(cat "$TMP/switcher-calls.txt")" = "switcher start" ]'
+check "a successful cutover runs the switcher once with start, for the exported variant" \
+  '[ "$result" = 0 ] && [ "$(cat "$TMP/switcher-calls.txt")" = "switcher start variant=uncensored" ]'
 check "a successful cutover does not restore the stopped primary" \
   '[ "$(cat "$TMP/docker-actions.txt")" = "stopped glm53-flash-hyperflare-tp2-v16" ]'
 check "its terminal line is done naming the successor" \
@@ -332,7 +332,7 @@ rm -f "$TMP/running.txt" "$TMP/status.txt" "$TMP/docker-actions.txt" "$TMP/switc
 write_gpu 500 500
 START_AFTER_EXPORT="$TMP/switcher-fail" EXPORT_WRAPPER="$TMP/wrapper-ok" main uncensored 2>/dev/null && result=0 || result=$?
 check "a failed cutover with nothing stopped fails main and restores nothing" \
-  '[ "$result" = 1 ] && [ ! -f "$TMP/docker-actions.txt" ] && [ "$(cat "$TMP/switcher-calls.txt")" = "switcher start" ]'
+  '[ "$result" = 1 ] && [ ! -f "$TMP/docker-actions.txt" ] && [ "$(cat "$TMP/switcher-calls.txt")" = "switcher start variant=uncensored" ]'
 check "its terminal line says nothing was stopped, never that the primaries are back" \
   '[[ "$(last_status)" == *"but the cutover failed (this driver stopped no primary, so there is nothing to restore)"* ]] \
    && ! grep -q "old primaries are back" "$TMP/status.txt"'
