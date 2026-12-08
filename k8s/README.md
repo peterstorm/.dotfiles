@@ -473,7 +473,7 @@ Prometheus history dies on cluster wipes, so `desktop` keeps its own append-only
 
 - Activate on desktop: commit the new `scripts/inference/` files (flake requires tracked files), then `nixos-rebuild switch --flake .#desktop` + `sudo systemctl start vllm-stats-record.timer` (first run only seeds the baseline)
 - Serving: `systemd.services.vllm-stats-http` serves the heatmap dir on :8090 (firewall-opened). DNS: `vllm-stats.peterstorm.io` is an unproxied A record → `192.168.0.80` (`terraform-homelab/cloudflare/main.tf`), so it is reachable on the LAN and via WARP but not from the internet. It was formerly a proxied tunnel CNAME, which published the heatmap publicly. LAN: http://192.168.0.80:8090 direct.
-- View the heatmap: `scp desktop:/var/lib/vllm-stats/heatmap/index.html .` and open it, or serve the dir
+- View the stats page: http://vllm-stats.peterstorm.io:8090 (opens on the current month; period and model filters are in the page), or `scp desktop:/var/lib/vllm-stats/heatmap/index.html .` and open it
 - Quick re-run: `sudo systemctl start vllm-stats-record.service` (logs to journald)
 
 ### Adding another model or runtime

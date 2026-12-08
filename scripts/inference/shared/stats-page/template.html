@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Local inference</title>
+<style>
+{{CSS}}
+</style>
+</head>
+<body>
+<!--
+THESIS: an operator's ledger for one machine: answer "what did it do this month, on which model, at what energy cost" before anything else, instead of a lifetime wall of every model ever served.
+OWN-WORLD: drafting-table paper (cool light ground, deep ink-blue text, hairline rules) that follows the OS to a blue-slate dark; six equal-lightness family hues; tabular figures; no cards-in-cards.
+STORY: the page opens on the current month; models are families whose builds fold underneath; builds with no traffic in the period are folded away; cost is priced against a chosen hosted model.
+FIRST VIEWPORT: period bar (stepper + month/30 days/year/all) top; below it six metrics in one ruled row; then tokens per day stacked by family with the energy strip under it.
+FORM: Operate dashboard; period-scoped, data embedded as JSON, drawn client-side (core.js pure + view.js DOM).
+-->
+<div id="app"><p class="boot">Loading the ledger…</p></div>
+<noscript><p class="boot">This page draws its charts with JavaScript. The raw data is at /stats.csv.</p></noscript>
+<script type="application/json" id="stats-data">{{DATA}}</script>
+<script>
+{{CORE_JS}}
+</script>
+<script>
+{{VIEW_JS}}
+</script>
+</body>
+</html>
