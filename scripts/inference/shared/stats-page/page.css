@@ -223,6 +223,7 @@ tfoot td { border-top: 1px solid var(--rule-strong); font-weight: 650; padding-t
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .pair h3 { font-size: 14px; font-weight: 650; }
 .pair .unit { color: var(--muted); font-size: 12.5px; }
+.mini-head.sep { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
 .mini-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 10px; margin-bottom: 6px; }
 .mini-key { display: flex; gap: 12px; font-size: 12.5px; color: var(--muted); }
 .mini-key i { display: inline-block; width: 12px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
@@ -308,3 +309,4 @@ html, body { max-width: 100%; overflow-x: clip; }
   .name .spacer { display: none; }
   td:first-child { white-space: normal; }
 }
+.key-dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 8px; vertical-align: 1px; }

@@ -158,7 +158,10 @@
   }
 
   // ---- chart geometry -----------------------------------------------------------------
-  const axisFmt = (v) => (v >= 1e3 ? C.fmt.compact(v) : String(Number(v.toPrecision(3))));
+  const axisFmt = (v) => {
+    const t = (x) => String(Number(x.toPrecision(3)));
+    return v >= 1e9 ? `${t(v / 1e9)}B` : v >= 1e6 ? `${t(v / 1e6)}M` : v >= 1e3 ? `${t(v / 1e3)}K` : t(v);
+  };
   const widthOf = (node) => Math.max(280, Math.floor(node.clientWidth || 760));
 
   function makeTip(card) {
@@ -336,7 +339,7 @@
         onchange: (e) => { state.pricingId = e.target.value; update(['summary', 'models']); } },
       data.pricing.map((p) => h('option', { value: p.id, selected: p.id === state.pricingId, text: p.label })));
       const hitLabel = h('output', { class: 'num', id: 'hit-label', text: `${Math.round(state.cacheHit * 100)}%` });
-      const range_ = h('input', { type: 'range', min: 0, max: 95, step: 5, value: Math.round(state.cacheHit * 100), 'aria-label': 'Cache hit share', 'data-fk': 'hit',
+      const range_ = h('input', { type: 'range', min: 0, max: 99, step: 1, value: Math.round(state.cacheHit * 100), 'aria-label': 'Cache hit share', 'data-fk': 'hit',
         oninput: (e) => { state.cacheHit = Number(e.target.value) / 100; hitLabel.textContent = `${e.target.value}%`; update(['summary', 'models-body']); } });
       put(el.modelsHead, 
         h('div', {}, h('h2', { id: 'models-h', text: 'Models' }), h('p', { class: 'sub', id: 'models-sub' })),
@@ -395,7 +398,7 @@
   function lineChart(host, opts) {
     const W = widthOf(host);
     const mobile = W < 520;
-    const H = mobile ? 170 : 190; const top = 10; const bottom = 26;
+    const xLabels = opts.xLabels !== false; const H = opts.height ? (mobile ? Math.min(opts.height, 200) : opts.height) : (mobile ? 170 : 190); const top = 10; const bottom = xLabels ? 26 : 8;
     const left = mobile ? 36 : 44; const right = 8;
     const plotW = W - left - right; const plotH = H - top - bottom;
     const { from, to } = opts;
@@ -412,7 +415,7 @@
       const v = scale.step * i;
       svg.append(s('line', { class: 'grid', x1: left, x2: W - right, y1: y(v), y2: y(v) }), s('text', { class: 'axis', x: left - 8, y: y(v) + 4, 'text-anchor': 'end' }, axisFmt(v)));
     }
-    for (let t = Math.ceil(from / 21600) * 21600; t <= to; t += 21600) {
+    for (let t = Math.ceil(from / 21600) * 21600; xLabels && t <= to; t += 21600) {
       const d = new Date(t * 1000);
       svg.append(s('text', { class: 'axis', x: x(t), y: H - 8, 'text-anchor': 'middle' }, `${String(d.getHours()).padStart(2, '0')}:00`));
     }
@@ -431,22 +434,29 @@
 
   function renderNow(c) {
     const r = data.recent;
-    const now = h('div', { class: 'chart' }); const watts = h('div', { class: 'chart' });
+    const gen = h('div', { class: 'chart' }); const pre = h('div', { class: 'chart' }); const watts = h('div', { class: 'chart' });
     const lastW = r.watts.length ? r.watts[r.watts.length - 1] : null;
     const age = lastW ? Math.floor(Date.now() / 1000) - lastW[0] : null;
-    put(el.now, 
-      h('div', { class: 'head' }, h('div', {}, h('h2', { id: 'now-h', text: 'Last 24 hours' }), h('p', { class: 'sub', text: 'Live view, independent of the period above' }))),
+    const rate = (v) => (v >= 1000 ? C.fmt.compact(v) : v >= 10 ? String(Math.round(v)) : v.toFixed(1));
+    const peak = (i) => r.tp.reduce((m, p) => Math.max(m, p[i]), 0);
+    const peakNote = (i) => (r.tp.length ? `peak ${rate(peak(i))} tok/s` : 'tokens/s');
+    // Decode and prefill differ by orders of magnitude, so each gets its own chart and its own scale:
+    // on one shared axis the generation line is flat against the floor.
+    put(el.now,
+      h('div', { class: 'head' }, h('div', {}, h('h2', { id: 'now-h', text: 'Last 24 hours' }), h('p', { class: 'sub', text: 'Live view, independent of the period above · interval averages, idle time included' }))),
       h('div', { class: 'pair' },
         h('div', { class: 'panel chart-card' },
-          h('div', { class: 'mini-head' }, h('h3', { text: 'Served throughput' }),
-            h('div', { class: 'mini-key' }, h('span', {}, h('i', { style: 'background:var(--f0)' }), 'Prompt'), h('span', {}, h('i', { style: 'background:var(--f1)' }), 'Generation'), h('span', { class: 'unit', text: 'tokens/s' }))), now),
+          h('div', { class: 'mini-head' }, h('h3', {}, h('i', { class: 'key-dot', style: 'background:var(--f1)' }), 'Generation (decode)'), h('span', { class: 'unit num', text: peakNote(2) })), gen,
+          h('div', { class: 'mini-head sep' }, h('h3', {}, h('i', { class: 'key-dot', style: 'background:var(--f0)' }), 'Prompt processing (prefill)'), h('span', { class: 'unit num', text: peakNote(1) })), pre),
         h('div', { class: 'panel chart-card' },
           h('div', { class: 'mini-head' }, h('h3', { text: 'Power draw' }), h('span', { class: 'unit num', text: lastW ? `${Math.round(lastW[2])} W now · ${C.fmt.ago(age)}` : 'watts' })), watts)));
     redraws.now = () => {
-      lineChart(now, { from: r.from, to: r.to, gap: 1800, label: 'Prompt and generation throughput, last 24 hours', empty: 'No traffic recorded in the last 24 hours.',
-        valueFmt: (v) => `${v.toFixed(1)} tok/s`,
-        series: [{ name: 'prompt', color: 'var(--f0)', points: r.tp.map((p) => [p[0], p[1]]) }, { name: 'generation', color: 'var(--f1)', points: r.tp.map((p) => [p[0], p[2]]) }] });
-      lineChart(watts, { from: r.from, to: r.to, gap: 1200, label: 'Wall-socket power draw, last 24 hours', empty: 'No power samples in the last 24 hours.',
+      const common = { from: r.from, to: r.to, gap: 1800, empty: 'No traffic recorded in the last 24 hours.', valueFmt: (v) => `${rate(v)} tok/s` };
+      lineChart(gen, { ...common, height: 140, xLabels: false, label: 'Generation throughput, last 24 hours',
+        series: [{ name: 'generation', color: 'var(--f1)', points: r.tp.map((p) => [p[0], p[2]]) }] });
+      lineChart(pre, { ...common, height: 136, label: 'Prompt processing throughput, last 24 hours',
+        series: [{ name: 'prompt', color: 'var(--f0)', points: r.tp.map((p) => [p[0], p[1]]) }] });
+      lineChart(watts, { from: r.from, to: r.to, gap: 1200, height: 306, label: 'Wall-socket power draw, last 24 hours', empty: 'No power samples in the last 24 hours.',
         valueFmt: (v) => `${Math.round(v)} W`,
         series: [{ name: 'average', color: 'var(--f2)', points: r.watts.map((p) => [p[0], p[1], p[3]]).filter((p) => p[2] <= 1200).map((p) => [p[0], p[1]]) }] });
     };

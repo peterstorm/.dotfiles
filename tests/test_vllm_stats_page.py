@@ -145,6 +145,7 @@ class PayloadTest(unittest.TestCase):
     def test_pricing_and_tariff_travel_with_the_payload(self):
         self.assertEqual(self.payload["pricing"], page.PRICING)
         self.assertEqual(self.payload["tariff"], page.DEFAULT_TARIFF)
+        self.assertEqual(self.payload["defaultCacheHit"], 0.95)  # agent loops re-send long contexts; see the PR for the measured rates
 
 
 class RenderTest(unittest.TestCase):
