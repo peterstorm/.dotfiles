@@ -93,6 +93,16 @@ VARIANT=v16 PREFILL=pipelined bash scripts/inference/glm53/export-glm53-flash-hy
 - One receipt per variant×mode: `core-<variant>-<prefill>.txt` under
   `V18_ROOT`, naming the core and all three pinned sources;
   `v18_receipt_core` refuses a core whose receipts name other commits.
+- The export's flags are the image's CLI's, not the last profile's. v17's
+  `--mtp-only` does not exist at the v0.7.2 recipes (MTP-only graphs are the
+  default; `--include-no-mtp` is the opt-in the export must not pass), and the
+  first v18 window died on it in one second. A GPU-free dry parse that works
+  goes through the **recipe alias**: `docker run … python -m hyperflare_recipes.cli
+  export glm-5.3-flash <flags>` (`export glm-5.3-flash --help` lists them). With
+  a checkpoint path — even a nonexistent one — the CLI resolves the model before
+  it parses the recipe's own flags, so a bad flag is not reported. Once the
+  flags parse it stops at "cannot enumerate GPUs"; run a known-bad flag first as
+  the positive control.
 
 The export refuses while a GPU holds more than 1 GiB (stop everything first;
 `systemctl --user stop reclaw.service` on homelab if its chat traffic would
@@ -110,6 +120,10 @@ START_AFTER_EXPORT=switch-glm53-hyperflare-tp2-v18.sh \
 CUTOVER_PCIE_PERF_CHECK=bypass \
   bash scripts/inference/glm53/launch-glm53-export.sh v16
 ```
+
+All three are part of the window. `EXPORT_WRAPPER_NAME` is required: the launcher
+has no default exporter, because a bare launch on 2026-12-08 ran v16's exporter
+and had to be killed.
 
 The launcher ships the committed `glm53` directory to desktop, starts the
 driver under setsid with stdin detached, and returns the preflight verdict.

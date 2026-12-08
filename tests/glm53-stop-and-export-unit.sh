@@ -311,6 +311,32 @@ check "a failed export never cuts over, restores as always" \
    && grep -q "started glm53-flash-hyperflare-tp2-v16" "$TMP/docker-actions.txt" \
    && grep -q "failed exit=7" "$TMP/status.txt"'
 
+# The v17+ wrappers end "CORE OK: <core> (<profile>) — receipt <path>", not "PACKAGE OK:".
+cat > "$TMP/wrapper-core-ok" <<EOF
+#!/usr/bin/env bash
+echo "CORE OK: core-abc123 (v16-pipelined) — receipt /models/v18/core-v16-pipelined.txt"
+EOF
+chmod +x "$TMP/wrapper-core-ok"
+configure
+rm -f "$TMP/running.txt" "$TMP/status.txt" "$TMP/docker-actions.txt" "$TMP/switcher-calls.txt"
+echo glm53-flash-hyperflare-tp2-v16 > "$TMP/running.txt"
+write_gpu 500 500
+START_AFTER_EXPORT="$TMP/switcher-ok" EXPORT_WRAPPER="$TMP/wrapper-core-ok" main uncensored 2>/dev/null && result=0 || result=$?
+check "a CORE OK wrapper's export is named in the terminal line" \
+  '[ "$result" = 0 ] && [[ "$(last_status)" == *"done core-abc123 (v16-pipelined) — receipt /models/v18/core-v16-pipelined.txt (serving via "* ]]'
+
+# Regression, 2026-12-08: with the primary already stopped by hand the driver stops
+# nothing, and a failed cutover claimed "the old primaries are back".
+configure
+rm -f "$TMP/running.txt" "$TMP/status.txt" "$TMP/docker-actions.txt" "$TMP/switcher-calls.txt"
+write_gpu 500 500
+START_AFTER_EXPORT="$TMP/switcher-fail" EXPORT_WRAPPER="$TMP/wrapper-ok" main uncensored 2>/dev/null && result=0 || result=$?
+check "a failed cutover with nothing stopped fails main and restores nothing" \
+  '[ "$result" = 1 ] && [ ! -f "$TMP/docker-actions.txt" ] && [ "$(cat "$TMP/switcher-calls.txt")" = "switcher start" ]'
+check "its terminal line says nothing was stopped, never that the primaries are back" \
+  '[[ "$(last_status)" == *"but the cutover failed (this driver stopped no primary, so there is nothing to restore)"* ]] \
+   && ! grep -q "old primaries are back" "$TMP/status.txt"'
+
 # --- export_fits (pure) --------------------------------------------------------------
 
 check "fits exactly at checkpoint + margin" 'export_fits $((100 * GiB)) $((110 * GiB)) 10'

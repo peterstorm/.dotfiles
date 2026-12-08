@@ -16,14 +16,17 @@
 # looking at); refuses on desktop when an export driver is already running (each
 # export needs both GPUs).
 #
-# Usage: launch-glm53-export.sh VARIANT
-#        [EXPORT_WRAPPER_NAME=export-glm53-flash-hyperflare-tp2-v18.sh
-#         START_AFTER_EXPORT=switch-glm53-hyperflare-tp2-v18.sh
-#         CUTOVER_PCIE_PERF_CHECK=bypass] launch-glm53-export.sh VARIANT
+# Usage: EXPORT_WRAPPER_NAME=export-glm53-flash-hyperflare-tp2-v18.sh \
+#        [START_AFTER_EXPORT=switch-glm53-hyperflare-tp2-v18.sh \
+#         CUTOVER_PCIE_PERF_CHECK=bypass] \
+#        launch-glm53-export.sh VARIANT
 # Then:  ssh desktop cat /tmp/glm-export-VARIANT.status
 #
-# EXPORT_WRAPPER_NAME picks the export wrapper the driver runs (the v16 one by
-# default). START_AFTER_EXPORT cuts over on a successful export: the driver runs
+# EXPORT_WRAPPER_NAME is required: it names the export wrapper of the profile being
+# exported, and there is deliberately no default. On 2026-12-08 a bare launch ran the
+# old default, v16's exporter, on a machine serving v17: it stopped the primary and
+# exported v16's fork image into the nearly full main pool until it was killed.
+# START_AFTER_EXPORT cuts over on a successful export: the driver runs
 # that switcher's start instead of restoring the primaries it stopped, so the
 # endpoint comes back serving the new package; a cutover that does not verify
 # restores the stopped primaries. CUTOVER_PCIE_PERF_CHECK reaches the switcher as
@@ -42,6 +45,15 @@ DRIVER=stop-and-export-glm53-hyperflare.sh
 
 remote() { "$SSH" -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "$1"; }
 
+# The files of this directory matching a glob, space-separated, for an error message.
+available_scripts() {
+  local f
+  for f in "$SCRIPT_DIR"/$1; do
+    [ -e "$f" ] && printf '%s ' "${f##*/}"
+  done
+  return 0
+}
+
 main() {
   local variant="${1:-}" repo rel sha dir status_file rc=0
   if [ -z "$variant" ]; then
@@ -52,20 +64,24 @@ main() {
   # what makes interpolating it into the remote commands below safe.
   hyperflare_resolve_model "$variant" >/dev/null || return 2
 
-  # The same discipline for the three optional names, all files of this directory
-  # (the snapshot ships HEAD, so they must be committed): a basename pattern first,
-  # then existence.
-  local export_wrapper_name="${EXPORT_WRAPPER_NAME:-export-glm53-flash-hyperflare-tp2-v16.sh}"
+  # The names that pick what runs on desktop are all files of this directory (the
+  # snapshot ships HEAD, so they must be committed): a plain file name first (no slash,
+  # no quote: they are interpolated into the remote command), then existence.
+  local export_wrapper_name="${EXPORT_WRAPPER_NAME:-}"
   local start_after_export="${START_AFTER_EXPORT:-}"
   local cutover_pcie="${CUTOVER_PCIE_PERF_CHECK:-}"
-  case "$export_wrapper_name" in
-    export-glm53-*.sh) ;;
-    *) echo "error: EXPORT_WRAPPER_NAME must be an export-glm53-*.sh in this directory" >&2; return 2 ;;
-  esac
-  case "$start_after_export" in
-    ''|switch-glm53-*.sh) ;;
-    *) echo "error: START_AFTER_EXPORT must be a switch-glm53-*.sh in this directory" >&2; return 2 ;;
-  esac
+  if [ -z "$export_wrapper_name" ]; then
+    echo "error: EXPORT_WRAPPER_NAME is required (there is no default: a stale profile's exporter is the dangerous mistake); here: $(available_scripts 'export-glm53-*.sh')" >&2
+    return 2
+  fi
+  [[ "$export_wrapper_name" =~ ^export-glm53-[A-Za-z0-9._-]+\.sh$ ]] || {
+    echo "error: EXPORT_WRAPPER_NAME must be a plain export-glm53-*.sh file name of this directory" >&2
+    return 2
+  }
+  [[ -z "$start_after_export" || "$start_after_export" =~ ^switch-glm53-[A-Za-z0-9._-]+\.sh$ ]] || {
+    echo "error: START_AFTER_EXPORT must be a plain switch-glm53-*.sh file name of this directory" >&2
+    return 2
+  }
   case "$cutover_pcie" in
     ''|bypass|enforce) ;;
     *) echo "error: CUTOVER_PCIE_PERF_CHECK must be bypass or enforce" >&2; return 2 ;;

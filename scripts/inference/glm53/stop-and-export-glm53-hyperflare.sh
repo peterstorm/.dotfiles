@@ -10,7 +10,8 @@
 # setsid/nohup with stdin detached. Start it with launch-glm53-export.sh, which
 # ships a committed snapshot of this whole directory and runs it from there:
 #
-#   scripts/inference/glm53/launch-glm53-export.sh uncensored
+#   EXPORT_WRAPPER_NAME=export-glm53-flash-hyperflare-tp2-v18.sh \
+#     scripts/inference/glm53/launch-glm53-export.sh uncensored
 #
 # Never copy this script anywhere on its own: it runs the export wrapper and the
 # variant table that sit NEXT TO IT. On 2026-11-15 a lone copy in /tmp found a
@@ -53,8 +54,10 @@
 # the stopped primaries before the terminal line: the switcher's own rollback
 # cannot be relied on, because the primaries were already down when it ran. The
 # cutover only runs on a successful export; an export failure restores the
-# primaries as always. Environment set for the driver (PCIE_PERF_CHECK) reaches
-# the switcher.
+# primaries as always. When this driver stopped none (the GPUs were already free)
+# there is nothing to restore, and a failed cutover's terminal line says so rather
+# than claiming the old primaries are back. Environment set for the driver
+# (PCIE_PERF_CHECK) reaches the switcher.
 #
 # Usage: stop-and-export-glm53-hyperflare.sh VARIANT
 #        (EXPORT_WRAPPER, START_AFTER_EXPORT, PCIE_PERF_CHECK: set by
@@ -218,7 +221,9 @@ main() {
   local rc=0 package
   # Through bash: the wrapper's exec bit is not part of the contract.
   VARIANT="$VARIANT" ROOT_HOST="$ROOT_HOST" bash "$EXPORT_WRAPPER" >>"$LOG" 2>&1 || rc=$?
-  package="$(sed -n 's/^PACKAGE OK: //p' "$LOG" | tail -1)"
+  # The wrapper's last line names what it exported: v16's ends "PACKAGE OK: <package>",
+  # v17's and later "CORE OK: <core> (<profile>) — receipt <path>".
+  package="$(sed -n 's/^\(PACKAGE\|CORE\) OK: //p' "$LOG" | tail -1)"
   if (( rc == 0 )) && [ -n "${START_AFTER_EXPORT:-}" ]; then
     # The window's whole point: hand the GPUs straight to the successor instead of
     # restoring the primaries this driver stopped. The switcher's transaction
@@ -230,6 +235,10 @@ main() {
     if bash "$START_AFTER_EXPORT" start >>"$LOG" 2>&1; then
       status "done $package (serving via ${START_AFTER_EXPORT##*/})"
       return 0
+    fi
+    if (( ${#STOPPED[@]} == 0 )); then
+      status "failed: exported $package, but the cutover failed (this driver stopped no primary, so there is nothing to restore)"
+      return 1
     fi
     status "the cutover did not verify; restoring the stopped primaries"
     restore_primaries || restored=$?
