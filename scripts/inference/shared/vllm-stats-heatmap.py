@@ -1002,6 +1002,7 @@ def power_section(power_rows, rows):
 
 
 POWER_CSS = """\
+  .power { margin-top:32px; }
   .power-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .power article { margin-bottom:14px; }
   @media (max-width:560px) { .power-grid { grid-template-columns:repeat(2,1fr); } }
