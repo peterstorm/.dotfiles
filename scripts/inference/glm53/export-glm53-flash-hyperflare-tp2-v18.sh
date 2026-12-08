@@ -135,6 +135,9 @@ done
 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 echo "Exporting $MODEL as v18 $PROFILE (chunk $CHUNK, VISION=$VISION CONC=$CONC EMBEDDING=$EMBEDDING DRAFT=$DRAFT_QUANT) — log: $LOG"
+# MTP-only graphs are the recipe's default at v0.7.2 (the include-no-mtp option is the
+# opt-in that also captures MTP-disabled graphs), so v17's mtp-only flag is gone: passing
+# it is an argparse error. The core this exports speculates exactly as v17's did.
 # HF_HUB_OFFLINE: the checkpoint and its chat template are local; a cache miss
 # must fail, not download into a full disk. Inside an || so errexit does not end
 # the script at a failed export before the named error; under pipefail the status
@@ -152,7 +155,7 @@ docker run --rm --name "$NAME" \
   -w /opt/hyperflare-recipes \
   --entrypoint /opt/hyperflare-recipes/.venv/bin/python "$V18_IMAGE" \
   -m hyperflare_recipes.cli export "/ckpt/$MODEL" --gpus 0,1 --max-concurrency "$CONC" \
-  --prefill-chunk-size "$CHUNK" --mtp-draft-tokens 5 --mtp-only \
+  --prefill-chunk-size "$CHUNK" --mtp-draft-tokens 5 \
   "${MODALITY[@]}" ${PREFILL_FLAGS[@]+"${PREFILL_FLAGS[@]}"} ${EMBEDDING_FLAGS[@]+"${EMBEDDING_FLAGS[@]}"} ${DRAFT_FLAGS[@]+"${DRAFT_FLAGS[@]}"} \
   --verbose 2>&1 | tee "$LOG" || status=$?
 [ "$status" -eq 0 ] || die "export exited $status; see $LOG"

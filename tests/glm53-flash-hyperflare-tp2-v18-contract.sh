@@ -181,7 +181,12 @@ contains "$EXPORT" 'MODEL="$(hyperflare_variant_model "$VARIANT")"'
 contains "$EXPORT" 'if BUILD_RECEIPT="$(hyperflare_variant_build_receipt "$VARIANT")"; then'
 contains "$EXPORT" '[ -r "$CKPT_HOST/config.json" ] && [ -r "$CKPT_HOST/$BUILD_RECEIPT" ]'
 contains "$EXPORT" 'mapfile -t PREFILL_FLAGS < <(v18_prefill_flags "$PREFILL")'
-contains "$EXPORT" '--prefill-chunk-size "$CHUNK" --mtp-draft-tokens 5 --mtp-only'
+contains "$EXPORT" '--prefill-chunk-size "$CHUNK" --mtp-draft-tokens 5'
+# v0.7.2's recipe has no --mtp-only (argparse rejects it; 2026-12-08, the first window
+# died on it): MTP-only graphs are the default and --include-no-mtp the opt-in, which
+# the export must not pass (the serve side runs MTP 5).
+absent "$EXPORT" '--mtp-only'
+absent "$EXPORT" '--include-no-mtp'
 # The draft precision: NVFP4 by default (recipes #174), off for the A/B, recorded
 # in the receipt.
 contains "$EXPORT" 'DRAFT_QUANT="${DRAFT_QUANT:-nvfp4}"'
