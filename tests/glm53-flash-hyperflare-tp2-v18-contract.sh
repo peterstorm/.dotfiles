@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Static release contract for the GLM-5.3 v18 Hyperflare TP2 profile, the glm and
-# uncensored primaries once promoted (v17's until then; the v17 image and its
+# uncensored primaries since 2026-12-08 (v17's before; the v17 image and its
 # receipts stay the rollback).
 #
 # v18 serves v16's two Hyperflare checkpoints (v16, nvidia/GLM-5.3-Flash-FP4-Local,
@@ -282,7 +282,7 @@ contains "$SWITCH" 'hyperflare_switch_main'
 absent "$SWITCH" 'generation_verdict()'
 contains "$SWITCH_LIB" 'if ! wait_for_target || ! require_generation || ! require_metrics_bridge'
 
-# --- the glm and uncensored primaries (2026-12-01) -------------------------------------
+# --- the glm and uncensored primaries (since 2026-12-08) --------------------------------
 for container in "$CONTAINER" "$UNCENSORED_CONTAINER"; do
   # Catalogued, so every switcher quiesces it; the stop-and-export driver's scope covers it.
   grep -Fxq "  $container" "$CATALOG" || fail "the catalog does not list $container"
@@ -301,7 +301,8 @@ contains "$SWITCH_PRIMARY" 'HYPERFLARE_PCIE_PERF_CHECK=bypass'
 contains "$SWITCH_PRIMARY" 'PREFILL="$HYPERFLARE_PREFILL" PCIE_PERF_CHECK="$HYPERFLARE_PCIE_PERF_CHECK"'
 bash "$ROOT/tests/switch-primary-unit.sh" >/dev/null || fail "switch-primary decision core failed its unit tests"
 # Pi's catalog: both ids, the 400K cap (the GLM builds spiral into degenerate reasoning
-# toward the engine's 1M) and image input; exactly the seven primaries, v16's ids gone.
+# toward the engine's 1M) and image input; exactly the four primaries: v16's ids and
+# GLM-5.3 full's three ds4-native ids (retired 2026-12-08) are gone.
 for id in "$SERVED_MODEL" "$UNCENSORED_SERVED_MODEL"; do
   jq -e --arg id "$id" '
     .providers["desktop-vllm"].models
@@ -310,8 +311,8 @@ for id in "$SERVED_MODEL" "$UNCENSORED_SERVED_MODEL"; do
       and .[0].defaultThinkingLevel == "max"
   ' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry $id with its 400K context cap, image input and max thinking"
 done
-jq -e '[.providers["desktop-vllm"].models[].id] | sort == ["deepseek-v4.1-flash-native","glm-5.3-cyber-native","glm-5.3-flash-hyperflare-tp2-v18","glm-5.3-flash-hyperflare-tp2-v18-uncensored","glm-5.3-native","glm-5.3-uncensored-native","warmind-1017-native"]' \
-  "$PI_MODELS" >/dev/null || fail "pi/models.json must list exactly the seven primaries"
+jq -e '[.providers["desktop-vllm"].models[].id] | sort == ["deepseek-v4.1-flash-native","glm-5.3-flash-hyperflare-tp2-v18","glm-5.3-flash-hyperflare-tp2-v18-uncensored","warmind-1017-native"]' \
+  "$PI_MODELS" >/dev/null || fail "pi/models.json must list exactly the four primaries"
 # The ARTEX bootstrap model follows the glm primary (Pi's /switch keeps its profile in step after).
 contains "$ROOT/k8s/argocd-homelab/artex/deployment.yaml" "value: $SERVED_MODEL"
 

@@ -64,7 +64,7 @@ const credentialsFile = (content: unknown, mode = 0o600): string => {
 const goodCredentials = () => credentialsFile({ url: `http://127.0.0.1:${server?.port}/`, username: USER, password: PASSWORD });
 
 const registry = (models: Readonly<Record<string, { baseUrl?: string; contextWindow?: number }>> = {}): ArtexRegistry => ({
-	find: (provider, id) => (provider === "desktop-vllm" ? (models[id] ?? { baseUrl: BASE, contextWindow: 202_752 }) : undefined),
+	find: (provider, id) => (provider === "desktop-vllm" ? (models[id] ?? { baseUrl: BASE, contextWindow: 400_000 }) : undefined),
 	getApiKeyForProvider: async () => "desktop-key",
 });
 
@@ -121,31 +121,31 @@ describe("the request bodies", () => {
 
 describe("syncing over HTTP", () => {
 	it("logs in once, creates and activates the managed profile, and sets the shape", async () => {
-		const sync = await syncArtexToPrimary("uncensored-native", "glm-5.3-uncensored-native", "apply", {
+		const sync = await syncArtexToPrimary("uncensored", "glm-5.3-flash-hyperflare-tp2-v18-uncensored", "apply", {
 			registry: registry(),
 			credentialsPath: goodCredentials(),
 		});
-		expect(sync).toMatchObject({ kind: "synced", target: { model: "glm-5.3-uncensored-native", contextWindowK: 202, shape: { workers: 1, tasks: 1 } } });
+		expect(sync).toMatchObject({ kind: "synced", target: { model: "glm-5.3-flash-hyperflare-tp2-v18-uncensored", contextWindowK: 400, shape: { workers: 3, tasks: 2 } } });
 		expect(requests.filter((r) => r === "POST /api/auth/login")).toHaveLength(1);
 		expect(fake.rows().find((row) => row.name === MANAGED_PROFILE)).toMatchObject({
-			model: "glm-5.3-uncensored-native",
-			context_window_k: 202,
+			model: "glm-5.3-flash-hyperflare-tp2-v18-uncensored",
+			context_window_k: 400,
 			base_url: BASE,
 			is_default: true,
 			api_key: "desktop-key",
 		});
 		expect(fake.rows().find((row) => row.id === 3)?.is_default).toBe(false);
-		expect(fake.settings()).toEqual({ workers: 1, task_concurrency_enabled: true, task_concurrency_limit: 1 });
+		expect(fake.settings()).toEqual({ workers: 3, task_concurrency_enabled: true, task_concurrency_limit: 2 });
 
 		requests = [];
-		const again = await syncArtexToPrimary("uncensored-native", "glm-5.3-uncensored-native", "apply", { registry: registry(), credentialsPath: goodCredentials() });
+		const again = await syncArtexToPrimary("uncensored", "glm-5.3-flash-hyperflare-tp2-v18-uncensored", "apply", { registry: registry(), credentialsPath: goodCredentials() });
 		expect(again).toMatchObject({ kind: "synced", changes: [] });
 		expect(requests.filter((r) => !r.startsWith("GET ") && r !== "POST /api/auth/login")).toEqual([]);
 	});
 
-	it("follows the primary to a Flash engine: same profile, wider shape", async () => {
+	it("follows the primary to another engine: same profile, the new engine's shape", async () => {
 		const wiring = { registry: registry({ "deepseek-v4.1-flash-native": { baseUrl: BASE, contextWindow: 262_144 } }), credentialsPath: goodCredentials() };
-		await syncArtexToPrimary("glm-native", "glm-5.3-native", "apply", { ...wiring, registry: registry() });
+		await syncArtexToPrimary("uncensored", "glm-5.3-flash-hyperflare-tp2-v18-uncensored", "apply", { ...wiring, registry: registry() });
 		const sync = await syncArtexToPrimary("deepseek", "deepseek-v4.1-flash-native", "apply", wiring);
 		expect(sync).toMatchObject({ kind: "synced", target: { contextWindowK: 262, shape: { workers: 3, tasks: 1 } } });
 		expect(fake.rows().filter((row) => row.name === MANAGED_PROFILE)).toHaveLength(1);
@@ -154,14 +154,14 @@ describe("syncing over HTTP", () => {
 	});
 
 	it("checks without writing", async () => {
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v17", "check", { registry: registry(), credentialsPath: goodCredentials() });
+		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v18", "check", { registry: registry(), credentialsPath: goodCredentials() });
 		expect(sync.kind === "checked" && sync.drift.length).toBeGreaterThan(0);
 		expect(fake.writes).toEqual([]);
 	});
 
 	it("reports a refused login without the password", async () => {
 		const path = credentialsFile({ url: `http://127.0.0.1:${server?.port}`, username: USER, password: "wrong-pass" });
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v17", "apply", { registry: registry(), credentialsPath: path });
+		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v18", "apply", { registry: registry(), credentialsPath: path });
 		expect(sync).toEqual({
 			kind: "failed",
 			error: { kind: "request", call: "read profiles", detail: "login refused (HTTP 401 from POST /api/auth/login: invalid username or password)" },
@@ -173,7 +173,7 @@ describe("syncing over HTTP", () => {
 	it("carries ARTEX's own error text", async () => {
 		const broken = { ...fake, putSettings: () => { throw new FakeHttpError(400, "concurrency limit must be > 0"); } };
 		fake = broken;
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v17", "apply", { registry: registry(), credentialsPath: goodCredentials() });
+		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v18", "apply", { registry: registry(), credentialsPath: goodCredentials() });
 		expect(sync).toEqual({
 			kind: "failed",
 			error: { kind: "request", call: "write settings", detail: "HTTP 400 from PUT /api/settings: concurrency limit must be > 0" },
@@ -195,12 +195,12 @@ describe("syncing over HTTP", () => {
 
 	it("fails, not throws, when ARTEX is unreachable", async () => {
 		const path = credentialsFile({ url: "http://127.0.0.1:1", username: USER, password: PASSWORD });
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v17", "apply", { registry: registry(), credentialsPath: path });
+		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v18", "apply", { registry: registry(), credentialsPath: path });
 		expect(sync.kind === "failed" && sync.error.kind).toBe("request");
 	});
 
 	it("fails without writing when the provider has no key for a new managed profile", async () => {
-		const sync = await syncArtexToPrimary("uncensored-native", "glm-5.3-uncensored-native", "apply", {
+		const sync = await syncArtexToPrimary("uncensored", "glm-5.3-flash-hyperflare-tp2-v18-uncensored", "apply", {
 			registry: { ...registry(), getApiKeyForProvider: async () => undefined },
 			credentialsPath: goodCredentials(),
 		});

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { guardPayload, profileFor, TUNED_BUDGETS, type GuardProfile } from "./guard";
 
-const GLM_V17 = "glm-5.3-flash-hyperflare-tp2-v17";
-const GLM_UNCENSORED = "glm-5.3-flash-hyperflare-tp2-v17-uncensored";
+const GLM = "glm-5.3-flash-hyperflare-tp2-v18";
+const GLM_UNCENSORED = "glm-5.3-flash-hyperflare-tp2-v18-uncensored";
 
 const chat = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
 	model: "warmind-1017-native",
@@ -13,8 +13,8 @@ const chat = (extra: Record<string, unknown> = {}): Record<string, unknown> => (
 });
 
 const upstream = (): GuardProfile => {
-	const profile = profileFor(GLM_V17);
-	if (profile === undefined) throw new Error("expected a profile for GLM v17");
+	const profile = profileFor(GLM);
+	if (profile === undefined) throw new Error("expected a profile for GLM v18");
 	return profile;
 };
 const tuned = (): GuardProfile => {
@@ -31,26 +31,13 @@ describe("profileFor: what a served model gets", () => {
 	});
 
 	it("gives upstream GLM only the floor for a thinking-off request", () => {
-		expect(profileFor(GLM_V17)).toEqual({ kind: "glm" });
+		expect(profileFor(GLM)).toEqual({ kind: "glm" });
 		expect(profileFor("GLM-5.3-Flash")).toEqual({ kind: "glm" });
 	});
 
 	it("gives the tuned build clear_thinking and a reasoning budget as well", () => {
 		expect(profileFor(GLM_UNCENSORED)).toEqual({ kind: "tuned-glm", budgets: TUNED_BUDGETS });
 		expect(profileFor("GLM-5.3-Flash-UNCENSORED-NVFP4")).toEqual({ kind: "tuned-glm", budgets: TUNED_BUDGETS });
-	});
-
-	it("guards GLM-5.3 full on ds4-native as a tuned build (kitaniai's uncensored conversion)", () => {
-		// Inert there and harmless: Maya forwards only enable_thinking and reasoning_effort from
-		// chat_template_kwargs and reads no thinking_token_budget; its own run config caps reasoning
-		// (run-glm53-native.sh: thinking_budget 8192), and earlier reasoning stays in the prompt,
-		// which keeps a chat's next turn a pure append to its cached tokens.
-		expect(profileFor("glm-5.3-uncensored-native")).toEqual({ kind: "tuned-glm", budgets: TUNED_BUDGETS });
-	});
-
-	it("guards GLM-5.3 full's stock and cyber Backbones as upstream GLM: the budgets were calibrated on the uncensored tune", () => {
-		expect(profileFor("glm-5.3-native")).toEqual({ kind: "glm" });
-		expect(profileFor("glm-5.3-cyber-native")).toEqual({ kind: "glm" });
 	});
 
 	it("treats the retired CYBERSECURITY hybrids as upstream GLM: no catalog or primary serves them", () => {

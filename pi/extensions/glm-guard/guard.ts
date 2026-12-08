@@ -40,7 +40,7 @@ export type GuardProfile =
 	| Readonly<{ kind: "tuned-glm"; budgets: ThinkingBudgets }>;
 
 const GLM_FAMILY = /^glm/i;
-/** dealignai's tune as served (`glm-5.3-flash-hyperflare-tp2-v17-uncensored`), the one tuned GLM primary. */
+/** dealignai's tune as served (`glm-5.3-flash-hyperflare-tp2-v18-uncensored`), the one tuned GLM primary. */
 const TUNED_BUILD = /uncensored/i;
 
 /** The guard for a served model id, or undefined when its template has an off switch of its own. */

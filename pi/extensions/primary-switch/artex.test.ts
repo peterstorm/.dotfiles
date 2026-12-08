@@ -52,13 +52,10 @@ function catalogWindows(): ReadonlyMap<string, number> {
 }
 
 const SERVED: Readonly<Record<Primary, string>> = {
-	glm: "glm-5.3-flash-hyperflare-tp2-v17",
-	uncensored: "glm-5.3-flash-hyperflare-tp2-v17-uncensored",
+	glm: "glm-5.3-flash-hyperflare-tp2-v18",
+	uncensored: "glm-5.3-flash-hyperflare-tp2-v18-uncensored",
 	warmind: "warmind-1017-native",
 	deepseek: "deepseek-v4.1-flash-native",
-	"glm-native": "glm-5.3-native",
-	"uncensored-native": "glm-5.3-uncensored-native",
-	"cyber-native": "glm-5.3-cyber-native",
 };
 
 const targetFor = (primary: Primary): ArtexTarget => {
@@ -75,7 +72,6 @@ describe("the engines, against their launchers", () => {
 		const launchers: Readonly<Record<string, Engine>> = {
 			GLM_SWITCH: "hyperflare",
 			DS41_RUN: "ds4-native",
-			GLM_NATIVE_RUN: "glm53-native",
 		};
 		const fromScript = new Map<string, Engine>();
 		// An arm may continue over lines; its launcher is the last "$NAME" before the arm's `;;`.
@@ -89,14 +85,12 @@ describe("the engines, against their launchers", () => {
 		const ds41 = read("scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh");
 		expect(Number(/^LANES="\$\{LANES:-(\d+)\}"$/m.exec(ds41)?.[1])).toBe(ENGINE_LANES["ds4-native"]);
 		// Hyperflare's slots are the core's: the prefill mode switch-primary.sh serves, looked up in
-		// v17's capacity table ("VISION CONC" per mode).
+		// v18's capacity table ("VISION CONC" per mode).
 		const mode = /^HYPERFLARE_PREFILL=(\w+)$/m.exec(read("scripts/inference/switch-primary.sh"))?.[1];
 		expect(mode).toBe("pipelined");
-		const capacity = read("scripts/inference/glm53/glm53-v17-hyperflare/pins.sh");
+		const capacity = read("scripts/inference/glm53/glm53-v18-hyperflare/pins.sh");
 		const slots = new RegExp(`^\\s+(?:[a-z]+ \\| )*${mode}(?: \\| [a-z]+)*\\) echo "[01] (\\d+)" ;;$`, "m").exec(capacity)?.[1];
 		expect(Number(slots)).toBe(ENGINE_LANES.hyperflare);
-		expect(read("scripts/inference/glm53/glm53-native/run-glm53-native.sh")).toContain("One request at a time");
-		expect(ENGINE_LANES["glm53-native"]).toBe(1);
 	});
 
 	it("hands ARTEX every primary's context window inside the range ARTEX takes as given", () => {
@@ -107,7 +101,7 @@ describe("the engines, against their launchers", () => {
 			expect(k).toBeLessThanOrEqual(1000);
 			expect(k * 1000).toBeLessThanOrEqual(catalogWindows().get(SERVED[primary]) ?? 0);
 		}
-		expect(contextWindowK(202_752)).toBe(202);
+		expect(contextWindowK(400_000)).toBe(400);
 		expect(contextWindowK(262_144)).toBe(262);
 	});
 });
@@ -140,8 +134,8 @@ describe("the agent shape an engine allows", () => {
 		for (const lanes of LANES.slice(1)) expect(callers(agentShapeFor(lanes))).toBeGreaterThanOrEqual(callers(agentShapeFor(lanes - 1)));
 	});
 
-	it("is one worker on one task for GLM-5.3 full, and wider for the Flash engines", () => {
-		expect(agentShapeFor(ENGINE_LANES["glm53-native"])).toEqual({ workers: 1, tasks: 1 });
+	it("is ARTEX's narrowest shape on a single Lane, and wider on the engines that batch", () => {
+		expect(agentShapeFor(1)).toEqual({ workers: 1, tasks: 1 });
 		expect(agentShapeFor(ENGINE_LANES["ds4-native"])).toEqual({ workers: 3, tasks: 1 });
 		expect(agentShapeFor(ENGINE_LANES.hyperflare)).toEqual({ workers: 3, tasks: 2 });
 	});
@@ -207,7 +201,7 @@ describe("parsing ARTEX's replies", () => {
 
 	it("round-trips a profile through the adapter's body, ARTEX's storage and the parser", () => {
 		const fake = fakeArtex();
-		const fields = profileFields(targetFor("uncensored-native"));
+		const fields = profileFields(targetFor("uncensored"));
 		fake.saveProfile(profileBody({ kind: "create", fields, apiKey: "k" }));
 		const parsed = parseProfiles(fake.listProfiles());
 		expect(parsed).toEqual({ ok: true, value: [{ id: pid(1), ...fields, active: false }] });
@@ -215,15 +209,16 @@ describe("parsing ARTEX's replies", () => {
 });
 
 describe("planning a sync", () => {
-	const settings = { workers: 1, taskLimit: { kind: "limited", tasks: 1 } } as const;
-	const target = () => targetFor("uncensored-native");
+	// The uncensored primary on Hyperflare: 3 workers a task, 2 tasks at once, a 400K window.
+	const settings = { workers: 3, taskLimit: { kind: "limited", tasks: 2 } } as const;
+	const target = () => targetFor("uncensored");
 	const managed = (extra: Partial<ArtexProfile> = {}): ArtexProfile => ({
 		id: pid(4),
 		name: MANAGED_PROFILE,
 		format: "openai",
-		model: "glm-5.3-uncensored-native",
+		model: SERVED.uncensored,
 		baseUrl: BASE,
-		contextWindowK: 202,
+		contextWindowK: 400,
 		active: true,
 		...extra,
 	});
@@ -236,14 +231,14 @@ describe("planning a sync", () => {
 	it("names every difference", () => {
 		const plan = planArtexSync(target(), {
 			profiles: [managed({ model: "warmind-1017-native", contextWindowK: 256, active: false }), managed({ id: pid(3), name: "other" })],
-			settings: { workers: 3, taskLimit: { kind: "unlimited" } },
+			settings: { workers: 1, taskLimit: { kind: "unlimited" } },
 		});
 		expect(plan.ok && plan.value.drift).toEqual([
-			`${MANAGED_PROFILE} model warmind-1017-native → glm-5.3-uncensored-native`,
-			`${MANAGED_PROFILE} context 256K → 202K`,
+			`${MANAGED_PROFILE} model warmind-1017-native → ${SERVED.uncensored}`,
+			`${MANAGED_PROFILE} context 256K → 400K`,
 			`activate ${MANAGED_PROFILE} (was other)`,
-			"workers 3 → 1",
-			"tasks at once unlimited → 1",
+			"workers 1 → 3",
+			"tasks at once unlimited → 2",
 		]);
 		expect(plan.ok && plan.value.profile).toEqual({ kind: "update", id: pid(4), activate: true });
 	});
@@ -258,13 +253,13 @@ describe("planning a sync", () => {
 function initialStates(): ReadonlyArray<Readonly<{ rows: readonly FakeRow[]; settings: FakeSettings }>> {
 	const others: ReadonlyArray<readonly FakeRow[]> = [
 		[],
-		[desktopRow(1, "default", "glm-5.3-flash-hyperflare-tp2-v17-uncensored"), desktopRow(3, "warmind-1017-native", "warmind-1017-native", { is_default: true })],
+		[desktopRow(1, "default", "glm-5.3-flash-hyperflare-tp2-v18-uncensored"), desktopRow(3, "warmind-1017-native", "warmind-1017-native", { is_default: true })],
 	];
 	const managedRows: ReadonlyArray<FakeRow | undefined> = [
 		undefined,
-		desktopRow(4, MANAGED_PROFILE, "glm-5.3-native", { context_window_k: 64 }),
-		desktopRow(4, MANAGED_PROFILE, "glm-5.3-uncensored-native", { context_window_k: 202, is_default: true }),
-		desktopRow(4, MANAGED_PROFILE, "glm-5.3-uncensored-native", { context_window_k: 202, base_url: "" }),
+		desktopRow(4, MANAGED_PROFILE, "deepseek-v4.1-flash-native", { context_window_k: 64 }),
+		desktopRow(4, MANAGED_PROFILE, "glm-5.3-flash-hyperflare-tp2-v18-uncensored", { context_window_k: 400, is_default: true }),
+		desktopRow(4, MANAGED_PROFILE, "glm-5.3-flash-hyperflare-tp2-v18-uncensored", { context_window_k: 400, base_url: "" }),
 		desktopRow(4, MANAGED_PROFILE, "warmind-1017-native", { format: "anthropic", is_default: true }),
 	];
 	const settings: readonly FakeSettings[] = [1, 3, 5].flatMap((workers) =>
@@ -314,15 +309,15 @@ describe("syncing ARTEX (model-based, over every starting point and primary)", (
 	it("checks without writing, and predicts exactly what an apply changes", async () => {
 		for (const start of starts) {
 			const fake = fakeArtex(start);
-			const checked = await syncArtex(targetFor("glm-native"), fakeArtexPort(fake), "check");
+			const checked = await syncArtex(targetFor("glm"), fakeArtexPort(fake), "check");
 			expect(fake.writes).toEqual([]);
-			const applied = await syncArtex(targetFor("glm-native"), fakeArtexPort(fake), "apply");
+			const applied = await syncArtex(targetFor("glm"), fakeArtexPort(fake), "apply");
 			expect(checked.kind === "checked" && applied.kind === "synced" && checked.drift).toEqual(applied.kind === "synced" ? applied.changes : []);
 		}
 	});
 
 	it("keeps the stored key on update and gives a created profile the provider's", async () => {
-		const updated = fakeArtex({ rows: [desktopRow(4, MANAGED_PROFILE, "glm-5.3-native", { api_key: "kept-key" })] });
+		const updated = fakeArtex({ rows: [desktopRow(4, MANAGED_PROFILE, "warmind-1017-native", { api_key: "kept-key" })] });
 		await syncArtex(targetFor("deepseek"), fakeArtexPort(updated), "apply");
 		expect(updated.rows()[0]?.api_key).toBe("kept-key");
 		const created = fakeArtex();
@@ -339,9 +334,9 @@ describe("syncing ARTEX when calls misbehave", () => {
 		for (const call of writeCalls) {
 			const fake = fresh();
 			const port = fakeArtexPort(fake, { faults: [{ call, how: "lose-reply" }] });
-			const first = await syncArtex(targetFor("cyber-native"), port, "apply");
+			const first = await syncArtex(targetFor("deepseek"), port, "apply");
 			expect(first).toEqual({ kind: "failed", error: { kind: "request", call, detail: `${call}: connection reset` } });
-			const second = await syncArtex(targetFor("cyber-native"), port, "apply");
+			const second = await syncArtex(targetFor("deepseek"), port, "apply");
 			expect(second.kind).toBe("synced");
 			expect(fake.rows().filter((row) => row.name === MANAGED_PROFILE)).toHaveLength(1);
 		}
@@ -349,15 +344,15 @@ describe("syncing ARTEX when calls misbehave", () => {
 
 	it("stops at a refused write and attempts nothing after it", async () => {
 		const fake = fresh();
-		const sync = await syncArtex(targetFor("cyber-native"), fakeArtexPort(fake, { faults: [{ call: "save profile", how: "refuse" }] }), "apply");
+		const sync = await syncArtex(targetFor("deepseek"), fakeArtexPort(fake, { faults: [{ call: "save profile", how: "refuse" }] }), "apply");
 		expect(sync).toEqual({ kind: "failed", error: { kind: "request", call: "save profile", detail: "save profile refused" } });
 		expect(fake.writes).toEqual([]);
 	});
 
 	it("fails as unsettled when ARTEX accepts a write it does not apply", async () => {
 		const fake = fresh();
-		const sync = await syncArtex(targetFor("cyber-native"), fakeArtexPort(fake, { faults: [{ call: "write settings", how: "ignore" }] }), "apply");
-		expect(sync).toEqual({ kind: "failed", error: { kind: "unsettled", drift: ["workers 3 → 1", "tasks at once unlimited → 1"] } });
+		const sync = await syncArtex(targetFor("deepseek"), fakeArtexPort(fake, { faults: [{ call: "write settings", how: "ignore" }] }), "apply");
+		expect(sync).toEqual({ kind: "failed", error: { kind: "unsettled", drift: ["tasks at once unlimited → 1"] } });
 	});
 
 	it("fails on an unreadable ARTEX before writing anything", async () => {
@@ -395,7 +390,7 @@ describe("syncing ARTEX when calls misbehave", () => {
 
 	it("refuses an ambiguous managed profile, writing nothing", async () => {
 		const fake = fakeArtex({
-			rows: [desktopRow(4, MANAGED_PROFILE, "glm-5.3-native"), desktopRow(5, MANAGED_PROFILE, "glm-5.3-uncensored-native")],
+			rows: [desktopRow(4, MANAGED_PROFILE, "deepseek-v4.1-flash-native"), desktopRow(5, MANAGED_PROFILE, "warmind-1017-native")],
 		});
 		expect(await syncArtex(targetFor("glm"), fakeArtexPort(fake), "apply")).toEqual({
 			kind: "failed",
@@ -406,18 +401,20 @@ describe("syncing ARTEX when calls misbehave", () => {
 });
 
 describe("describing a sync", () => {
-	const target = (): ArtexTarget => targetFor("uncensored-native");
+	const target = (): ArtexTarget => targetFor("uncensored");
+	/** Singular wording needs a one-Lane engine, which no primary is any more: built explicitly. */
+	const narrow = (): ArtexTarget => ({ ...target(), shape: agentShapeFor(1) });
 
 	it("says what changed, and that running tasks keep their workers", () => {
-		const sync: ArtexSync = { kind: "synced", target: target(), changes: ["workers 3 → 1", "tasks at once unlimited → 1"] };
+		const sync: ArtexSync = { kind: "synced", target: narrow(), changes: ["workers 3 → 1", "tasks at once unlimited → 1"] };
 		expect(describeArtexSync(sync)).toBe(
-			"ARTEX now on glm-5.3-uncensored-native (202K), 1 worker a task, 1 task at once (workers 3 → 1; tasks at once unlimited → 1). Running tasks keep their workers.",
+			"ARTEX now on glm-5.3-flash-hyperflare-tp2-v18-uncensored (400K), 1 worker a task, 1 task at once (workers 3 → 1; tasks at once unlimited → 1). Running tasks keep their workers.",
 		);
 	});
 
 	it("says when nothing changed, and plural shapes read right", () => {
 		expect(describeArtexSync({ kind: "synced", target: targetFor("glm"), changes: [] })).toBe(
-			"ARTEX already on glm-5.3-flash-hyperflare-tp2-v17 (400K), 3 workers a task, 2 tasks at once.",
+			"ARTEX already on glm-5.3-flash-hyperflare-tp2-v18 (400K), 3 workers a task, 2 tasks at once.",
 		);
 	});
 
