@@ -830,7 +830,163 @@ def model_panel(rows, model, panel_id, hidden, today, end_ts):
 </section>'''
 
 
-def render(rows, out_path):
+# --- Wall-socket power (Shelly plug ledger, power.csv) ---------------------
+# Rows come from vllm-stats-power-record.py: one per ~15 min with the exact
+# energy (Wh counter delta) and its average draw. Long rows span desktop
+# downtime: their energy is right, their average is not a draw you saw, so
+# the chart draws them as a dot, not as a line segment.
+POWER_GAP_SECS = ACTIVE_WINDOW_MAX_SECS
+
+
+def parse_power_row(row):
+    try:
+        return {
+            "ts": int(row["ts"]),
+            "interval": float(row["interval_seconds"]),
+            "wh": float(row["energy_wh"]),
+            "avg": float(row["avg_watts"]),
+            "sample": float(row["sample_watts"]),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def load_power(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, newline="") as stream:
+        parsed = [parse_power_row(row) for row in csv.DictReader(stream)]
+    return sorted((row for row in parsed if row is not None), key=lambda row: row["ts"])
+
+
+def power_kwh(power_rows, since_ts):
+    return sum(row["wh"] for row in power_rows if row["ts"] > since_ts) / 1000
+
+
+def power_daily(power_rows):
+    """Local calendar day -> kWh, each interval counted on the day it ended."""
+    days = defaultdict(float)
+    for row in power_rows:
+        days[dt.date.fromtimestamp(row["ts"])] += row["wh"] / 1000
+    return days
+
+
+def power_chart(power_rows, end_ts, chart_id):
+    start_ts = end_ts - 24 * 60 * 60
+    points = [row for row in power_rows if row["ts"] >= start_ts]
+    if not points:
+        return (
+            '<div class="empty chart-empty"><strong>No power samples in the last 24 hours.</strong>'
+            '<span>The recorder runs next to the token ledger every 15 minutes.</span></div>'
+        )
+    width, height = 760, 220
+    left, right, top, bottom = 54, 16, 18, 38
+    plot_width, plot_height = width - left - right, height - top - bottom
+    maximum = max(max(row["avg"], row["sample"]) for row in points) or 1
+
+    def x(timestamp):
+        return left + (timestamp - start_ts) / (24 * 60 * 60) * plot_width
+
+    def y(value):
+        return top + plot_height - value / maximum * plot_height
+
+    segments, current = [], []
+    for row in points:
+        if row["interval"] > POWER_GAP_SECS:
+            if len(current) > 1:
+                segments.append(current)
+            current = []
+            continue
+        current.append(row)
+    if len(current) > 1:
+        segments.append(current)
+    lines = "".join(
+        '<polyline class="line generation-line" points="'
+        + " ".join(f'{x(r["ts"]):.1f},{y(r["avg"]):.1f}' for r in segment)
+        + '"></polyline>'
+        for segment in segments
+    )
+    dots = "".join(
+        f'<circle class="point generation-line" cx="{x(r["ts"]):.1f}" cy="{y(r["avg"]):.1f}" r="2.5">'
+        f'<title>{dt.datetime.fromtimestamp(r["ts"]).strftime("%d %b %H:%M")}: {r["avg"]:.0f} W average over '
+        f'{r["interval"] / 60:.0f} min · {r["wh"]:.1f} Wh</title></circle>'
+        for r in points
+    )
+    grid = "".join(
+        f'<g><line class="grid-line" x1="{left}" x2="{width-right}" y1="{top + plot_height * i / 4:.1f}" y2="{top + plot_height * i / 4:.1f}"></line>'
+        f'<text class="axis-label" x="{left-8}" y="{top + plot_height * i / 4 + 3:.1f}" text-anchor="end">{maximum * (4-i) / 4:.0f}</text></g>'
+        for i in range(5)
+    )
+    labels = "".join(
+        f'<text class="axis-label" x="{left + plot_width * fraction:.1f}" y="{height-10}" text-anchor="middle">'
+        f'{dt.datetime.fromtimestamp(start_ts + 24 * 60 * 60 * fraction).strftime("%H:%M")}</text>'
+        for fraction in (0, 0.5, 1)
+    )
+    title_id = f"{chart_id}-title"
+    return (
+        f'<svg class="throughput" role="img" aria-labelledby="{title_id}" viewBox="0 0 {width} {height}">'
+        f'<title id="{title_id}">Wall-socket power draw over the last 24 hours</title>{grid}{labels}{lines}{dots}</svg>'
+        '<div class="chart-key"><span class="generation-key">Average draw</span>'
+        '<span class="chart-unit">watts · 15-minute average from the plug energy counter</span></div>'
+    )
+
+
+def power_bar_rows(days):
+    recent = sorted(days.items(), reverse=True)[:14]
+    recent.reverse()
+    if not recent:
+        return '<p class="empty">No energy recorded yet.</p>'
+    maximum = max(value for _, value in recent) or 1
+    return "".join(
+        '<div class="bar-row">'
+        f'<span class="bar-date">{date.strftime("%a %d %b")}</span>'
+        f'<div class="bar-track"><div class="bar-fill" style="width:{0 if value == 0 else max(2, value / maximum * 100):.1f}%"></div></div>'
+        f'<span class="bar-value">{value:.2f}</span></div>'
+        for date, value in recent
+    )
+
+
+def power_section(power_rows, rows):
+    if not power_rows:
+        return ""
+    end_ts = power_rows[-1]["ts"]
+    latest = power_rows[-1]
+    day, week, month = (power_kwh(power_rows, end_ts - n * 86400) for n in (1, 7, 30))
+    lifetime = sum(row["wh"] for row in power_rows) / 1000
+    generated_7d = sum(row["generation"] for row in rows if row["ts"] > end_ts - 7 * 86400)
+    per_kwh = f"{fmt(generated_7d / week)}" if week > 0 and generated_7d > 0 else "n/a"
+    age_min = max(0, (dt.datetime.now().timestamp() - latest["ts"]) / 60)
+    cards = [
+        (f'{latest["sample"]:.0f} W', "Last sample", f"{age_min:.0f} min ago"),
+        (f"{day:.2f} kWh", "Energy · 24 h", f"≈ ${day * DEFAULT_TARIFF:.2f} at ${DEFAULT_TARIFF:.2f}/kWh"),
+        (f"{week:.1f} kWh", "Energy · 7 days", f"≈ ${week * DEFAULT_TARIFF:.2f}"),
+        (f"{month:.1f} kWh", "Energy · 30 days", f"≈ ${month * DEFAULT_TARIFF:.2f}"),
+        (per_kwh, "Generated tokens per kWh", "last 7 days, all models"),
+        (f"{lifetime:.1f} kWh", "Energy · since tracking", "wall socket, whole machine"),
+    ]
+    grid = "".join(
+        f'<div class="rate-card"><strong>{value}</strong><span>{label}</span>'
+        f'<div class="sub">{html.escape(sub)}</div></div>'
+        for value, label, sub in cards
+    )
+    return (
+        '<section class="power"><h2>Power draw</h2>'
+        '<p>Measured at the wall by the Shelly plug the workstation is plugged into: whole machine, GPUs included.</p>'
+        f'<div class="rate-grid power-grid">{grid}</div>'
+        f'<article><h3>Last 24 hours</h3>{power_chart(power_rows, end_ts, "power-chart")}</article>'
+        f'<div class="bars"><h3>kWh per day</h3>{power_bar_rows(power_daily(power_rows))}</div>'
+        '</section>'
+    )
+
+
+POWER_CSS = """\
+  .power-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .power article { margin-bottom:14px; }
+  @media (max-width:560px) { .power-grid { grid-template-columns:repeat(2,1fr); } }
+"""
+
+
+def render(rows, out_path, power_rows=()):
     if not rows:
         raise ValueError("cannot render an empty ledger")
     today = dt.date.today()
@@ -892,6 +1048,7 @@ def render(rows, out_path):
         f'<script>\n{COST_JS}\n{RATE_JS}</script>'
     )
     rate_html = rate_section(rates_blob) if rates_blob else ""
+    power_html = power_section(list(power_rows), rows)
     default_rate_key = next((key for key in ("7", "14", "30", "__all__") if key in rates_blob), "")
     default_rate = rates_blob.get(default_rate_key, {}).get("genPerH", 0.0)
 
@@ -993,7 +1150,7 @@ def render(rows, out_path):
     .bar-row {{ grid-template-columns:80px minmax(60px,1fr) 52px; gap:7px; }}
     .bar-date {{ font-size:11px; }}
   }}
-  {COST_CSS}{RATE_CSS}
+  {COST_CSS}{RATE_CSS}{POWER_CSS}
   @media (prefers-reduced-motion:reduce) {{ * {{ scroll-behavior:auto !important; transition:none !important; }} }}
 </style>
 </head>
@@ -1012,12 +1169,15 @@ def render(rows, out_path):
   </section>
   {cost_html}
   {rate_html}
+  {power_html}
   <section class="explain">
     <h2>How to read this page</h2>
     <p><strong>Durable totals:</strong> engine counters reset whenever a container restarts or the runtime changes. This ledger records counter deltas to disk and continues across vLLM, SGLang, restarts, and engine switches.</p>
     <p><strong>Model history:</strong> known historical intervals are assigned only from explicit runtime evidence. Genuinely unsplittable rows remain under <em>{LEGACY_MODEL}</em>; they are included in All models but never guessed into a model.</p>
     <p><strong>Served throughput:</strong> prompt and generation token deltas divided by the actual wall time between observations. It includes idle time and describes delivered traffic, not raw prefill-kernel or decode-only speed.</p>
+    <p><strong>Power:</strong> the plug keeps no history, only a lifetime energy counter. Each 15-minute row is the counter delta, so the kWh is exact even across downtime; the watts line is that delta divided by the interval, and intervals longer than 20 minutes (desktop off) are drawn as dots, not lines. Tokens per kWh divides generated tokens by wall-socket energy over the same 7 days, idle time included.</p>
     <p>Tracking began {started}. Raw data lives at <code>/var/lib/vllm-stats/stats.csv</code> on desktop.</p>
+    <p>Power data lives at <code>/var/lib/vllm-stats/power.csv</code>.</p>
   </section>
 </main>
 <script>
@@ -1087,7 +1247,7 @@ def main():
         print("no ledger data yet — first run only seeds the baseline")
         return 0
     output = DEFAULT_OUT if args.write else None
-    summary = render(rows, output)
+    summary = render(rows, output, load_power(os.path.join(DIR, "power.csv")))
     print(
         f"gen tokens: {fmt(summary['total_gen'])} lifetime | {fmt(summary['last7'])} 7d | "
         f"{fmt(summary['last30'])} 30d"

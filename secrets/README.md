@@ -9,10 +9,13 @@ secrets/
 ├── common/          # Shared across all hosts/users
 │   └── github-org.yaml
 ├── hosts/{hostname}/ # Host-specific secrets (NixOS)
+│   ├── desktop/
+│   │   └── shelly.yaml           # Shelly Plug login, sealed to the desktop's own age key (/var/lib/sops-nix/keys.txt) so desktop services can read it
 │   ├── homelab/
 │   │   ├── cloudflare.yaml       # Terraform's Cloudflare API token (api_token only; read ephemerally)
 │   │   ├── cloudflare-ids.yaml   # zone and account ids (identifiers; Terraform may keep these in state)
-│   │   └── router.yaml           # Zyxel router admin login (zyxel_user, zyxel_admin_password), for the OPAL API ops script
+│   │   ├── router.yaml           # Zyxel router admin login (zyxel_user, zyxel_admin_password), for the OPAL API ops script
+│   │   └── shelly.yaml           # Shelly Plug (ai-workstation, 192.168.0.58) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
 │   └── laptop-xps/
 │       └── example.yaml
 └── users/{username}/ # User-specific secrets (home-manager)

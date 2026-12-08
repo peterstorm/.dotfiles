@@ -130,6 +130,7 @@ in
     ./disks.nix
     ./comfyui.nix
     ./blender-previz.nix
+    ./shelly-plug.nix
   ];
 
   # MT7927 WiFi + Bluetooth. Deliberately not importing
@@ -747,6 +748,7 @@ in
     # only Qwen through SGLang in this interval, so these rows are attributable
     # facts; older mixed-runtime rows remain Historical aggregate.
     environment.VLLM_METRICS_URLS = "http://127.0.0.1:8000/metrics http://127.0.0.1:8001/metrics http://127.0.0.1:8010/metrics http://127.0.0.1:8011/metrics";
+    environment.SHELLY_HOST = "192.168.0.58"; # the workstation's plug; see shelly-plug.nix
     environment.VLLM_STATS_LEGACY_ATTRIBUTIONS = builtins.toJSON [
       {
         from_ts = 1786837395;
@@ -758,8 +760,11 @@ in
     ];
     serviceConfig = {
       Type = "oneshot";
+      EnvironmentFile = config.sops.templates."shelly-plug-env".path;
       ExecStart = [
         "${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-record.py}"
+        # The leading "-" lets a missing or unreachable plug fail this step without stopping the page render.
+        "-${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-power-record.py}"
         "${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-heatmap.py} --write"
       ];
     };
