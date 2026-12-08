@@ -1,0 +1,178 @@
+From: v18 profile (peterstorm/.dotfiles glm53-v18-hyperflare)
+Subject: [PATCH] glm53: --host-embedding keeps the token embedding in core-mapped host memory
+
+Applies to local-inference-lab/hyperflare-recipes b4d815a7c91bf691d3b7035f8de19ecf0a8ac280.
+Rebased from the v17 patch (against 18c9055e): ModelWeights.load gained
+draft_head_quantization, draft_projection_quantization and tiered_packer arguments, and
+prepare_rank gained the TieredMoeAttachment block. The mechanism is unchanged, and
+core_storage.host_allocate still exists at hyperflare-inference 6c4fef40 (v0.7.2).
+
+GLM-5.3 replicates its 154,880 x 4096 BF16 token embedding on every rank:
+1.18 GiB of device memory per GPU. At TP2 on 96 GB GPUs that is KV room
+(about 17% of the cache), and it is what v16's fork kept in host memory.
+
+--host-embedding (a DEPLOYMENT-scoped recipe parameter, off by default) reads
+the embedding straight from the checkpoint into a core_storage.host_allocate
+region: mapped, pinned host memory at one address for CPU and GPU. The decoder
+and MTP embedding gathers bind its device view and read rows over PCIe, a few
+KB per decode token and 64 MB per 8192-token prefill chunk. Export snapshots
+mapped-host allocations into the core (heliopause export/capture.rs), and flare
+run maps them back at the recorded address, so the native runtime and the core
+format are unchanged.
+
+The rows are read with the CPU, not the loader's direct-transfer session:
+that session writes only device allocations ("batch destination exceeds CUDA
+device allocation"), and load_tensor's targets come from the persistent device
+arena, which a later copy elsewhere could not return.
+
+Measured on 2x RTX PRO 6000 (TP2, VISION=0 CONC=4, 2026-11-29): free device
+memory after loading weights rose from 10,215 to 11,423 MiB per GPU.
+---
+diff --git a/hyperflare_recipes/recipes/glm53/bootstrap.py b/hyperflare_recipes/recipes/glm53/bootstrap.py
+index 3afd64a..519132a 100644
+--- a/hyperflare_recipes/recipes/glm53/bootstrap.py
++++ b/hyperflare_recipes/recipes/glm53/bootstrap.py
+@@ -133,6 +133,10 @@ class PreparationConfig(BasePreparationConfig):
+     def row_shard_attention(self) -> bool:
+         return self.parameters.row_shard_attention
+ 
++    @property
++    def host_embedding(self) -> bool:
++        return self.parameters.host_embedding
++
+     @property
+     def tiered_moe_offload(self):
+         return self.parameters.tiered_moe_offload
+@@ -363,13 +367,24 @@ def prepare_rank(snapshot: Path, config: PreparationConfig, *, rank, group, prog
+         is_sigmoid_router=True, k_dma=1, k_nvme=4,
+         rank=shard.rank, world_size=shard.world_size,
+     )
++    embedding_storage = None
++    if config.host_embedding:
++        # A mapped host region is part of the core: export snapshots its bytes and native loading maps
++        # them back at the recorded address, so only core preparation can place the embedding there.
++        if core_storage is None:
++            raise ValueError("--host-embedding places the token embedding in a core's mapped host storage;"
++                             " it requires core preparation (ignition export)")
++        def embedding_storage(shape, dtype):
++            region = core_storage.host_allocate("embedding", shape, dtype)
++            return region.device_view, region.host_view
+     weights = ModelWeights.load(manifest, device, shard=shard, progress=progress, mtp=config.mtp,
+                                 expert_activation=expert_activation,
+                                 expand_expert_scales=config.expand_expert_scales,
+                                 draft_head_quantization=config.draft_head_quantization,
+                                 draft_projection_quantization=config.draft_projection_quantization,
+                                 language_model_only=config.language_model_only,
+-                                tiered_packer=tiered.packer)
++                                tiered_packer=tiered.packer,
++                                embedding_storage=embedding_storage)
+     tiered.bind_weights(weights, device=device, core_storage=core_storage)
+     torch.cuda.empty_cache()
+     if torch.cuda.get_device_properties(device).is_integrated:
+diff --git a/hyperflare_recipes/recipes/glm53/recipe.py b/hyperflare_recipes/recipes/glm53/recipe.py
+index dac4d7a..3d37630 100644
+--- a/hyperflare_recipes/recipes/glm53/recipe.py
++++ b/hyperflare_recipes/recipes/glm53/recipe.py
+@@ -97,6 +97,16 @@ class Glm53Parameters(RecipeParameters):
+              " sharded attention weights on the fly with sequence-parallel KDA/MLA; requires --row-shard-prefill",
+         status_label=lambda v: "row-sharded attention" if v else None,
+     )
++    host_embedding: bool = param(
++        False,
++        flag="--host-embedding",
++        group="advanced options",
++        scope=ParameterScope.DEPLOYMENT,
++        default_label="device",
++        help="keep the replicated 154,880 x 4096 BF16 token embedding (1.2 GB per rank) in core-mapped host"
++             " memory that the embedding gather reads over PCIe, instead of device memory",
++        status_label=lambda v: "host embedding" if v else None,
++    )
+     draft_projection_quantization: str | None = param(
+         None,
+         flag="--draft-projection-quantization",
+@@ -120,6 +130,8 @@ class Glm53Parameters(RecipeParameters):
+             raise TypeError("row_shard_prefill must be a boolean")
+         if type(self.row_shard_attention) is not bool:
+             raise TypeError("row_shard_attention must be a boolean")
++        if type(self.host_embedding) is not bool:
++            raise TypeError("host_embedding must be a boolean")
+         if self.draft_projection_quantization not in (None, "nvfp4"):
+             raise ValueError("draft_projection_quantization must be None or 'nvfp4'")
+ 
+diff --git a/hyperflare_recipes/recipes/glm53/weights.py b/hyperflare_recipes/recipes/glm53/weights.py
+index fc576e6..14cb7ec 100644
+--- a/hyperflare_recipes/recipes/glm53/weights.py
++++ b/hyperflare_recipes/recipes/glm53/weights.py
+@@ -76,7 +76,9 @@ class ModelWeights:
+     @classmethod
+     def load(cls, manifest, device, *, shard, progress=None, mtp=False, expert_activation="a4",
+              expand_expert_scales=False, draft_head_quantization=None, draft_projection_quantization=None,
+-             language_model_only=False, tiered_packer=None):
++             language_model_only=False, tiered_packer=None, embedding_storage=None):
++        """`embedding_storage(shape, dtype)`, when given, returns `(device_view, host_view)` of the mapped
++        host region the token embedding is read into instead of device memory (GlmWeightLoader.load_tensor_into)."""
+         import torch
+ 
+         from .model import create_model_tree
+@@ -101,11 +103,12 @@ class ModelWeights:
+                 from hyperflare_recipes.components.sm103 import is_sm103
+ 
+                 require_draft_experts_supported(loader.quantization, sm103=is_sm103(device))
+-            names = [f"{TEXT_PREFIX}.embed_tokens.weight", f"{TEXT_PREFIX}.norm.weight"]
+-            for name in names:
++            embedding = f"{TEXT_PREFIX}.embed_tokens.weight"
++            for name in (embedding, f"{TEXT_PREFIX}.norm.weight"):
+                 path, attribute = name.rsplit(".", 1)
+-                setattr(tree.get_submodule(path), attribute,
+-                        torch.nn.Parameter(loader.load_tensor(name), requires_grad=False))
++                tensor = (loader.load_tensor_into(name, embedding_storage)
++                          if name == embedding and embedding_storage is not None else loader.load_tensor(name))
++                setattr(tree.get_submodule(path), attribute, torch.nn.Parameter(tensor, requires_grad=False))
+             head = loader.load_linear("lm_head", rows=shard.partition(tree.lm_head.out_features, alignment=64))
+             if isinstance(head, torch.Tensor):
+                 tree.lm_head.weight = torch.nn.Parameter(head, requires_grad=False)
+@@ -201,6 +204,44 @@ class GlmWeightLoader(DirectWeightLoader):
+     def _projection(self, prefix, *, rows=None, columns=None, temporary=False):
+         return self.load_linear(prefix, rows=rows, columns=columns, temporary=temporary)
+ 
++    def load_tensor_into(self, name, allocate):
++        """Read a whole checkpoint weight into host-mapped storage, never device memory.
++
++        `allocate(shape, dtype)` returns `(device_view, host_view)`, two views of one mapped host region.
++        load_tensor cannot fill it: its targets come from the persistent device arena, and the direct
++        transfer session writes device allocations only. The checkpoint's validated byte range is read with
++        the CPU straight into the host view; the device view is what kernels bind.
++        """
++        import torch
++        from ignition.preparation import provenance
++        from ignition.preparation.tensor_metadata import record_numeric_tensor
++
++        self._require_open()
++        meta = self.manifest.tensors[name]
++        dtype = self._sources[name].dtype
++        device_view, host_view = allocate(tuple(meta.shape), dtype)
++        for view, kind in ((device_view, "cuda"), (host_view, "cpu")):
++            if (tuple(view.shape) != tuple(meta.shape) or view.dtype != dtype or view.device.type != kind
++                    or not view.is_contiguous()):
++                raise ValueError(f"{name}: storage must be contiguous {kind} {dtype} views of {tuple(meta.shape)}")
++        if host_view.data_ptr() != device_view.data_ptr():
++            raise ValueError(f"{name}: host and device views must share one mapped address")
++        payload = memoryview(host_view.view(-1).view(torch.uint8).numpy())
++        if payload.nbytes != meta.nbytes:
++            raise ValueError(f"{name}: storage holds {payload.nbytes} bytes, the checkpoint {meta.nbytes}")
++        with open(self.manifest.snapshot / meta.shard, "rb", buffering=0) as file:
++            file.seek(meta.offset)
++            done = 0
++            while done < meta.nbytes:
++                count = file.readinto(payload[done:])
++                if not count:
++                    raise ValueError(f"{name}: {meta.shard} ended {meta.nbytes - done} bytes early")
++                done += count
++        record_numeric_tensor(device_view)
++        provenance.record(device_view, tensor_name=name, ranges=provenance.ranges_of(None, meta.shape),
++                          packing=str(dtype).removeprefix("torch."))
++        return device_view
++
+     def load_attention(self, layer, *, temporary_o_proj=False):
+         prefix = self._layer(layer) + ".self_attn"
+         if layer < 45 and layer % 4 != 3:

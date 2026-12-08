@@ -10,7 +10,8 @@
 # setsid/nohup with stdin detached. Start it with launch-glm53-export.sh, which
 # ships a committed snapshot of this whole directory and runs it from there:
 #
-#   scripts/inference/glm53/launch-glm53-export.sh uncensored
+#   EXPORT_WRAPPER_NAME=export-glm53-flash-hyperflare-tp2-v18.sh \
+#     scripts/inference/glm53/launch-glm53-export.sh uncensored
 #
 # Never copy this script anywhere on its own: it runs the export wrapper and the
 # variant table that sit NEXT TO IT. On 2026-11-15 a lone copy in /tmp found a
@@ -41,10 +42,26 @@
 # line is the verdict: "done <package>" only when the export succeeded AND every
 # stopped primary is back; an export whose primary would not restart ends
 # "failed: exported <package>, but ..." so a poller never reads success while the
-# endpoint is down. Cutting over to the new package is the switch script's job;
-# it stops them again first.
+# endpoint is down. Without a cutover, starting the new package is the switch
+# script's job; it stops them again first.
+#
+# With START_AFTER_EXPORT set to a switch script beside the driver (the launcher
+# passes it with EXPORT_WRAPPER_NAME), the success path changes: a successful
+# export hands the GPUs straight to the successor's switcher -- launch, accept
+# (healthy, authenticated, the served id, the decode check, the metrics bridge),
+# promote -- instead of restoring the primaries it stopped, and "done" means the
+# endpoint answers with the new package. A cutover that does not verify restores
+# the stopped primaries before the terminal line: the switcher's own rollback
+# cannot be relied on, because the primaries were already down when it ran. The
+# cutover only runs on a successful export; an export failure restores the
+# primaries as always. When this driver stopped none (the GPUs were already free)
+# there is nothing to restore, and a failed cutover's terminal line says so rather
+# than claiming the old primaries are back. Environment set for the driver
+# (PCIE_PERF_CHECK) reaches the switcher.
 #
 # Usage: stop-and-export-glm53-hyperflare.sh VARIANT
+#        (EXPORT_WRAPPER, START_AFTER_EXPORT, PCIE_PERF_CHECK: set by
+#        launch-glm53-export.sh)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -201,13 +218,42 @@ main() {
   fi
 
   status "export starting (log $LOG)"
-  local rc=0
+  local rc=0 package
   # Through bash: the wrapper's exec bit is not part of the contract.
   VARIANT="$VARIANT" ROOT_HOST="$ROOT_HOST" bash "$EXPORT_WRAPPER" >>"$LOG" 2>&1 || rc=$?
+  # The wrapper's last line names what it exported: v16's ends "PACKAGE OK: <package>",
+  # v17's and later "CORE OK: <core> (<profile>) — receipt <path>".
+  package="$(sed -n 's/^\(PACKAGE\|CORE\) OK: //p' "$LOG" | tail -1)"
+  if (( rc == 0 )) && [ -n "${START_AFTER_EXPORT:-}" ]; then
+    # The window's whole point: hand the GPUs straight to the successor instead of
+    # restoring the primaries this driver stopped. The switcher's transaction
+    # launches, accepts and only then promotes, so a "done" here means the endpoint
+    # answers with the new package. If the boot does not verify, restore what this
+    # driver stopped: the switcher's own rollback cannot be relied on, because the
+    # primaries were already down when it ran.
+    status "cutting over: ${START_AFTER_EXPORT##*/} start"
+    # The variant goes to the switcher explicitly: it is this driver's shell variable, not
+    # exported, and the switcher's own default (v16) would start the wrong checkpoint after
+    # an uncensored export.
+    if VARIANT="$VARIANT" bash "$START_AFTER_EXPORT" start >>"$LOG" 2>&1; then
+      status "done $package (serving via ${START_AFTER_EXPORT##*/})"
+      return 0
+    fi
+    if (( ${#STOPPED[@]} == 0 )); then
+      status "failed: exported $package, but the cutover failed (this driver stopped no primary, so there is nothing to restore)"
+      return 1
+    fi
+    status "the cutover did not verify; restoring the stopped primaries"
+    restore_primaries || restored=$?
+    if (( restored == 0 )); then
+      status "failed: exported $package, but the cutover failed (the old primaries are back)"
+    else
+      status "failed: exported $package, but the cutover failed and a stopped primary did not restart (the endpoint is down)"
+    fi
+    return 1
+  fi
   restore_primaries || restored=$?
   if (( rc == 0 )); then
-    local package
-    package="$(sed -n 's/^PACKAGE OK: //p' "$LOG" | tail -1)"
     if (( restored == 0 )); then
       status "done $package"
       return 0

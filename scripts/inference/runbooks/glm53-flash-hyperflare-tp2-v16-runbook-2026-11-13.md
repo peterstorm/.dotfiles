@@ -164,7 +164,7 @@ b/f_a) and every MLA `q_b_proj` (`PreparedGlmMLA` reads `.out_features`).
         -v /models/glm53-hyperflare/glm53-cyber-hybrid-bf16:/ckpt:ro peterstorm/glm53-hyperflare:ac9136b-cu131 \
         -c 'from ignition.preparation.checkpoint import inspect_indexed_checkpoint as i; i("/ckpt"); print("ok")'
 
-- **Export**: `launch-glm53-export.sh cyber-hybrid-bf16` → package
+- **Export**: `EXPORT_WRAPPER_NAME=export-glm53-flash-hyperflare-tp2-v16.sh launch-glm53-export.sh cyber-hybrid-bf16` → package
   `glm53-cyber-hybrid-bf16@gb202-tp2-202611151057`, 10 min (warm kernel cache; the
   first, cold export of the BF16 shapes took 26).
 - **Serve**: the `cyber` primary for part of 2026-11-15, until the `uncensored` primary
@@ -341,7 +341,7 @@ reasoning parse exactly as they do on the other Hyperflare primaries.
   Both were mostly block clones (v2 of v3's blocks, cyber-hybrid of v16's shards, patched in
   place), so only their own rewritten blocks came back. On this pool, measure what a delete
   frees by the clones it holds, not by its apparent size.
-- **Export**: `launch-glm53-export.sh uncensored`. The driver now restarts what it stopped,
+- **Export**: `EXPORT_WRAPPER_NAME=export-glm53-flash-hyperflare-tp2-v16.sh launch-glm53-export.sh uncensored`. The driver now restarts what it stopped,
   so each failed attempt cost the endpoint about 2 minutes. Attempt 3 (v3, 2026-11-15 17:19–17:49Z) produced package
   `glm53-uncensored@gb202-tp2-202611151748` in 30 minutes, 56 graphs, receipt
   `/models/glm53-hyperflare/package-uncensored.txt`; the driver restarted v16 afterwards.
@@ -397,9 +397,11 @@ No refusal to repeat a key from vault content, where the bf16 build refused twic
 ## Exporting while a primary serves: launch-glm53-export.sh (2026-11-15)
 
 The export needs both GPUs, so a Hyperflare primary has to stop first, and doing
-"stop, then export" over ssh dies with the session. From the repository:
+"stop, then export" over ssh dies with the session. From the repository (the exporter is named explicitly since 2026-12-08 — the launcher
+has no default; this runbook's is v16's):
 
-    scripts/inference/glm53/launch-glm53-export.sh uncensored
+    EXPORT_WRAPPER_NAME=export-glm53-flash-hyperflare-tp2-v16.sh \
+      scripts/inference/glm53/launch-glm53-export.sh uncensored
     ssh desktop cat /tmp/glm-export-uncensored.status   # poll
 
 It refuses uncommitted changes in `scripts/inference/glm53/`, ships
