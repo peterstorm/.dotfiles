@@ -1,3 +1,5 @@
+"$PYTHON" -m py_compile "$POWER_RECORDER"
+"$PYTHON" "$POWER_TEST" >/dev/null 2>&1 || fail "power ledger unit tests failed"
 #!/usr/bin/env bash
 # Static contract for runtime-neutral vLLM/SGLang/ds4-native/Hyperflare monitoring.
 set -euo pipefail
@@ -11,6 +13,8 @@ BRIDGE_TEST="$ROOT/tests/ds4-native-metrics-unit.py"
 FLARE_BRIDGE="$ROOT/scripts/inference/shared/hyperflare-metrics.py"
 FLARE_BRIDGE_TEST="$ROOT/tests/test_hyperflare_metrics.py"
 RECORDER_TEST="$ROOT/tests/test_vllm_stats_record.py"
+POWER_TEST="$ROOT/tests/test_vllm_stats_power.py"
+POWER_RECORDER="$ROOT/scripts/inference/shared/vllm-stats-power-record.py"
 HEATMAP="$ROOT/scripts/inference/shared/vllm-stats-heatmap.py"
 DESKTOP="$ROOT/machines/desktop/default.nix"
 PROMETHEUS="$ROOT/k8s/argocd-homelab/monitoring/values.yaml"
@@ -191,8 +195,13 @@ for marker in \
   'Filter statistics by model' \
   'Cloud cost counterfactual' \
   'Active-hour rate' \
-  'including idle time'; do
+  'including idle time' \
+  'Power draw' \
+  'kWh per day'; do
   grep -Fq -- "$marker" "$HEATMAP" || fail "stats page missing: $marker"
 done
+
+grep -Fq -- "vllm-stats-power-record.py" "$DESKTOP" || fail "desktop does not run the power recorder"
+grep -Fq -- 'shelly-plug-env' "$DESKTOP" || fail "recorder is not given the sealed plug login"
 
 echo "PASS: inference monitoring supports normalized vLLM, SGLang, ds4-native and Hyperflare metrics"
