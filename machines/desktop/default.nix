@@ -733,14 +733,15 @@ in
     };
   };
 
-  # --- Local inference token ledger + heatmap -------------------------------
+  # --- Local inference token ledger + stats page -------------------------------
   #
   # The homelab's Prometheus only keeps 30d of history and dies on cluster
   # wipes (k3s uninstall/reinstall), and inference-engine /metrics counters
   # reset with every container restart or runtime switch. To keep a true lifetime stat, record
   # per-interval token deltas into an append-only CSV on this box's disk
   # (/var/lib/vllm-stats/stats.csv) every 15 minutes, and render a
-  # GitHub-style heatmap from it. The CSV survives everything except the disk.
+  # period-scoped stats page from it (tokens, models, energy, cloud-equivalent cost).
+  # The CSV survives everything except the disk.
   systemd.services.vllm-stats-record = {
     description = "Append local inference token usage deltas to the durable ledger";
     # These bounds come from the explicit SGLang pre-ledger backfill row and
@@ -749,6 +750,8 @@ in
     # facts; older mixed-runtime rows remain Historical aggregate.
     environment.VLLM_METRICS_URLS = "http://127.0.0.1:8000/metrics http://127.0.0.1:8001/metrics http://127.0.0.1:8010/metrics http://127.0.0.1:8011/metrics";
     environment.SHELLY_HOST = "192.168.0.58"; # the workstation's plug; see shelly-plug.nix
+    # The page script reads its template, CSS and JS from here (a directory in the store, next to the script).
+    environment.VLLM_STATS_PAGE_ASSETS = "${../../scripts/inference/shared/stats-page}";
     environment.VLLM_STATS_LEGACY_ATTRIBUTIONS = builtins.toJSON [
       {
         from_ts = 1786837395;
@@ -765,7 +768,7 @@ in
         "${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-record.py}"
         # The leading "-" lets a missing or unreachable plug fail this step without stopping the page render.
         "-${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-power-record.py}"
-        "${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-heatmap.py} --write"
+        "${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-page.py} --write"
       ];
     };
   };

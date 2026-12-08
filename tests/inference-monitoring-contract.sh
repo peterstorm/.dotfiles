@@ -15,7 +15,10 @@ FLARE_BRIDGE_TEST="$ROOT/tests/test_hyperflare_metrics.py"
 RECORDER_TEST="$ROOT/tests/test_vllm_stats_record.py"
 POWER_TEST="$ROOT/tests/test_vllm_stats_power.py"
 POWER_RECORDER="$ROOT/scripts/inference/shared/vllm-stats-power-record.py"
-HEATMAP="$ROOT/scripts/inference/shared/vllm-stats-heatmap.py"
+PAGE="$ROOT/scripts/inference/shared/vllm-stats-page.py"
+PAGE_ASSETS="$ROOT/scripts/inference/shared/stats-page"
+PAGE_TEST="$ROOT/tests/test_vllm_stats_page.py"
+PAGE_JS_TEST="$ROOT/tests/stats-page-core.test.mjs"
 DESKTOP="$ROOT/machines/desktop/default.nix"
 PROMETHEUS="$ROOT/k8s/argocd-homelab/monitoring/values.yaml"
 
@@ -188,19 +191,26 @@ PYTHON="$(nix build --no-link --print-out-paths nixpkgs#python3)/bin/python3"
 "$PYTHON" "$FLARE_BRIDGE_TEST" >/dev/null 2>&1 || fail "Hyperflare bridge unit tests failed"
 "$PYTHON" "$RECORDER_TEST" >/dev/null 2>&1 || fail "ledger recorder unit tests failed"
 
+# The stats page: Python payload + render tests, pure-JS core tests, and the product contract in its assets.
+"$PYTHON" -m py_compile "$PAGE"
+"$PYTHON" "$PAGE_TEST" >/dev/null 2>&1 || fail "stats page payload/render tests failed"
+NODE="$(nix build --no-link --print-out-paths nixpkgs#nodejs)/bin/node"
+"$NODE" --check "$PAGE_ASSETS/core.js" || fail "stats page core.js does not parse"
+"$NODE" --check "$PAGE_ASSETS/view.js" || fail "stats page view.js does not parse"
+"$NODE" --test "$PAGE_JS_TEST" >/dev/null 2>&1 || fail "stats page core tests failed"
+
 for marker in \
-  'All models' \
-  'Model comparison' \
-  'Served throughput · 24 hours' \
-  'Filter statistics by model' \
-  'Cloud cost counterfactual' \
-  'Active-hour rate' \
-  'including idle time' \
-  'Power draw' \
-  'kWh per day'; do
-  grep -Fq -- "$marker" "$HEATMAP" || fail "stats page missing: $marker"
+  'defaultSpec' \
+  'Tokens generated per' \
+  'Cloud equivalent' \
+  'Last 24 hours' \
+  'with no traffic' \
+  'kWh'; do
+  grep -Fq -- "$marker" "$PAGE_ASSETS/core.js" "$PAGE_ASSETS/view.js" || fail "stats page missing: $marker"
 done
 
+grep -Fq -- "vllm-stats-page.py" "$DESKTOP" || fail "desktop does not render the stats page"
+grep -Fq -- "VLLM_STATS_PAGE_ASSETS" "$DESKTOP" || fail "the page script is not given its assets"
 grep -Fq -- "vllm-stats-power-record.py" "$DESKTOP" || fail "desktop does not run the power recorder"
 grep -Fq -- 'shelly-plug-env' "$DESKTOP" || fail "recorder is not given the sealed plug login"
 

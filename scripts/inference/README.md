@@ -54,7 +54,8 @@ glm53/     GLM-5.3-Flash profiles: immutable NVFP4 and EXL3 K4 checkpoints,
 shared/    Components more than one profile uses: the credential helper every
            launcher sources, the secret-safe SGLang entrypoint, GPU telemetry
            recording, throughput probing, the durable vLLM/SGLang/ds4-native/
-           Hyperflare stats recorder/heatmap, and the ds4-native and Hyperflare
+           Hyperflare stats recorder, the wall-socket power recorder, the stats
+           page (vllm-stats-page.py + stats-page/), and the ds4-native and Hyperflare
            Prometheus bridges (systemd units in machines/desktop/default.nix).
 runbooks/  The dated runbook per profile (rationale, measurements, history);
            archive/ holds superseded versions and dated research/plan notes.
