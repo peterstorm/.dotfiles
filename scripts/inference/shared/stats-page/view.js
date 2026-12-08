@@ -158,15 +158,7 @@
   }
 
   // ---- chart geometry -----------------------------------------------------------------
-  const niceMax = (max) => {
-    if (max <= 0) return { max: 1, step: 0.25 };
-    const mag = 10 ** Math.floor(Math.log10(max));
-    for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) {
-      if (m * mag >= max) return { max: m * mag, step: (m * mag) / 4 };
-    }
-    return { max: 10 * mag, step: (10 * mag) / 4 };
-  };
-  const axisFmt = (v) => (v >= 1e3 ? C.fmt.compact(v) : String(Math.round(v * 100) / 100));
+  const axisFmt = (v) => (v >= 1e3 ? C.fmt.compact(v) : String(Number(v.toPrecision(3))));
   const widthOf = (node) => Math.max(280, Math.floor(node.clientWidth || 760));
 
   function makeTip(card) {
@@ -266,14 +258,14 @@
     const plotH = H - top - bottom;
     const visible = fams.filter((f) => !state.hidden.has(f.id));
     const totalOf = (b) => visible.reduce((sum, f) => sum + (b.byFamily[f.id] || 0), 0);
-    const scale = niceMax(Math.max(0, ...bs.map(totalOf)));
+    const scale = C.niceScale(Math.max(0, ...bs.map(totalOf)));
     const y = (v) => top + plotH - (v / scale.max) * plotH;
     const barW = Math.max(2, Math.min(40, g.pitch * (period.granularity === 'day' ? 0.72 : 0.6)));
     const every = tickLabelEvery(bs.length, g.pitch, period.granularity === 'day' ? 30 : 46);
     const nowIdx = bs.findIndex((b) => (period.granularity === 'day' ? b.key === today : b.key === C.monthOf(today)));
 
     const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': `Tokens generated per ${period.granularity}, ${period.label}` });
-    for (let i = 0; i <= 4; i++) {
+    for (let i = 0; i <= scale.n; i++) {
       const v = scale.step * i;
       svg.append(s('line', { class: 'grid', x1: g.left, x2: W - g.right, y1: y(v), y2: y(v) }),
         s('text', { class: 'axis', x: g.left - 8, y: y(v) + 4, 'text-anchor': 'end' }, axisFmt(v)));
@@ -321,11 +313,11 @@
     const g = geometry(W, bs.length, mobile);
     const plotH = H - top - bottom;
     const max = Math.max(...bs.map((b) => b.kwh));
-    const scale = niceMax(max);
+    const scale = C.niceScale(max);
     const barW = Math.max(2, Math.min(40, g.pitch * (period.granularity === 'day' ? 0.72 : 0.6)));
     const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Energy per ${period.granularity}, kWh` });
     svg.append(s('line', { class: 'grid', x1: g.left, x2: W - g.right, y1: top + plotH, y2: top + plotH }),
-      s('text', { class: 'axis', x: g.left - 8, y: top + 9, 'text-anchor': 'end' }, `${scale.max < 10 ? scale.max : Math.round(scale.max)}`),
+      s('text', { class: 'axis', x: g.left - 8, y: top + 9, 'text-anchor': 'end' }, axisFmt(scale.max)),
       s('text', { class: 'axis', x: g.left - 8, y: top + plotH, 'text-anchor': 'end' }, '0'));
     bs.forEach((b, i) => {
       if (b.kwh <= 0) return;
@@ -413,10 +405,10 @@
       put(host, h('div', { class: 'empty', style: 'padding:36px 12px' }, h('span', { text: opts.empty })));
       return;
     }
-    const scale = niceMax(Math.max(...all));
+    const scale = C.niceScale(Math.max(...all));
     const y = (v) => top + plotH - (v / scale.max) * plotH;
     const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': opts.label });
-    for (let i = 0; i <= 4; i++) {
+    for (let i = 0; i <= scale.n; i++) {
       const v = scale.step * i;
       svg.append(s('line', { class: 'grid', x1: left, x2: W - right, y1: y(v), y2: y(v) }), s('text', { class: 'axis', x: left - 8, y: y(v) + 4, 'text-anchor': 'end' }, axisFmt(v)));
     }

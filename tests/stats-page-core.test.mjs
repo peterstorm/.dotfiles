@@ -159,3 +159,19 @@ test('formatters', () => {
   assert.equal(C.fmt.ago(3600), '60 min ago');
   assert.equal(C.fmt.ago(3 * 3600), '3 h ago');
 });
+
+test('niceScale: round ticks, 2–5 intervals, always covers the data, no float noise', () => {
+  const maxes = [0.0042, 0.02, 0.3, 0.9, 1, 1.0001, 7, 42, 99, 100, 101, 2500, 76214, 222_000, 250_001, 8_200_000, 5.2e9];
+  for (const v of maxes) {
+    const s = C.niceScale(v);
+    assert.ok(s.max >= v, `${v} fits under ${s.max}`);
+    assert.ok(s.n >= 2 && s.n <= 5, `${v}: ${s.n} intervals`);
+    assert.equal(Number((s.step * s.n).toPrecision(12)), s.max);
+    const clean = (x) => Number(x.toPrecision(3)) === x; // at most three significant digits: no 0.30000000000000004
+    assert.ok(clean(s.max) && clean(s.step), `${v}: clean numbers, got ${s.max} / ${s.step}`);
+    for (let i = 0; i <= s.n; i++) assert.ok(clean(Number((s.step * i).toPrecision(12))), `tick ${i} of ${v}`);
+  }
+  assert.deepEqual(C.niceScale(222_000), { max: 250000, step: 50000, n: 5 });
+  assert.deepEqual(C.niceScale(0.3), { max: 0.3, step: 0.1, n: 3 });
+  assert.deepEqual(C.niceScale(0), { max: 1, step: 0.25, n: 4 });
+});
