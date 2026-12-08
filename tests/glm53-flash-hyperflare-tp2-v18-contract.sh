@@ -318,7 +318,9 @@ for fact in "$HFI" "$HFR" "$FI" "$HFI_STALE_LOCK" 'PR #55' 'PR #151' 'rowshard' 
             'V18_ROOT' 'NVMe' 'interactive' 'switch-primary.sh' 'probe-hyperflare-throughput.py' \
             'pipelined' 'EMBEDDING=device' 'V18_RECIPES_PATCHES_DIGEST' 'PCIE_PERF_CHECK=bypass' \
             "rp${V18_RECIPES_PATCHES_DIGEST:0:8}" 'systemctl --user stop reclaw.service' \
-            'ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE'; do
+            'ROW_SHARD_ATTENTION_MIN_TOKENS_PCIE' \
+            'launch-glm53-export.sh' 'START_AFTER_EXPORT' 'CUTOVER_PCIE_PERF_CHECK=bypass' \
+            'switch-glm53-hyperflare-tp2-v18.sh'; do
   contains "$RUNBOOK" "$fact"
 done
 

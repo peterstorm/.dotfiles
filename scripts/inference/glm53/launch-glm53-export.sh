@@ -17,7 +17,17 @@
 # export needs both GPUs).
 #
 # Usage: launch-glm53-export.sh VARIANT
+#        [EXPORT_WRAPPER_NAME=export-glm53-flash-hyperflare-tp2-v18.sh
+#         START_AFTER_EXPORT=switch-glm53-hyperflare-tp2-v18.sh
+#         CUTOVER_PCIE_PERF_CHECK=bypass] launch-glm53-export.sh VARIANT
 # Then:  ssh desktop cat /tmp/glm-export-VARIANT.status
+#
+# EXPORT_WRAPPER_NAME picks the export wrapper the driver runs (the v16 one by
+# default). START_AFTER_EXPORT cuts over on a successful export: the driver runs
+# that switcher's start instead of restoring the primaries it stopped, so the
+# endpoint comes back serving the new package; a cutover that does not verify
+# restores the stopped primaries. CUTOVER_PCIE_PERF_CHECK reaches the switcher as
+# PCIE_PERF_CHECK.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,6 +51,32 @@ main() {
   # Parse first: after this, $variant is one of the table's fixed names, which is
   # what makes interpolating it into the remote commands below safe.
   hyperflare_resolve_model "$variant" >/dev/null || return 2
+
+  # The same discipline for the three optional names, all files of this directory
+  # (the snapshot ships HEAD, so they must be committed): a basename pattern first,
+  # then existence.
+  local export_wrapper_name="${EXPORT_WRAPPER_NAME:-export-glm53-flash-hyperflare-tp2-v16.sh}"
+  local start_after_export="${START_AFTER_EXPORT:-}"
+  local cutover_pcie="${CUTOVER_PCIE_PERF_CHECK:-}"
+  case "$export_wrapper_name" in
+    export-glm53-*.sh) ;;
+    *) echo "error: EXPORT_WRAPPER_NAME must be an export-glm53-*.sh in this directory" >&2; return 2 ;;
+  esac
+  case "$start_after_export" in
+    ''|switch-glm53-*.sh) ;;
+    *) echo "error: START_AFTER_EXPORT must be a switch-glm53-*.sh in this directory" >&2; return 2 ;;
+  esac
+  case "$cutover_pcie" in
+    ''|bypass|enforce) ;;
+    *) echo "error: CUTOVER_PCIE_PERF_CHECK must be bypass or enforce" >&2; return 2 ;;
+  esac
+  [ -f "$SCRIPT_DIR/$export_wrapper_name" ] || {
+    echo "error: $export_wrapper_name is not in this directory (commit it first)" >&2; return 1
+  }
+  if [ -n "$start_after_export" ] && [ ! -f "$SCRIPT_DIR/$start_after_export" ]; then
+    echo "error: $start_after_export is not in this directory (commit it first)" >&2
+    return 1
+  fi
 
   repo="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
   rel="$(git -C "$SCRIPT_DIR" rev-parse --show-prefix)"
@@ -71,9 +107,12 @@ main() {
   # channel's stdout keeps ssh (and this launcher) waiting until the export ends.
   remote "rm -f '$status_file'
     ( cd / && STATUS_FILE='$status_file' LOG='$REMOTE_BASE/glm-export-$variant.log' \
+        EXPORT_WRAPPER='$dir/$rel/$export_wrapper_name' \
+        ${start_after_export:+START_AFTER_EXPORT='$dir/$rel/$start_after_export' }\
+        ${cutover_pcie:+PCIE_PERF_CHECK='$cutover_pcie' }\
         exec setsid nohup bash '$dir/$rel/$DRIVER' '$variant' ) \
       > '$REMOTE_BASE/glm-export-$variant.driver.log' 2>&1 < /dev/null &"
-  echo "launched: $variant export on $HOST from $dir/$rel (commit $sha)"
+  echo "launched: $variant export on $HOST from $dir/$rel (commit $sha, wrapper $export_wrapper_name${start_after_export:+, cutover $start_after_export})"
 
   # The driver's own verdict: preflight ok (it goes on to stop and export) or aborted.
   local verdict

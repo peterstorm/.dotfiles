@@ -98,6 +98,40 @@ The export refuses while a GPU holds more than 1 GiB (stop everything first;
 `systemctl --user stop reclaw.service` on homelab if its chat traffic would
 arrive mid-export) and unless `V18_ROOT` holds the checkpoint's size plus 10%.
 
+### The window: one command, no session at the end
+
+The window — stop the primaries, export, cut over to v18 — is the
+stop-and-export driver's, run detached on desktop so an ssh drop or a closed
+session cannot kill a mid-flight export:
+
+```bash
+EXPORT_WRAPPER_NAME=export-glm53-flash-hyperflare-tp2-v18.sh \
+START_AFTER_EXPORT=switch-glm53-hyperflare-tp2-v18.sh \
+CUTOVER_PCIE_PERF_CHECK=bypass \
+  bash scripts/inference/glm53/launch-glm53-export.sh v16
+```
+
+The launcher ships the committed `glm53` directory to desktop, starts the
+driver under setsid with stdin detached, and returns the preflight verdict.
+The driver stops the primaries (only containers named
+`glm53-flash-hyperflare-tp2-*`), waits for both GPUs to go idle, exports, then
+— on success — runs the v18 switcher's transactional start (launch, accept,
+promote) instead of restoring what it stopped; a cutover that does not verify
+restores the stopped primaries. Poll from anywhere:
+
+```bash
+ssh desktop cat /tmp/glm-export-v16.status
+ssh desktop tail /tmp/glm-export-v16.log
+```
+
+`done <package> (serving via switch-glm53-hyperflare-tp2-v18.sh)` means :8000
+answers with the v18 id and the bench can start. The outage is the export
+itself (~30–60 min): nothing serves during it — reclaw runs on github-copilot,
+ARTEX and pinned pi sessions see the gap. Without `START_AFTER_EXPORT` the
+driver restores what it stopped (v17 back, v18 not started); the manual route
+(`switch-glm53-hyperflare-tp2-v17.sh stop`, export, `…-v18.sh start`) stays
+possible but needs a session at the end.
+
 ## Run, switch, primaries
 
 ```
@@ -135,12 +169,17 @@ The v18 state root starts empty; a core needs roughly the checkpoint's size
 (~165 GiB) plus margin. The dealign conversion source (182 GiB) was deleted
 on 2026-12-08 — the export reads the converted `glm53-uncensored/`
 checkpoint, never the raw source, and the converter accepts its own output as
-an equivalent source. The old v17 core store
+an equivalent source.
+
+The old v17 core store
 (`/models/nvme2/glm53-hyperflare-v17/flare-home/.cache/flare/cores`, 336 GiB
-of blobs) is garbage-collected only during the downtime window: stop the v17
-container, GC unreferenced blobs, then export v18. v16's checkpoints
-(`glm53-fp4-local`, `glm53-uncensored`) stay — every future export reads
-them.
+of blobs) is **not** reclaimed before the export: those blobs are the
+rollback's cores, and NVMe2's free space (309 GiB on 2026-12-08) covers the
+v18 core without it. GC only after v18 is promoted and has soaked — drop the
+cores v18 replaced; keeping v17's pipelined + uncensored cores is the
+fast-rollback option (minutes instead of a 30–60 min re-export). v16's
+checkpoints (`glm53-fp4-local`, `glm53-uncensored`) stay — every future
+export reads them.
 
 ## Rollback
 

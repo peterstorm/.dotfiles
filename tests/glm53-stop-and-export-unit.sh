@@ -85,6 +85,9 @@ configure() {
   IDLE_CHECKS=2
   STOPPED=()
   rm -f "$TMP/start-fails" "$TMP/stop-fails"
+  # Prefix assignments to a sourced function persist in bash; keep the cutover
+  # var from leaking between cases.
+  unset START_AFTER_EXPORT
 }
 
 # The last status line: what a poller reads as the outcome.
@@ -252,6 +255,61 @@ configure
 rm -f "$TMP/status.txt"
 main 2>/dev/null && result=0 || result=$?
 check "missing VARIANT refuses with status 2" '[ "$result" = 2 ]'
+
+# --- the cutover (START_AFTER_EXPORT) -------------------------------------------------
+
+# Switcher stubs: record their argument, then succeed or fail.
+cat > "$TMP/switcher-ok" <<EOF
+#!/usr/bin/env bash
+echo "switcher \$*" >> "$TMP/switcher-calls.txt"
+EOF
+cat > "$TMP/switcher-fail" <<EOF
+#!/usr/bin/env bash
+echo "switcher \$*" >> "$TMP/switcher-calls.txt"
+exit 5
+EOF
+chmod +x "$TMP/switcher-ok" "$TMP/switcher-fail"
+
+configure
+rm -f "$TMP/running.txt" "$TMP/status.txt" "$TMP/docker-actions.txt" "$TMP/switcher-calls.txt"
+echo glm53-flash-hyperflare-tp2-v16 > "$TMP/running.txt"
+write_gpu 500 500
+START_AFTER_EXPORT="$TMP/switcher-ok" EXPORT_WRAPPER="$TMP/wrapper-ok" main uncensored 2>/dev/null && result=0 || result=$?
+check "a successful cutover runs the switcher once with start" \
+  '[ "$result" = 0 ] && [ "$(cat "$TMP/switcher-calls.txt")" = "switcher start" ]'
+check "a successful cutover does not restore the stopped primary" \
+  '[ "$(cat "$TMP/docker-actions.txt")" = "stopped glm53-flash-hyperflare-tp2-v16" ]'
+check "its terminal line is done naming the successor" \
+  '[[ "$(last_status)" == *"done glm53-uncensored@gb202-tp2-202611151234 (serving via "* ]]'
+
+configure
+rm -f "$TMP/running.txt" "$TMP/status.txt" "$TMP/docker-actions.txt" "$TMP/switcher-calls.txt"
+echo glm53-flash-hyperflare-tp2-v16 > "$TMP/running.txt"
+write_gpu 500 500
+START_AFTER_EXPORT="$TMP/switcher-fail" EXPORT_WRAPPER="$TMP/wrapper-ok" main uncensored 2>/dev/null && result=0 || result=$?
+check "a failed cutover fails main and restores the primary" \
+  '[ "$result" = 1 ] && [[ "$(last_status)" == *"failed: exported glm53-uncensored@gb202-tp2-202611151234, but the cutover failed (the old primaries are back)"* ]]'
+check "the failed cutover's restore is recorded before the terminal line" \
+  '[ "$(tail -2 "$TMP/status.txt" | head -1 | cut -d" " -f2-)" = "restarted glm53-flash-hyperflare-tp2-v16" ]'
+
+configure
+rm -f "$TMP/running.txt" "$TMP/status.txt" "$TMP/docker-actions.txt" "$TMP/switcher-calls.txt"
+echo glm53-flash-hyperflare-tp2-v16 > "$TMP/running.txt"
+write_gpu 500 500
+touch "$TMP/start-fails"
+START_AFTER_EXPORT="$TMP/switcher-fail" EXPORT_WRAPPER="$TMP/wrapper-ok" main uncensored 2>/dev/null && result=0 || result=$?
+check "a failed cutover whose primary will not restart names the dark endpoint" \
+  '[ "$result" = 1 ] && [[ "$(last_status)" == *"cutover failed and a stopped primary did not restart (the endpoint is down)"* ]]'
+
+configure
+rm -f "$TMP/running.txt" "$TMP/status.txt" "$TMP/docker-actions.txt" "$TMP/switcher-calls.txt"
+echo glm53-flash-hyperflare-tp2-v16 > "$TMP/running.txt"
+write_gpu 500 500
+START_AFTER_EXPORT="$TMP/switcher-ok" EXPORT_WRAPPER="$TMP/wrapper-fail" main uncensored 2>/dev/null && result=0 || result=$?
+check "a failed export never cuts over, restores as always" \
+  '[ "$result" = 1 ] && [ ! -f "$TMP/switcher-calls.txt" ] \
+   && grep -q "started glm53-flash-hyperflare-tp2-v16" "$TMP/docker-actions.txt" \
+   && grep -q "failed exit=7" "$TMP/status.txt"'
 
 # --- export_fits (pure) --------------------------------------------------------------
 

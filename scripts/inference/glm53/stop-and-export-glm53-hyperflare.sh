@@ -41,10 +41,24 @@
 # line is the verdict: "done <package>" only when the export succeeded AND every
 # stopped primary is back; an export whose primary would not restart ends
 # "failed: exported <package>, but ..." so a poller never reads success while the
-# endpoint is down. Cutting over to the new package is the switch script's job;
-# it stops them again first.
+# endpoint is down. Without a cutover, starting the new package is the switch
+# script's job; it stops them again first.
+#
+# With START_AFTER_EXPORT set to a switch script beside the driver (the launcher
+# passes it with EXPORT_WRAPPER_NAME), the success path changes: a successful
+# export hands the GPUs straight to the successor's switcher -- launch, accept
+# (healthy, authenticated, the served id, the decode check, the metrics bridge),
+# promote -- instead of restoring the primaries it stopped, and "done" means the
+# endpoint answers with the new package. A cutover that does not verify restores
+# the stopped primaries before the terminal line: the switcher's own rollback
+# cannot be relied on, because the primaries were already down when it ran. The
+# cutover only runs on a successful export; an export failure restores the
+# primaries as always. Environment set for the driver (PCIE_PERF_CHECK) reaches
+# the switcher.
 #
 # Usage: stop-and-export-glm53-hyperflare.sh VARIANT
+#        (EXPORT_WRAPPER, START_AFTER_EXPORT, PCIE_PERF_CHECK: set by
+#        launch-glm53-export.sh)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -201,13 +215,33 @@ main() {
   fi
 
   status "export starting (log $LOG)"
-  local rc=0
+  local rc=0 package
   # Through bash: the wrapper's exec bit is not part of the contract.
   VARIANT="$VARIANT" ROOT_HOST="$ROOT_HOST" bash "$EXPORT_WRAPPER" >>"$LOG" 2>&1 || rc=$?
+  package="$(sed -n 's/^PACKAGE OK: //p' "$LOG" | tail -1)"
+  if (( rc == 0 )) && [ -n "${START_AFTER_EXPORT:-}" ]; then
+    # The window's whole point: hand the GPUs straight to the successor instead of
+    # restoring the primaries this driver stopped. The switcher's transaction
+    # launches, accepts and only then promotes, so a "done" here means the endpoint
+    # answers with the new package. If the boot does not verify, restore what this
+    # driver stopped: the switcher's own rollback cannot be relied on, because the
+    # primaries were already down when it ran.
+    status "cutting over: ${START_AFTER_EXPORT##*/} start"
+    if bash "$START_AFTER_EXPORT" start >>"$LOG" 2>&1; then
+      status "done $package (serving via ${START_AFTER_EXPORT##*/})"
+      return 0
+    fi
+    status "the cutover did not verify; restoring the stopped primaries"
+    restore_primaries || restored=$?
+    if (( restored == 0 )); then
+      status "failed: exported $package, but the cutover failed (the old primaries are back)"
+    else
+      status "failed: exported $package, but the cutover failed and a stopped primary did not restart (the endpoint is down)"
+    fi
+    return 1
+  fi
   restore_primaries || restored=$?
   if (( rc == 0 )); then
-    local package
-    package="$(sed -n 's/^PACKAGE OK: //p' "$LOG" | tail -1)"
     if (( restored == 0 )); then
       status "done $package"
       return 0
