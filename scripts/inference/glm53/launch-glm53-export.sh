@@ -5,7 +5,10 @@
 # The driver runs the export wrapper and the variant table that sit beside it,
 # so it must never run as a lone copied file: on 2026-11-15 a lone /tmp copy
 # found a stale pre-variant wrapper there, stopped v16, and failed. This ships
-# `git archive HEAD` of this directory to $REMOTE_BASE/glm53-export-<sha>/
+# `git archive HEAD` of this directory, of ../shared and of machines/desktop/default.nix
+# (repo-relative: what the cutover's scripts source and what the workstation gate walks
+# up to find, so both resolve from the snapshot exactly as in a checkout; the first v18
+# window's cutover would have died on their absence) to $REMOTE_BASE/glm53-export-<sha>/
 # (immutable per commit; a re-launch at the same commit reuses it), starts the
 # driver from there under setsid with stdin detached, then waits for the
 # driver's preflight (variant, checkpoint, disk headroom — all checked before
@@ -97,8 +100,10 @@ main() {
   repo="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
   rel="$(git -C "$SCRIPT_DIR" rev-parse --show-prefix)"
   rel="${rel%/}"
-  if ! git -C "$repo" diff --quiet HEAD -- "$rel"; then
-    echo "error: $rel has uncommitted changes; the launcher ships HEAD, so commit first" >&2
+  # What ships: this directory, plus what its cutover scripts reach beyond it (see the header).
+  local shipped=("$rel" "${rel%/*}/shared" "machines/desktop/default.nix")
+  if ! git -C "$repo" diff --quiet HEAD -- "${shipped[@]}"; then
+    echo "error: ${shipped[*]} has uncommitted changes; the launcher ships HEAD, so commit first" >&2
     return 1
   fi
   sha="$(git -C "$repo" rev-parse --short=12 HEAD)"
@@ -113,7 +118,7 @@ main() {
     *) echo "error: could not ask $HOST for running drivers (exit $rc)" >&2; return 1 ;;
   esac
 
-  git -C "$repo" archive --format=tar HEAD "$rel" | remote "set -eu
+  git -C "$repo" archive --format=tar HEAD "${shipped[@]}" | remote "set -eu
     d='$dir'
     if [ -d \"\$d\" ]; then cat >/dev/null; else
       t=\$(mktemp -d \"\$d.XXXXXX\"); tar -x -C \"\$t\"; mv -T \"\$t\" \"\$d\"

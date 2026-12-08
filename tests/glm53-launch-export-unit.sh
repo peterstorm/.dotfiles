@@ -31,6 +31,11 @@ cp "$ROOT/$GLM53/launch-glm53-export.sh" "$ROOT/$GLM53/hyperflare-variants.sh" \
 # The exporter and the cutover switcher a launch names: committed files of the directory.
 printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/$GLM53/export-glm53-test.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/$GLM53/switch-glm53-test.sh"
+# What else ships with them: the shared libraries the cutover scripts source and the
+# machine file the workstation gate walks up to find (repo-relative, as in a checkout).
+mkdir -p "$REPO/scripts/inference/shared" "$REPO/machines/desktop"
+echo '# shared stub' > "$REPO/scripts/inference/shared/inference-api-key.sh"
+echo '{ gpuPowerLimitWatts = 400; }' > "$REPO/machines/desktop/default.nix"
 git -C "$REPO" init -q
 git -C "$REPO" -c user.name=t -c user.email=t@t add -A
 git -C "$REPO" -c user.name=t -c user.email=t@t commit -qm snapshot
@@ -140,6 +145,16 @@ check "uncommitted changes: refused" '[ "$result" = 1 ] && grep -q "uncommitted 
 check "uncommitted changes: desktop never contacted" '[ ! -f "$TMP/ssh-calls.txt" ]'
 git -C "$REPO" checkout -q -- "$GLM53/hyperflare-variants.sh"
 
+# What ships beyond the directory is HEAD's too: an edit to it is refused the same way.
+for shipped_path in machines/desktop/default.nix scripts/inference/shared/inference-api-key.sh; do
+  fresh
+  echo "# local edit" >> "$REPO/$shipped_path"
+  launch uncensored
+  check "uncommitted $shipped_path: refused, desktop never contacted" \
+    '[ "$result" = 1 ] && grep -q "uncommitted changes" <<<"$out" && [ ! -f "$TMP/ssh-calls.txt" ]'
+  git -C "$REPO" checkout -q -- "$shipped_path"
+done
+
 # --- refusals on desktop -------------------------------------------------------------
 
 fresh
@@ -170,6 +185,10 @@ check "the launcher returns while the driver is still running" \
 rm -f "$TMP/driver-seconds.txt"
 check "the snapshot is HEAD's glm53 directory, whole (variant table beside the driver)" \
   'diff -r "$SNAP/$GLM53" "$REPO/$GLM53" >/dev/null && [ -r "$SNAP/$GLM53/hyperflare-variants.sh" ]'
+# Regression, 2026-12-08: the first v18 window's cutover would have died from the snapshot,
+# which carried neither ../shared (sourced) nor the machine file (the workstation gate).
+check "the snapshot carries ../shared and the machine file, repo-relative" \
+  '[ -r "$SNAP/scripts/inference/shared/inference-api-key.sh" ] && [ -r "$SNAP/machines/desktop/default.nix" ]'
 check "the driver starts from the snapshot with the variant" \
   '[ "$(cat "$TMP/started.txt")" = "nohup bash $SNAP/$GLM53/stop-and-export-glm53-hyperflare.sh uncensored" ]'
 check "no half-extracted snapshot is left" '[ -z "$(find "$REMOTE" -maxdepth 1 -name "glm53-export-$SHA.*")" ]'

@@ -318,6 +318,18 @@ contains "$ROOT/k8s/argocd-homelab/artex/deployment.yaml" "value: $SERVED_MODEL"
 # --- monitoring: the bridge reads only series upstream Helios still exports ------------
 contains "$BRIDGE" 'flare_prefill_tokens_total'
 
+# --- the cutover runs from the launcher's snapshot ---------------------------------------
+# launch-glm53-export.sh ships the glm53 directory, ../shared and machines/desktop/default.nix
+# (what the workstation gate walks up to). The first v18 window's cutover would have died on
+# their absence, so nothing in the cutover chain may reach beyond that set.
+contains "$GLM/launch-glm53-export.sh" 'shipped=("$rel" "${rel%/*}/shared" "machines/desktop/default.nix")'
+contains "$WORKSTATION" 'machines/desktop/default.nix'
+for script in "$SWITCH" "$SWITCH_LIB" "$RUN" "$WORKSTATION" "$PINS" "$GLM/hyperflare-variants.sh"; do
+  if grep -E 'source "\$SCRIPT_DIR/\.\./' "$script" | grep -qv '\.\./shared/'; then
+    fail "${script#"$ROOT"/} sources outside glm53/ and ../shared/, which the launcher's snapshot does not ship"
+  fi
+done
+
 # --- runbook ---------------------------------------------------------------------------
 for fact in "$HFI" "$HFR" "$FI" "$HFI_STALE_LOCK" 'PR #55' 'PR #151' 'rowshard' 'baseline' \
             'V18_ROOT' 'NVMe' 'interactive' 'switch-primary.sh' 'probe-hyperflare-throughput.py' \

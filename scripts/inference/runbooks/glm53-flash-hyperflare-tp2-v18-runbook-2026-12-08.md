@@ -125,7 +125,9 @@ All three are part of the window. `EXPORT_WRAPPER_NAME` is required: the launche
 has no default exporter, because a bare launch on 2026-12-08 ran v16's exporter
 and had to be killed.
 
-The launcher ships the committed `glm53` directory to desktop, starts the
+The launcher ships the committed `glm53` directory — with `scripts/inference/shared`
+and `machines/desktop/default.nix`, which the cutover's scripts source and the
+workstation gate walks up to find — to desktop, starts the
 driver under setsid with stdin detached, and returns the preflight verdict.
 The driver stops the primaries (only containers named
 `glm53-flash-hyperflare-tp2-*`), waits for both GPUs to go idle, exports, then
