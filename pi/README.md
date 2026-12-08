@@ -190,28 +190,36 @@ after teardown are the SDK contract's subject, mirroring the reload carve-out).
 relay.nvim (`~/dev/nvim-plugins/relay.nvim`) ships a selection, or a basket of them, from
 Neovim into an agent that is already running. Claude Code is reached through tmux; Pi through
 this extension, so a Pi session is reachable from any terminal, not only tmux. On
-`session_start` in an interactive TUI session the extension serves
-`$XDG_RUNTIME_DIR/relay/pi-<pid>.sock` (mode `0600`) and writes `pi-<pid>.json` beside it
-with the session's pid, cwd, `/name` label and `$TMUX_PANE` — how Neovim finds the session
-matching its cwd. Print, json and rpc runs do not register. Both files are removed on
-`session_shutdown`, and the registration is rewritten when the session is renamed.
+`session_start` in an interactive TUI session the extension serves `pi-<pid>.sock` (mode
+`0600`) and writes `pi-<pid>.json` beside it with the session's pid, cwd, `/name` label and
+`$TMUX_PANE` — how Neovim finds the session matching its cwd. Both live in
+`$XDG_RUNTIME_DIR/relay`, or `$TMPDIR/relay-<uid>` (`/tmp/relay-<uid>`) when
+`XDG_RUNTIME_DIR` is unset or empty — the same rule relay.nvim's probe follows. Print, json
+and rpc runs do not register. Both files are removed on `session_shutdown`, and the
+registration is rewritten when the session is renamed (a failed rewrite is reported in a
+notice).
 
 Each connection carries one JSON request line and gets one response line (protocol v1, spec
 in relay.nvim's `docs/protocol.md`). A `draft` lands in the editor through
 `ctx.ui.pasteToEditor`, so you finish the question in Pi; a `submit` starts a turn when the
 session is idle and queues as `followUp` (or `steer`, when Neovim asks for it) behind a
-running one. A retried request id is answered from a 64-entry replay cache, not delivered
-twice.
+running one. The answers to the last 64 *delivered* request ids are kept, so a retried id is
+answered again rather than delivered twice. A refusal is not kept: nothing was delivered, so
+a retry with the same id is tried afresh.
 
 Trust boundary: whoever can write the socket can prompt this agent, so the extension refuses
 to serve (and says so in a notice) unless the directory is owned by this user with no group or
-other access. Requests are capped at 1 MiB.
+other access. A request line is capped at 1 MiB.
 
-The pure half — parsing, delivery planning, response encoding, the replay cache, paths and the
-registration record — is `protocol.ts`; `server.ts` is the socket server with delivery as a
-port; `index.ts` is the lifecycle. Contracts: `protocol.test.ts` (with seeded property checks),
-`server.test.ts` (the real socket with a fake session) and `index.test.ts` (the lifecycle
-against a stub Pi API in a temporary runtime directory).
+The pure half is `protocol.ts`: parsing, delivery planning, response encoding, the replay
+decision (`admit`, `settle`) and cache, paths and the registration record. `server.ts` is the
+socket server with delivery as a port; `index.ts` is the lifecycle, one `State` union
+(off, starting, serving). Contracts: `protocol.test.ts` (seeded property checks, and the wire
+fixtures in `fixtures/protocol-v1.json`, a byte-identical copy of relay.nvim's
+`tests/fixtures/protocol-v1.json`), `server.test.ts` (the real socket with a fake session) and
+`index.test.ts` (the lifecycle against a stub Pi API in a temporary runtime directory). From
+the relay.nvim side, `RELAY_PI_EXTENSION=<this dir> nvim -l tests/run.lua conformance` drives
+this server with the real Neovim adapter.
 
 ## Local AI Workstation
 

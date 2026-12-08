@@ -101,6 +101,55 @@ describe("relay server", () => {
 		expect(answer).toMatchObject({ ok: false, error: { kind: "too-large" } });
 	});
 
+	it("delivers a retried id again after a failure, rather than replaying the failure", async () => {
+		const seen: string[] = [];
+		let ready = false;
+		server = await startRelayServer(socketPath, (r) => {
+			seen.push(r.id);
+			return ready ? { ok: true, value: null } : { ok: false, error: { kind: "delivery-failed", message: "no active session" } };
+		});
+		expect(JSON.parse(await exchange(request("retry")))).toMatchObject({ ok: false });
+		ready = true;
+		expect(await exchange(request("retry"))).toBe('{"v":1,"id":"retry","ok":true}\n');
+		expect(seen).toEqual(["retry", "retry"]);
+	});
+
+	it("answers the first line and ignores bytes after its newline", async () => {
+		const fake = recording();
+		server = await startRelayServer(socketPath, fake.port);
+		const answer = await exchange(`${request("first")}${request("second")}trailing garbage`);
+		expect(answer).toBe('{"v":1,"id":"first","ok":true}\n');
+		expect(fake.seen.map((r) => r.id as string)).toEqual(["first"]);
+	});
+
+	it("drops a client that says nothing", async () => {
+		server = await startRelayServer(socketPath, recording().port, { idleMs: 50 });
+		const closed = await new Promise<string>((resolve) => {
+			const socket = connect(socketPath);
+			let received = "";
+			socket.on("data", (c) => (received += c.toString()));
+			socket.on("close", () => resolve(received));
+		});
+		expect(closed).toBe("");
+	});
+
+	it("refuses a request that crosses the limit only across several chunks", async () => {
+		const fake = recording();
+		server = await startRelayServer(socketPath, fake.port);
+		const chunk = Buffer.alloc(256 * 1024, 0x61);
+		const answer = await new Promise<string>((resolve, reject) => {
+			const socket = connect(socketPath, () => {
+				for (let i = 0; i < 5; i++) socket.write(chunk); // 1.25 MiB, no newline
+			});
+			let received = "";
+			socket.on("data", (c) => (received += c.toString()));
+			socket.on("end", () => resolve(received));
+			socket.on("error", (e: NodeJS.ErrnoException) => (e.code === "EPIPE" || e.code === "ECONNRESET" ? resolve(received) : reject(e)));
+		});
+		expect(JSON.parse(answer)).toMatchObject({ id: null, ok: false, error: { kind: "too-large" } });
+		expect(fake.seen).toHaveLength(0);
+	});
+
 	it("turns a throwing session into a delivery-failed answer", async () => {
 		server = await startRelayServer(socketPath, () => {
 			throw new Error("editor unavailable");
@@ -117,6 +166,17 @@ describe("relay server", () => {
 		writeFileSync(socketPath, "stale");
 		server = await startRelayServer(socketPath, recording().port);
 		expect(await exchange(request("s"))).toContain('"ok":true');
+	});
+
+	it("does not replay a thrown failure either", async () => {
+		let calls = 0;
+		server = await startRelayServer(socketPath, () => {
+			calls++;
+			throw new Error("editor unavailable");
+		});
+		await exchange(request("t"));
+		await exchange(request("t"));
+		expect(calls).toBe(2);
 	});
 
 	it("removes its socket on close", async () => {

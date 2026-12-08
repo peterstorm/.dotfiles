@@ -17,7 +17,7 @@ export type Delivery = "draft" | "submit";
 export type Urgency = "followUp" | "steer";
 
 const REQUEST_ID: unique symbol = Symbol("RequestId");
-/** A request id as Neovim minted it; only parseRequest produces one. */
+/** A request id as Neovim minted it: 1–200 characters. Only `requestId` makes one. */
 export type RequestId = string & { readonly [REQUEST_ID]: true };
 
 export type RelayRequest = Readonly<{
@@ -27,13 +27,19 @@ export type RelayRequest = Readonly<{
 	text: string;
 }>;
 
-export type Rejection =
+/** Why a request line was refused before anything was delivered. */
+export type ParseRejection =
 	| Readonly<{ kind: "malformed"; message: string }>
-	| Readonly<{ kind: "too-large"; message: string }>
-	| Readonly<{ kind: "delivery-failed"; message: string }>;
+	| Readonly<{ kind: "too-large"; message: string }>;
+
+/** Why a parsed request could not be delivered to the session. */
+export type DeliveryFailure = Readonly<{ kind: "delivery-failed"; message: string }>;
+
+/** Every refusal a response can carry. */
+export type Rejection = ParseRejection | DeliveryFailure;
 
 /** A request that could not be parsed, with its id when the line got that far. */
-export type ParseFailure = Readonly<{ id: RequestId | null; rejection: Rejection }>;
+export type ParseFailure = Readonly<{ id: RequestId | null; rejection: ParseRejection }>;
 
 /** What to do with a request in this session's current state. */
 export type Action =
@@ -54,13 +60,14 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 const isDelivery = (value: unknown): value is Delivery => value === "draft" || value === "submit";
 const isUrgency = (value: unknown): value is Urgency => value === "followUp" || value === "steer";
 
-const parseId = (value: unknown): RequestId | null =>
+/** The one constructor of a RequestId: a string of 1–MAX_ID_LENGTH characters, else null. */
+export const requestId = (value: unknown): RequestId | null =>
 	typeof value === "string" && value.length > 0 && value.length <= MAX_ID_LENGTH ? (value as RequestId) : null;
 
 const malformed = (id: RequestId | null, message: string): Result<never, ParseFailure> =>
 	err({ id, rejection: { kind: "malformed", message } });
 
-export const tooLarge = (): Rejection => ({ kind: "too-large", message: `request exceeds ${MAX_REQUEST_BYTES} bytes` });
+export const tooLarge = (): ParseRejection => ({ kind: "too-large", message: `request exceeds ${MAX_REQUEST_BYTES} bytes` });
 
 export const parseRequest = (line: string): Result<RelayRequest, ParseFailure> => {
 	if (Buffer.byteLength(line, "utf8") > MAX_REQUEST_BYTES) return err({ id: null, rejection: tooLarge() });
@@ -71,7 +78,7 @@ export const parseRequest = (line: string): Result<RelayRequest, ParseFailure> =
 		return malformed(null, "not JSON");
 	}
 	if (!isRecord(raw)) return malformed(null, "not a JSON object");
-	const id = parseId(raw.id);
+	const id = requestId(raw.id);
 	if (raw.v !== PROTOCOL_VERSION) return malformed(id, `unsupported protocol version ${JSON.stringify(raw.v)}`);
 	if (id === null) return malformed(null, `id must be a string of 1-${MAX_ID_LENGTH} characters`);
 	if (!isDelivery(raw.delivery)) return malformed(id, "delivery must be draft or submit");
@@ -101,7 +108,7 @@ export const encodeResponse = (id: RequestId | null, outcome: Result<null, Rejec
 			: { v: PROTOCOL_VERSION, id, ok: false, error: outcome.error },
 	);
 
-/** Encoded responses by request id, oldest first, at most `capacity` of them. */
+/** Encoded responses to delivered requests by id, oldest first, at most `capacity` of them. */
 export type ReplayCache = ReadonlyMap<RequestId, string>;
 
 export const remember = (
@@ -120,9 +127,35 @@ export const remember = (
 	return next;
 };
 
-export type RelayPaths = Readonly<{ dir: string; socket: string; registration: string }>;
+/** What to do with one request line, given what has been delivered before. */
+export type Admission =
+	| Readonly<{ kind: "refuse"; response: string }> // unparseable: answer, deliver nothing
+	| Readonly<{ kind: "replay"; response: string }> // delivered before: the same answer again
+	| Readonly<{ kind: "deliver"; request: RelayRequest }>; // first sight, or every earlier try failed
 
-/** Same rule as relay.nvim's probe.registry_dir: $XDG_RUNTIME_DIR/relay, else $TMPDIR/relay-<uid>. */
+export const admit = (cache: ReplayCache, line: string): Admission => {
+	const parsed = parseRequest(line);
+	if (!parsed.ok) return { kind: "refuse", response: encodeResponse(parsed.error.id, err(parsed.error.rejection)) };
+	const earlier = cache.get(parsed.value.id);
+	return earlier !== undefined ? { kind: "replay", response: earlier } : { kind: "deliver", request: parsed.value };
+};
+
+/** The answer to a delivery attempt, and the cache after it. Only a delivery is remembered:
+ * a failure delivered nothing, so a retry with the same id must try again, not replay it. */
+export const settle = (
+	cache: ReplayCache,
+	id: RequestId,
+	outcome: Result<null, DeliveryFailure>,
+): Readonly<{ cache: ReplayCache; response: string }> => {
+	const response = encodeResponse(id, outcome);
+	return { cache: outcome.ok ? remember(cache, id, response) : cache, response };
+};
+
+/** Where one Pi process serves and registers; `pid` is the process both file names carry. */
+export type RelayPaths = Readonly<{ pid: number; dir: string; socket: string; registration: string }>;
+
+/** Same rule as relay.nvim's probe.registry_dir: $XDG_RUNTIME_DIR/relay, else
+ * $TMPDIR/relay-<uid>, else /tmp/relay-<uid>. */
 export const relayPaths = (
 	env: Readonly<{ XDG_RUNTIME_DIR?: string; TMPDIR?: string }>,
 	uid: number,
@@ -131,7 +164,7 @@ export const relayPaths = (
 	const runtime = env.XDG_RUNTIME_DIR;
 	const tmp = env.TMPDIR !== undefined && env.TMPDIR !== "" ? env.TMPDIR.replace(/\/+$/, "") : "/tmp";
 	const dir = runtime !== undefined && runtime !== "" ? `${runtime}/relay` : `${tmp}/relay-${uid}`;
-	return { dir, socket: `${dir}/pi-${pid}.sock`, registration: `${dir}/pi-${pid}.json` };
+	return { pid, dir, socket: `${dir}/pi-${pid}.sock`, registration: `${dir}/pi-${pid}.json` };
 };
 
 export type Registration = Readonly<{
@@ -146,14 +179,13 @@ export type Registration = Readonly<{
 
 export const registrationOf = (
 	paths: RelayPaths,
-	pid: number,
 	cwd: string,
 	label: string | undefined,
 	tmuxPane: string | undefined,
 ): Registration => ({
 	v: PROTOCOL_VERSION,
 	agent: "pi",
-	pid,
+	pid: paths.pid,
 	cwd,
 	socket: paths.socket,
 	...(label !== undefined && label !== "" ? { label } : {}),

@@ -1,13 +1,11 @@
 -- relay.nvim: ship selections into a running Claude Code or Pi session.
--- Local checkout while it is developed; skipped on machines that do not have it.
-local dir = vim.fn.expand("~/dev/nvim-plugins/relay.nvim")
-
+-- `dev = true`: the checkout at ~/dev/nvim-plugins/relay.nvim where one exists, otherwise
+-- cloned from GitHub (see `dev` in config/lazy.lua). Pi's half is pi/extensions/nvim-relay.
 return {
   {
-    dir = dir,
-    name = "relay.nvim",
+    "peterstorm/relay.nvim",
+    dev = true,
     main = "relay",
-    cond = vim.uv.fs_stat(dir) ~= nil,
     event = "VeryLazy",
     opts = {},
   },

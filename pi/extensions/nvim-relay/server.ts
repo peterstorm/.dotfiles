@@ -1,26 +1,33 @@
 /**
  * The nvim-relay socket server: one request line in, one response line out, per connection.
- * Delivery is a port, so tests drive the real socket with a fake session.
+ * The replay decision is pure (protocol.ts: admit, settle); delivery is a port, so tests drive
+ * the real socket with a fake session.
  */
 import { chmodSync, unlinkSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import type { Result } from "../model-routing/policy";
 import { errorMessage } from "../model-routing/served";
 import {
+	admit,
+	assertNever,
 	encodeResponse,
 	MAX_REQUEST_BYTES,
-	parseRequest,
-	remember,
+	settle,
 	tooLarge,
+	type DeliveryFailure,
 	type RelayRequest,
-	type Rejection,
 	type ReplayCache,
 } from "./protocol";
 
 /** Hands a parsed request to the session. Synchronous: Pi queues the work itself. */
-export type DeliverPort = (request: RelayRequest) => Result<null, Rejection>;
+export type DeliverPort = (request: RelayRequest) => Result<null, DeliveryFailure>;
 
 export type RelayServer = Readonly<{ close: () => Promise<void> }>;
+
+export type ServerOptions = Readonly<{
+	/** A client that sends nothing for this long is dropped. */
+	idleMs?: number;
+}>;
 
 const IDLE_CLIENT_MS = 5_000;
 
@@ -32,28 +39,37 @@ export const unlinkIfPresent = (path: string): void => {
 	}
 };
 
-export const startRelayServer = async (socketPath: string, deliver: DeliverPort): Promise<RelayServer> => {
+export const startRelayServer = async (
+	socketPath: string,
+	deliver: DeliverPort,
+	options: ServerOptions = {},
+): Promise<RelayServer> => {
 	let replay: ReplayCache = new Map();
 
 	const answer = (line: string): string => {
-		const parsed = parseRequest(line);
-		if (!parsed.ok) return encodeResponse(parsed.error.id, { ok: false, error: parsed.error.rejection });
-		const request = parsed.value;
-		const earlier = replay.get(request.id);
-		if (earlier !== undefined) return earlier; // a retried request is answered, not delivered twice
-		let outcome: Result<null, Rejection>;
-		try {
-			outcome = deliver(request);
-		} catch (error) {
-			outcome = { ok: false, error: { kind: "delivery-failed", message: errorMessage(error) } };
+		const admission = admit(replay, line);
+		switch (admission.kind) {
+			case "refuse":
+			case "replay":
+				return admission.response;
+			case "deliver": {
+				let outcome: Result<null, DeliveryFailure>;
+				try {
+					outcome = deliver(admission.request);
+				} catch (error) {
+					outcome = { ok: false, error: { kind: "delivery-failed", message: errorMessage(error) } };
+				}
+				const settled = settle(replay, admission.request.id, outcome);
+				replay = settled.cache;
+				return settled.response;
+			}
+			default:
+				return assertNever(admission);
 		}
-		const response = encodeResponse(request.id, outcome);
-		replay = remember(replay, request.id, response);
-		return response;
 	};
 
 	const serve = (socket: Socket): void => {
-		socket.setTimeout(IDLE_CLIENT_MS, () => socket.destroy());
+		socket.setTimeout(options.idleMs ?? IDLE_CLIENT_MS, () => socket.destroy());
 		const chunks: Buffer[] = [];
 		let size = 0;
 		let done = false;
@@ -69,7 +85,7 @@ export const startRelayServer = async (socketPath: string, deliver: DeliverPort)
 				return;
 			}
 			if (newline === -1) return;
-			done = true;
+			done = true; // one request per connection: bytes after the newline are ignored
 			socket.end(`${answer(Buffer.concat(chunks).toString("utf8"))}\n`);
 		});
 		socket.on("error", () => socket.destroy());
@@ -88,10 +104,17 @@ export const startRelayServer = async (socketPath: string, deliver: DeliverPort)
 	chmodSync(socketPath, 0o600);
 
 	return {
+		// Stop listening first, so a failed unlink never leaves an untracked server running.
 		close: () =>
-			new Promise<void>((resolve) => {
-				server.close(() => resolve());
-				unlinkIfPresent(socketPath);
+			new Promise<void>((resolve, reject) => {
+				server.close(() => {
+					try {
+						unlinkIfPresent(socketPath);
+						resolve();
+					} catch (error) {
+						reject(error);
+					}
+				});
 			}),
 	};
 };
