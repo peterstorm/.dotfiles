@@ -2,6 +2,7 @@ keys:
   - &peterstorm age1a6sl06c8qhe39d6ss2fvvh37uq74vdakur3dx2f7708u9tlkxf8q4zjk9l
   - &hansen142 age19sy7rulauhrkn2snk9g52cazt0ujs2ux9pf0k85r9p4mhwa3jqrsa7326q
   - &homelab age1p6c59j97s0nf6enr4fmwnhwn508s92eyvwtc2wmd24wkpecr3drshgt0n2
+  - &desktop age1kscfqtzmh6tw6khvc8ed04culjvvemd5j5x77hwdp4wqa3yqhu0sekx5t4
 creation_rules:
   # Company-laptop Cloudflare credentials never need to be decrypted on homelab.
   - path_regex: secrets/users/hansen142/cloudflare-access\.yaml$
@@ -27,6 +28,13 @@ creation_rules:
       - *peterstorm
       - *hansen142
       - *homelab
+  # Desktop host secrets - include the desktop age key (/var/lib/sops-nix/keys.txt on the desktop)
+  - path_regex: secrets/hosts/desktop/.*\.(yaml|json|env|ini)$
+    key_groups:
+    - age:
+      - *peterstorm
+      - *hansen142
+      - *desktop
   # Host-specific secrets
   - path_regex: secrets/hosts/.*/.*\.(yaml|json|env|ini)$
     key_groups:
