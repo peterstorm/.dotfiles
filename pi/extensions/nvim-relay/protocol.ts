@@ -167,6 +167,18 @@ export const relayPaths = (
 	return { pid, dir, socket: `${dir}/pi-${pid}.sock`, registration: `${dir}/pi-${pid}.json` };
 };
 
+/** Whether a directory with this owner and mode is private to `uid`: the registry holds the
+ * socket that prompts this agent and the replies it wrote, so no one else may reach in. */
+export const privateDir = (
+	dir: string,
+	stat: Readonly<{ uid: number; mode: number }>,
+	uid: number | undefined,
+): Result<null, string> => {
+	if (uid !== undefined && stat.uid !== uid) return err(`${dir} is owned by uid ${stat.uid}, not ${uid}`);
+	if ((stat.mode & 0o077) !== 0) return err(`${dir} is accessible to other users (mode ${(stat.mode & 0o777).toString(8)})`);
+	return ok(null);
+};
+
 export type Registration = Readonly<{
 	v: typeof PROTOCOL_VERSION;
 	agent: "pi";

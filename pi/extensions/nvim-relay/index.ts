@@ -7,6 +7,10 @@
  * XDG_RUNTIME_DIR is unset. A draft lands in the editor (pasteToEditor); a submit starts a
  * turn, or queues as followUp/steer behind a running one. Both files go on session_shutdown.
  *
+ * Replies (relay.nvim docs/replies.md): when a run settles, its final answer is written to
+ * replies/ beside the registration, so Neovim can show it next to the code. Nothing is written
+ * unless a Neovim is listening.
+ *
  * Trust boundary: whoever can write the socket can prompt this agent. The directory must be
  * owned by this user with no group/other access, or the extension refuses to serve.
  */
@@ -14,28 +18,21 @@ import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Result } from "../model-routing/policy";
 import { errorMessage } from "../model-routing/served";
-import { assertNever, planDelivery, registrationOf, relayPaths, type RelayPaths } from "./protocol";
+import { assertNever, planDelivery, privateDir, registrationOf, relayPaths, type RelayPaths } from "./protocol";
+import { buildReply, lastTurn } from "./replies";
+import { publish } from "./reply-store";
 import { startRelayServer, unlinkIfPresent, type DeliverPort, type RelayServer } from "./server";
 
+/** A run's answer, held from agent_end until the run settles (after any retry or compaction). */
+type PendingAnswer = Readonly<{ at: number; text: string; prompt?: string }>;
+
 /** The extension's whole lifecycle. A session is known before the server listens, so a
- * request arriving during start-up is delivered, not refused. */
+ * request arriving during start-up is delivered, not refused. Only a serving session can hold
+ * an answer waiting to be published. */
 type State =
 	| Readonly<{ kind: "off" }>
 	| Readonly<{ kind: "starting"; session: ExtensionContext; paths: RelayPaths }>
-	| Readonly<{ kind: "serving"; session: ExtensionContext; paths: RelayPaths; server: RelayServer }>;
-
-/** Whether a directory with this owner and mode keeps the socket private to `uid`. */
-export const privateDir = (
-	dir: string,
-	stat: Readonly<{ uid: number; mode: number }>,
-	uid: number | undefined,
-): Result<null, string> => {
-	if (uid !== undefined && stat.uid !== uid) return { ok: false, error: `${dir} is owned by uid ${stat.uid}, not ${uid}` };
-	if ((stat.mode & 0o077) !== 0) {
-		return { ok: false, error: `${dir} is accessible to other users (mode ${(stat.mode & 0o777).toString(8)})` };
-	}
-	return { ok: true, value: null };
-};
+	| Readonly<{ kind: "serving"; session: ExtensionContext; paths: RelayPaths; server: RelayServer; pending?: PendingAnswer }>;
 
 /** The directory is private to this user, creating it if needed. */
 const ensurePrivateDir = (dir: string): Result<null, string> => {
@@ -164,4 +161,38 @@ export default function nvimRelay(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", stop);
+
+	// A run can end more than once before it settles (a retry, a compaction that continues):
+	// each end replaces the pending answer, and the settle publishes the last one, once.
+	pi.on("agent_end", (event) => {
+		if (state.kind !== "serving") return;
+		const turn = lastTurn(event.messages);
+		if (turn.text === undefined) return;
+		const pending: PendingAnswer = { at: Date.now(), text: turn.text, ...(turn.prompt === undefined ? {} : { prompt: turn.prompt }) };
+		state = { ...state, pending };
+	});
+
+	pi.on("agent_settled", (event, ctx) => {
+		if (state.kind !== "serving" || state.pending === undefined) return;
+		const { pending, ...settled } = state;
+		state = settled;
+		const tmuxPane = process.env.TMUX_PANE;
+		const reply = buildReply({
+			agent: "pi",
+			session: `pi-${settled.paths.pid}`,
+			at: pending.at,
+			cwd: ctx.cwd,
+			socket: settled.paths.socket,
+			text: pending.text,
+			...(pending.prompt === undefined ? {} : { prompt: pending.prompt }),
+			...(tmuxPane !== undefined && /^%\d+$/.test(tmuxPane) ? { tmuxPane } : {}),
+			...(event.aborted ? { aborted: true } : {}),
+		});
+		try {
+			const published = reply.ok ? publish(settled.paths.dir, reply.value) : reply;
+			if (!published.ok) ctx.ui.notify(`nvim-relay could not publish the reply: ${published.error.message}`, "warning");
+		} catch (error) {
+			ctx.ui.notify(`nvim-relay could not publish the reply: ${errorMessage(error)}`, "warning");
+		}
+	});
 }

@@ -1,11 +1,12 @@
 // The extension shell against a stub Pi API: lifecycle, registration, and the session port.
 import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import nvimRelay, { privateDir, sessionDelivery, STATUS_KEY, STATUS_MS } from "./index";
+import nvimRelay, { sessionDelivery, STATUS_KEY, STATUS_MS } from "./index";
+import { privateDir } from "./protocol";
 import { recordSends, relayRequest } from "./test-support";
 
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
@@ -69,8 +70,8 @@ function harness(options: CtxOptions & Readonly<{ name?: string }> = {}) {
 	} as unknown as ExtensionAPI;
 	const main = session(options);
 	nvimRelay(pi);
-	const fire = async (event: string, ctx: ExtensionContext = main.ctx) => {
-		await handlers.get(event)?.({ type: event }, ctx);
+	const fire = async (event: string, ctx: ExtensionContext = main.ctx, payload: object = {}) => {
+		await handlers.get(event)?.({ type: event, ...payload }, ctx);
 	};
 	return { ...main, fire, sent: sends.sent, rename: (n: string) => (name = n) };
 }
@@ -231,6 +232,106 @@ describe("nvim-relay extension", () => {
 		expect(h.notices).toHaveLength(1);
 		expect(h.notices[0]).toContain("nvim-relay disabled");
 		expect(existsSync(registrationPath())).toBe(false);
+		await h.fire("session_shutdown");
+	});
+});
+
+describe("nvim-relay replies", () => {
+	const repliesDir = () => join(relayDir(), "replies");
+	const published = (): Array<Record<string, unknown>> =>
+		existsSync(repliesDir())
+			? readdirSync(repliesDir())
+					.sort()
+					.map((f) => JSON.parse(readFileSync(join(repliesDir(), f), "utf8")))
+			: [];
+	const listen = () =>
+		writeFileSync(join(relayDir(), "nvim-1.json"), JSON.stringify({ v: 1, agent: "nvim", pid: process.pid, cwd: "/p" }));
+	const run = (answer: string, question = "Explain this") => ({
+		messages: [
+			{ role: "user", content: [{ type: "text", text: question }], timestamp: 1 },
+			{ role: "assistant", content: [{ type: "text", text: answer }] },
+		],
+	});
+
+	it("publishes a settled run's answer, with its question, for the listening Neovim", async () => {
+		const h = harness();
+		await h.fire("session_start");
+		listen();
+		await h.fire("agent_end", h.ctx, run("It parses the header."));
+		expect(published()).toEqual([]); // not before the run settles
+		await h.fire("agent_settled", h.ctx, { aborted: false });
+		const [reply] = published();
+		expect(reply).toMatchObject({
+			v: 1,
+			agent: "pi",
+			session: `pi-${process.pid}`,
+			cwd: "/home/u/proj",
+			socket: socketPath(),
+			tmuxPane: "%7",
+			prompt: "Explain this",
+			text: "It parses the header.",
+		});
+		expect(reply?.aborted).toBeUndefined();
+		expect(h.notices).toEqual([]);
+		await h.fire("session_shutdown");
+	});
+
+	it("writes nothing when no Neovim is listening", async () => {
+		const h = harness();
+		await h.fire("session_start");
+		await h.fire("agent_end", h.ctx, run("a"));
+		await h.fire("agent_settled", h.ctx, { aborted: false });
+		expect(existsSync(repliesDir())).toBe(false);
+		expect(h.notices).toEqual([]);
+		await h.fire("session_shutdown");
+	});
+
+	it("publishes a retried run once, with its last answer", async () => {
+		const h = harness();
+		await h.fire("session_start");
+		listen();
+		await h.fire("agent_end", h.ctx, run("first try"));
+		await h.fire("agent_end", h.ctx, run("after the retry"));
+		await h.fire("agent_settled", h.ctx, { aborted: false });
+		await h.fire("agent_settled", h.ctx, { aborted: false });
+		expect(published()).toHaveLength(1);
+		expect(published()[0]).toMatchObject({ text: "after the retry" });
+		await h.fire("session_shutdown");
+	});
+
+	it("marks an interrupted run", async () => {
+		const h = harness();
+		await h.fire("session_start");
+		listen();
+		await h.fire("agent_end", h.ctx, run("half an answer"));
+		await h.fire("agent_settled", h.ctx, { aborted: true });
+		expect(published()[0]).toMatchObject({ aborted: true, text: "half an answer" });
+		await h.fire("session_shutdown");
+	});
+
+	it("publishes nothing for a run with no text, or for a session it does not serve", async () => {
+		const h = harness();
+		await h.fire("session_start");
+		listen();
+		await h.fire("agent_end", h.ctx, { messages: [{ role: "assistant", content: [{ type: "toolCall" }] }] });
+		await h.fire("agent_settled", h.ctx, { aborted: false });
+		await h.fire("session_shutdown");
+		await h.fire("agent_end", h.ctx, run("after shutdown"));
+		await h.fire("agent_settled", h.ctx, { aborted: false });
+		expect(published()).toEqual([]);
+	});
+
+	it("says so, and keeps serving, when the reply cannot be written", async () => {
+		const h = harness();
+		await h.fire("session_start");
+		listen();
+		mkdirSync(repliesDir(), { mode: 0o755 });
+		chmodSync(repliesDir(), 0o755);
+		await h.fire("agent_end", h.ctx, run("a"));
+		await h.fire("agent_settled", h.ctx, { aborted: false });
+		expect(h.notices).toHaveLength(1);
+		expect(h.notices[0]).toContain("could not publish the reply");
+		expect(JSON.parse(await ask(draft("still-serving")))).toEqual({ v: 1, id: "still-serving", ok: true });
 		await h.fire("session_shutdown");
 	});
 });
