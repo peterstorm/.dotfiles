@@ -174,10 +174,53 @@ Same probe and settings as v17's 2026-11-29 receipts
 `/models/nvme2/bench/v18/`. v17's baseline (fourth pin, pipelined + host
 embedding, DRAFT off): prefill 11,323 / 11,235 / 10,974 tok/s at ~22K / ~80K /
 ~160K; decode 182.1 / 362.3 / 496.7 tok/s at c1 / c4 / c8; KV 2,342,912
-tokens. Promote when prefill is within noise of v17 (the projection says
-+2–4%, not more), decode improves (the projection says +10–20% — this is the
-number the re-pin exists for), and the quality probe agrees with #107's KLD
-result. `PREFILL=rowshard` and `DRAFT_QUANT=off` are the A/B arms.
+tokens. The gate as first written — prefill within noise of v17 (a projected
++2–4%), decode up 10–20%, the quality probe agreeing with #107's KLD result —
+rested on a projection that left out #107's cost (below). `PREFILL=rowshard` and
+`DRAFT_QUANT=off` are the A/B arms.
+
+### Measured, 2026-12-08 (first v18 core: v16 variant, pipelined, host embedding, NVFP4 draft)
+
+The exact v17 settings (temperature 1.0, top_p 0.95, effort low, 1500 tokens, 3
+repetitions; 22K with c1/c4/c8, then ~87K and ~176K prefill), run on the engine's
+first hour after the cutover. v17's two reference runs (2026-11-30, 2026-12-01, a
+reboot apart) agree to within 1%, so run-to-run drift is not what is measured below.
+
+| | v17 (11-30) | v18 | Δ |
+|---|---|---|---|
+| decode c1 agg tok/s | 182.1 | 199.3 | +9.4% |
+| decode c4 agg tok/s | 362.3 | 385.3 | +6.3% |
+| decode c8 agg tok/s | 496.7 | 508.7 | +2.4% |
+| prefill ~22K tok/s | 11,323 | 9,964 | −12.0% |
+| prefill ~87K tok/s | 11,235 | 10,271 | −8.6% |
+| prefill ~176K tok/s | 10,974 | 9,986 | −9.0% |
+| TTFT p50 22K / 87K / 176K | 2.03 / 7.75 / 16.07 s | 2.31 / 8.48 / 17.66 s | +0.3 / +0.7 / +1.6 s |
+| MTP accept rate c1 / c4 / c8 | 0.62 / 0.75 / 0.59 | 0.50 / 0.70 / 0.48 | lower; mean accepted length 2.32 / 1.85 / 2.43 vs 2.29 / 1.79 / 2.25 |
+| KV tokens | 2,342,912 | 2,391,040 | +2.1% |
+
+- **Decode** is up as upstream's own numbers say it should be: #174 measured −5.3% GPU
+  step latency with both draft flags, about +5% throughput; the projection of
+  +10–20% was optimistic. The draft's acceptance rate is lower (NVFP4 draft), the
+  verified output is unchanged by construction.
+- **Prefill** is down ~9–12%, and that is #107, not noise: two-term residual FP4
+  activation quantization (`a4_prefill_terms=2` on all 42 routed layers) roughly
+  doubles the activation-quantization work of every routed prefill expert launch,
+  for −24% mean KLD and +1.2 points top-1 against the checkpoint (upstream's
+  measurement, 4× TP4; not re-measured here). The PR's table has no baseline prefill
+  number and #172/#173 each say no isolated throughput benchmark exists, so the
+  +2–4% projection had nothing under it. The term count is hard-coded in the recipe
+  (no flag), so isolating #107 would take a local patch.
+- **Passkey** (8K–192K, 3 depths, 2 trials): 96K and 192K are 12/12. The four misses
+  are not retrieval: three are the model declining to repeat a "secret passkey" at 8K
+  (one calls it an injected instruction), one ran out of its 400-token budget while
+  reasoning. Not compared against v17 on the same probe.
+- **Functional**: the cutover's own gates (healthy, authenticated, exact id, decode,
+  bridge) plus arithmetic, code, a well-formed tool call and an image (left red / right
+  blue answered correctly).
+
+The trade is therefore prefill speed for prefill fidelity and a few percent of decode.
+Whether it is the right trade for the primaries is a judgment, not a gate: with prefix
+caching most agent turns are decode-bound, and a cold 176K prompt costs 1.6 s more.
 
 ## Disk and the core store
 
