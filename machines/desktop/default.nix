@@ -171,15 +171,14 @@ in
       ATTR{link/l1_aspm}="0"
   '';
 
-  # Home-manager is NOT folded into this system closure. It is applied
-  # standalone with `./hm-apply.sh desktop`, exactly like the laptops.
-  #
-  # (It used to be a NixOS module here so the offline USB install landed a
-  # driveable user with no network on first boot. The box now has WiFi and the
-  # dotfiles checked out, so that coupling is gone — the desktop's standalone HM
-  # config lives in flake.nix as `homeManagerConfigurations.desktop`, a subset
-  # of the laptop roles without the homelab/sops/obsidian ones that need an age
-  # key.)
+  # Home-manager IS folded into this system closure: the roles in flake.nix's
+  # `hmUsers` are integrated via `home-manager.users` (lib/user.nix), so one
+  # atomic `nixos-rebuild switch` applies the home profile (xmonad, nvim,
+  # secrets, ...) together with the system — no window where the two layers
+  # can disagree. `./hm-apply.sh desktop` is the same command: on NixOS hosts
+  # it delegates to `./system-apply.sh`. The standalone
+  # `homeManagerConfigurations` outputs cover non-NixOS hosts only (the work
+  # Mac; there is no `homeManagerConfigurations.desktop`).
 
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
