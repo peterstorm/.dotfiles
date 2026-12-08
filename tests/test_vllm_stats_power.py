@@ -150,18 +150,25 @@ class PageSectionTest(unittest.TestCase):
     def test_chart_with_nothing_recent_says_so(self):
         self.assertIn("No power samples", heatmap.power_chart([power_row(0, 1, 1)], 10 * 86400, "t"))
 
-    def test_section_shows_kwh_and_tokens_per_kwh(self):
+    def test_tokens_per_kwh_uses_only_the_window_power_tracking_covers(self):
         end = int(time.time())
-        power_rows = [power_row(end - 600, 500, 2000), power_row(end, 500, 2000)]  # 1 kWh in 7 days
-        stats = [{"ts": end - 300, "generation": 2_000_000.0, "model": "m"}]
-        section = heatmap.power_section(power_rows, stats)
-        self.assertIn("1.0 kWh", section)
-        self.assertIn("Generated tokens per kWh", section)
-        self.assertNotIn("n/a", section)
+        stats = [{"ts": end - 300, "generation": 2_000_000.0, "model": "m"},
+                 {"ts": end - 20 * 86400, "generation": 900_000_000.0, "model": "m"}]  # before tracking began
+        power_rows = [power_row(end - 2 * 86400, 500, 100), power_row(end - 600, 500, 2000), power_row(end, 500, 2000)]
+        value, note = heatmap.tokens_per_kwh(power_rows, stats)
+        self.assertEqual(value, heatmap.fmt(2_000_000 / 1.5))  # 3 x 500 Wh in the tracked window; the 900M older tokens are excluded
+        self.assertIn("days", note)
+
+    def test_tokens_per_kwh_waits_for_a_day_of_tracking(self):
+        end = int(time.time())
+        value, _ = heatmap.tokens_per_kwh([power_row(end - 900, 0.2, 248), power_row(end, 0.2, 248)],
+                                          [{"ts": end, "generation": 2_000_000.0, "model": "m"}])
+        self.assertEqual(value, "collecting")
 
     def test_tokens_per_kwh_is_not_available_without_tokens(self):
         end = int(time.time())
-        self.assertIn("n/a", heatmap.power_section([power_row(end, 500, 2000)], []))
+        value, _ = heatmap.tokens_per_kwh([power_row(end - 2 * 86400, 500, 100), power_row(end, 500, 2000)], [])
+        self.assertEqual(value, "n/a")
 
     def test_render_includes_the_section_only_when_given_power_rows(self):
         end = int(time.time())

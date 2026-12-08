@@ -946,6 +946,29 @@ def power_bar_rows(days):
     )
 
 
+MIN_TRACKED_SECS = 24 * 60 * 60
+
+
+def tokens_per_kwh(power_rows, rows):
+    """Generated tokens per kWh over the window both ledgers cover (at most 7 days).
+
+    The token ledger is far older than the power ledger, so dividing a week of tokens by
+    a few hours of energy would overstate the ratio. The window therefore starts where
+    power tracking began, and nothing is shown until a day is covered.
+    """
+    end_ts = power_rows[-1]["ts"]
+    tracked_from = power_rows[0]["ts"] - power_rows[0]["interval"]
+    window = min(7 * 86400, end_ts - tracked_from)
+    if window < MIN_TRACKED_SECS:
+        return "collecting", "needs 24 h of power tracking"
+    since = end_ts - window
+    kwh = power_kwh(power_rows, since)
+    generated = sum(row["generation"] for row in rows if row["ts"] > since)
+    if kwh <= 0 or generated <= 0:
+        return "n/a", f"no tokens or energy in the last {window / 86400:.1f} days"
+    return fmt(generated / kwh), f"last {window / 86400:.1f} days, all models"
+
+
 def power_section(power_rows, rows):
     if not power_rows:
         return ""
@@ -953,15 +976,14 @@ def power_section(power_rows, rows):
     latest = power_rows[-1]
     day, week, month = (power_kwh(power_rows, end_ts - n * 86400) for n in (1, 7, 30))
     lifetime = sum(row["wh"] for row in power_rows) / 1000
-    generated_7d = sum(row["generation"] for row in rows if row["ts"] > end_ts - 7 * 86400)
-    per_kwh = f"{fmt(generated_7d / week)}" if week > 0 and generated_7d > 0 else "n/a"
+    per_kwh, per_kwh_note = tokens_per_kwh(power_rows, rows)
     age_min = max(0, (dt.datetime.now().timestamp() - latest["ts"]) / 60)
     cards = [
         (f'{latest["sample"]:.0f} W', "Last sample", f"{age_min:.0f} min ago"),
         (f"{day:.2f} kWh", "Energy · 24 h", f"≈ ${day * DEFAULT_TARIFF:.2f} at ${DEFAULT_TARIFF:.2f}/kWh"),
         (f"{week:.1f} kWh", "Energy · 7 days", f"≈ ${week * DEFAULT_TARIFF:.2f}"),
         (f"{month:.1f} kWh", "Energy · 30 days", f"≈ ${month * DEFAULT_TARIFF:.2f}"),
-        (per_kwh, "Generated tokens per kWh", "last 7 days, all models"),
+        (per_kwh, "Generated tokens per kWh", per_kwh_note),
         (f"{lifetime:.1f} kWh", "Energy · since tracking", "wall socket, whole machine"),
     ]
     grid = "".join(
