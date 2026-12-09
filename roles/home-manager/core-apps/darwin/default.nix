@@ -204,7 +204,10 @@ in
         source ${config.sops.templates."db-env".path}
         source ${config.sops.templates."vllm-env".path}
 
-        # GitHub token for Maven/GitHub Packages authentication
+        # GitHub credentials for Maven/GitHub Packages authentication. Set both:
+        # project .mvn/settings.xml files read GITHUB_ACTOR and GITHUB_TOKEN as a
+        # pair, and Loom's Maven runner refuses to start when only one is set.
+        export GITHUB_ACTOR=peterstorm-oi-flex
         export GITHUB_TOKEN=$(gh auth token 2>/dev/null)
 
         seal() {
