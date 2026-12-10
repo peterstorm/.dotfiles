@@ -15,21 +15,20 @@ display manager, but does **not** activate the gaming packages or VM map limit.
 Switching back to `multi-user.target` closes the graphical session; stop games
 first. Don't run inference workloads on the same GPUs while playing.
 
-Boot default: the unattended boot entry stays **headless**. A
-`--specialisation graphical` apply rewrites `/boot/loader/loader.conf`'s
-`default` to the graphical entry, so the default is pinned by the persistent
-EFI variable instead (`bootctl set-default`, set 2026-10-17) — the EFI variable
-takes precedence over loader.conf and survives rebuilds and specialisation
-switches. It names one generation's entry file, so `system-apply.sh` moves it
-to each new generation's headless entry after a successful switch
-(`scripts/boot-pin-entry.sh` picks the entry and the apply re-reads the
-variable to prove the move landed): without that the desktop kept booting
-generation 73 after 74 was applied (2026-10-22), and booted 75 over 76-78 from
-2026-11-08 (the ds4-native metrics bridge disappeared from Grafana and the
-stats ledger until 79 was applied on 2026-11-12). A pin that cannot be moved
-now fails the apply instead of only warning. A manual
-`switch-to-configuration` must re-pin by hand.
-Selecting **NixOS (graphical)** at the boot menu is per-boot only.
+Boot default: the unattended boot is always the **newest generation's headless
+entry**, whatever was applied last and however (`system-apply.sh`, plain
+`nixos-rebuild`, a manual `switch-to-configuration boot`, or a
+`--specialisation graphical` apply, which on its own would make the graphical
+entry the default). `machines/desktop/boot-default.nix` enforces it from the
+bootloader installer (`scripts/boot-default-headless.sh` rewrites
+`/boot/loader/loader.conf`'s `default` and removes any EFI
+`LoaderEntryDefault`), and again once per boot. Selecting **NixOS (graphical)**
+or an older generation in the boot menu is per-boot only, and so is `d` in the
+menu: it is undone on the boot it causes. Don't use `bootctl set-default`; it
+names one generation's entry file and outranks loader.conf, which is how the
+desktop booted 73 over 74 (2026-10-22), 75 over 76-78 (2026-11-08..12) and
+91 over 92 (2026-12-08, where 91 hung mounting the removed ZFS datasets) while
+an EFI pin was the mechanism.
 
 ## Steam games
 

@@ -1,17 +1,12 @@
 #!/bin/sh
 # Print the filename of the headless systemd-boot entry for a NixOS generation.
 #
-# `bootctl set-default` (or pressing `d` in the boot menu) writes the
-# persistent EFI variable LoaderEntryDefault, which outranks loader.conf. The
-# variable names ONE generation's entry file, so every apply that keeps the
-# unattended default headless must re-point it at the new generation. Left
-# alone, the machine keeps booting the generation it was pinned on: desktop
-# booted generation 75 over 76-78 from 2026-11-08 until 2026-11-12, which
-# silently removed the ds4-native metrics bridge from the running system.
-#
-# Selection lives here, apart from system-apply.sh, so it can be exercised
-# against fixture entry directories — the graphical specialisation's entries
-# share the same version string, and a wrong pick silently changes what boots.
+# The unattended boot is the newest generation's headless entry. Entry files
+# are named by hash and the graphical specialisation's entries share the same
+# version string, so picking the headless one is a decision of its own, and a
+# wrong pick silently changes what boots. It lives here, apart from its caller
+# (scripts/boot-default-headless.sh), so tests/boot-default-headless-contract.sh can
+# exercise it against fixture entry directories.
 #
 #   boot-pin-entry.sh GENERATION [ENTRY_DIR]
 #
@@ -37,9 +32,11 @@ esac
 
 for entry in "$dir"/*.conf; do
   [ -f "$entry" ] || continue
-  title=$(sed -n 's/^title //p' "$entry" | head -n 1)
+  # First match only, without `| head`: under pipefail (the Nix-packaged copy)
+  # an early-closing head can SIGPIPE sed and fail the whole selection.
+  title=$(sed -n '/^title /{s///p;q;}' "$entry")
   [ "$title" = "NixOS" ] || continue
-  version=$(sed -n 's/^version //p' "$entry" | head -n 1)
+  version=$(sed -n '/^version /{s///p;q;}' "$entry")
   case "$version" in
     "Generation $gen "*) basename "$entry"; exit 0 ;;
   esac
