@@ -23,7 +23,30 @@ const data = {
     { d: '2026-12-01', u: [[2, 50, 20, 1]], a: [20, 50, 600] },
     { d: '2026-12-08', u: [[1, 10, 30, 1]], a: [30, 10, 900] },
   ],
-  energy: { since: '2026-12-01', kwhByDay: { '2026-12-01': 1.5, '2026-12-08': 0.5 } },
+  energy: {
+    since: '2026-12-01',
+    kwhByDay: { '2026-12-01': 1.5, '2026-12-08': 0.5 },
+    // generating [kWh, secs, tokens], idle [kWh, secs], off [kWh, secs]; each day's states add up to its kWh
+    splitByDay: {
+      '2026-12-01': { generating: [0.5, 1800, 15], idle: [0.9, 20000], off: [0.1, 50000] },
+      '2026-12-08': { generating: [0.3, 900, 30], idle: [0.2, 3600], off: [0, 0] },
+    },
+  },
+};
+
+const PRICING = [
+  { id: 'cheap', label: 'Cheap · P', input: 1e-7, output: 1e-6, cache_read: 1e-8 },
+  { id: 'dear', label: 'Dear · Q', input: 4e-6, output: 2e-5, cache_read: 4e-7 },
+];
+const settings = { pricing: PRICING, tariff: 0.3, cacheHit: 0.5 };
+const close = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), `${a} ≈ ${b}`);
+
+/** Seeded PRNG (mulberry32), so a property failure replays exactly. */
+const rng = (seed) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
 test('date helpers are DST-safe and exact', () => {
@@ -142,6 +165,80 @@ test('calendar: 53 whole weeks ending this week, future days excluded, levels 0.
   assert.equal(cells.find((c) => c.d === '2026-12-08').level >= 1, true);
   assert.equal(cells.find((c) => c.d === '2026-12-09').level, -1);
   assert.ok(cells.every((c) => c.level >= -1 && c.level <= 4));
+});
+
+test('calendar counts generated tokens, not prompt tokens', () => {
+  const cells = C.calendarCells(data, '2026-12-08');
+  assert.equal(cells.find((c) => c.d === '2026-12-08').gen, 30); // the day's u is [model, prompt 10, gen 30, req 1]
+  assert.equal(cells.find((c) => c.d === '2026-12-01').gen, 20);
+});
+
+test('efficiency: a metered range puts tokens per kWh against hosted prices, the machine and everyday units', () => {
+  const e = C.efficiency(data, '2026-12-01', '2026-12-08', settings);
+  assert.equal(e.kind, 'measured');
+  assert.deepEqual(e.cover, { from: '2026-12-01', to: '2026-12-08', days: 8, partial: false });
+  assert.equal(e.kwh, 2);
+  assert.equal(e.gen, 50);
+  close(e.perKwh, 25);
+  close(e.whPerThousand, 40_000); // 2 kWh for 50 tokens
+  close(e.powerCost, 0.6);
+  close(e.powerPerMillion, 12_000);
+  close(e.generating.perKwh, 45 / 0.8);
+  close(e.generating.watts, (0.8 * 3.6e6) / 2700);
+  close(e.idle.watts, (1.1 * 3.6e6) / 23600);
+  close(e.idle.costPerDay, (e.idle.watts * 24 / 1000) * 0.3);
+  assert.deepEqual(e.cloud.map((r) => r.id), ['dear', 'cheap']); // most expensive first
+  close(e.cloud[0].cost, C.costEstimate(60, 50, PRICING[1], 0.5).total);
+});
+
+test('efficiency: a range that starts before metering compares only the metered days', () => {
+  const e = C.efficiency(data, '2026-11-01', '2026-12-08', settings);
+  assert.deepEqual(e.cover, { from: '2026-12-01', to: '2026-12-08', days: 8, partial: true });
+  assert.equal(e.gen, 50); // November's 1000 tokens had no metered energy, so they stay out of the ratio
+});
+
+test('efficiency: each shortfall of data is its own case, never a misleading number', () => {
+  assert.equal(C.efficiency(data, '2026-11-01', '2026-11-30', settings).kind, 'unmetered');
+  assert.equal(C.efficiency({ ...data, energy: { since: null, kwhByDay: {}, splitByDay: {} } }, '2026-12-01', '2026-12-08', settings).kind, 'unmetered');
+  const short = C.efficiency(data, '2026-12-01', '2026-12-01', settings);
+  assert.deepEqual([short.kind, short.cover.days], ['too-short', 1]);
+  const quiet = C.efficiency(data, '2026-12-02', '2026-12-07', settings);
+  assert.deepEqual([quiet.kind, quiet.kwh], ['no-tokens', 0]);
+});
+
+test('efficiency without a tariff has no ratio rather than an infinite one', () => {
+  const e = C.efficiency(data, '2026-12-01', '2026-12-08', { ...settings, tariff: 0 });
+  assert.ok(e.cloud.every((r) => r.ratio === null));
+});
+
+test('property: the energy split partitions the energy of any range', () => {
+  const days = Object.keys(data.energy.kwhByDay).concat(['2026-11-30', '2026-12-05', '2026-12-31']).sort();
+  for (const a of days) for (const b of days) {
+    if (a > b) continue;
+    const split = C.energySplit(data, a, b);
+    close(split.generating.kwh + split.idle.kwh + split.off.kwh, C.energyRange(data, a, b));
+  }
+});
+
+test('property: cloud ratios scale inversely with the tariff and agree with the cost ordering', () => {
+  const next = rng(20261210);
+  for (let i = 0; i < 300; i++) {
+    const tariff = 0.01 + next();
+    const cacheHit = next();
+    const pricing = Array.from({ length: 1 + Math.floor(next() * 5) }, (_, k) => {
+      const input = next() * 1e-5;
+      return { id: `p${k}`, label: `P${k}`, input, output: input * (1 + next() * 9), cache_read: input * next() };
+    });
+    const e = C.efficiency(data, '2026-12-01', '2026-12-08', { pricing, tariff, cacheHit });
+    const doubled = C.efficiency(data, '2026-12-01', '2026-12-08', { pricing, tariff: tariff * 2, cacheHit });
+    e.cloud.forEach((r, k) => {
+      close(r.ratio * e.powerCost, r.cost); // a ratio is the hosted cost in units of the power bill
+      close(doubled.cloud[k].ratio, r.ratio / 2); // dearer power, smaller advantage, exactly in proportion
+      assert.equal(r.ratio >= 1, r.cost >= e.powerCost);
+      if (k > 0) assert.ok(e.cloud[k - 1].cost >= r.cost);
+    });
+    close(doubled.perKwh, e.perKwh); // the tariff prices energy, it does not change it
+  }
 });
 
 test('formatters', () => {

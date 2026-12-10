@@ -205,10 +205,72 @@ const StatsCore = (() => {
   /** Relative change as a signed percent, or null when there is nothing to compare against. */
   const change = (cur, prev) => (prev > 0 ? ((cur - prev) / prev) * 100 : null);
 
+  // ---- energy in perspective ------------------------------------------------------
+  /** Fewer metered days than this and one odd day (a reload, a benchmark) decides the figure. */
+  const MIN_METERED_DAYS = 2;
+
+  /** The days of [start, end] the power ledger covers: {from, to, days, partial}, or null when it covers none. */
+  function energyCoverage(data, start, end) {
+    const since = data.energy.since;
+    if (since == null || since > end) return null;
+    const from = since > start ? since : start;
+    return { from, to: end, days: daysBetween(from, end) + 1, partial: from > start };
+  }
+
+  /** The range's energy split by what the machine was doing. The three states partition energyRange. */
+  function energySplit(data, start, end) {
+    const out = { generating: { kwh: 0, secs: 0, tokens: 0 }, idle: { kwh: 0, secs: 0 }, off: { kwh: 0, secs: 0 } };
+    for (const [day, s] of Object.entries(data.energy.splitByDay || {})) {
+      if (day < start || day > end) continue;
+      out.generating.kwh += s.generating[0]; out.generating.secs += s.generating[1]; out.generating.tokens += s.generating[2];
+      out.idle.kwh += s.idle[0]; out.idle.secs += s.idle[1];
+      out.off.kwh += s.off[0]; out.off.secs += s.off[1];
+    }
+    return out;
+  }
+
+  const avgWatts = (kwh, secs) => (secs > 0 && kwh > 0 ? (kwh * 3.6e6) / secs : null);
+
+  /**
+   * What a range's tokens per kWh means, measured three ways: against hosted APIs (what the same work
+   * would have cost there, next to what the power cost), against the machine itself (energy spent
+   * generating vs idle vs off) and in everyday units (Wh per 1,000 tokens, power cost per million).
+   *
+   * Tagged by what the ledgers can support:
+   *   unmetered   power metering had not begun by the end of the range
+   *   too-short   fewer than MIN_METERED_DAYS metered days in the range
+   *   no-tokens   metered energy, but nothing generated
+   *   measured    the full picture, over the metered days only (work and energy cover the same days)
+   */
+  function efficiency(data, start, end, { pricing, tariff, cacheHit }) {
+    const cover = energyCoverage(data, start, end);
+    if (!cover) return { kind: 'unmetered', since: data.energy.since };
+    if (cover.days < MIN_METERED_DAYS) return { kind: 'too-short', since: data.energy.since, cover };
+    const kwh = energyRange(data, cover.from, cover.to);
+    const work = sumRange(data, cover.from, cover.to);
+    if (!(kwh > 0) || !(work.gen > 0)) return { kind: 'no-tokens', cover, kwh };
+    const powerCost = kwh * tariff;
+    const split = energySplit(data, cover.from, cover.to);
+    const idleWatts = avgWatts(split.idle.kwh, split.idle.secs);
+    const ratio = (cost) => (powerCost > 0 ? cost / powerCost : null);
+    return {
+      kind: 'measured', cover, kwh, gen: work.gen, prompt: work.prompt, tariff, powerCost,
+      perKwh: work.gen / kwh,
+      whPerThousand: (kwh * 1e6) / work.gen,
+      powerPerMillion: (powerCost / work.gen) * 1e6,
+      generating: { ...split.generating, perKwh: perKwh(split.generating.tokens, split.generating.kwh), watts: avgWatts(split.generating.kwh, split.generating.secs) },
+      idle: { ...split.idle, watts: idleWatts, costPerDay: idleWatts == null ? null : (idleWatts * 24 / 1000) * tariff },
+      off: split.off,
+      cloud: pricing
+        .map((p) => { const cost = costEstimate(work.prompt, work.gen, p, cacheHit).total; return { id: p.id, label: p.label, cost, ratio: ratio(cost) }; })
+        .sort((a, b) => b.cost - a.cost),
+    };
+  }
+
   // ---- calendar ------------------------------------------------------------------
   /** 53 weeks x 7 days ending at the week containing `today`, with a 0..4 intensity per day. */
   function calendarCells(data, today) {
-    const gen = new Map(data.days.map((d) => [d.d, d.u.reduce((s, u) => s + u[1], 0)]));
+    const gen = new Map(data.days.map((d) => [d.d, d.u.reduce((s, u) => s + u[2], 0)])); // u = [model, prompt, gen, req]
     const todayDow = new Date(toUtc(today)).getUTCDay();
     const lastSat = addDays(today, 6 - todayDow);
     const first = addDays(lastSat, -(53 * 7 - 1));
@@ -252,6 +314,7 @@ const StatsCore = (() => {
     SPEC, defaultSpec, resolvePeriod, latestMonthWithTraffic,
     sumRange, energyRange, buckets, costEstimate, modelBreakdown,
     niceScale, perKwh, activeHourRate, change, calendarCells,
+    MIN_METERED_DAYS, energyCoverage, energySplit, efficiency,
     fmt: { compact, kwh, usd, percent, ago },
   };
 })();

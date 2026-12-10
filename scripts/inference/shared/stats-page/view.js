@@ -60,12 +60,11 @@
     const pricing = data.pricing.find((p) => p.id === state.pricingId) || data.pricing[0];
     const cost = C.costEstimate(range.prompt, range.gen, pricing, state.cacheHit);
     const kwh = C.energyRange(data, period.start, period.dataEnd);
-    const since = data.energy.since;
-    const tracked = since != null && since <= period.dataEnd;
-    const coveredFrom = tracked ? (since > period.start ? since : period.start) : null;
-    const coveredDays = tracked ? C.daysBetween(coveredFrom, period.dataEnd) + 1 : 0;
-    const coveredGen = tracked ? C.sumRange(data, coveredFrom, period.dataEnd).gen : 0;
-    return { today, period, range, prev, pricing, cost, kwh, since, tracked, coveredDays, coveredGen,
+    const settings = { pricing: data.pricing, tariff: data.tariff, cacheHit: state.cacheHit };
+    const eff = C.efficiency(data, period.start, period.dataEnd, settings);
+    const prevEff = period.prev ? C.efficiency(data, period.prev.start, period.prev.end, settings) : null;
+    return { today, period, range, prev, pricing, cost, kwh, eff, prevEff,
+      since: data.energy.since, metered: C.energyCoverage(data, period.start, period.dataEnd) != null,
       hasTraffic: range.gen + range.prompt + range.req > 0 };
   }
 
@@ -75,6 +74,7 @@
     el.top = h('header', { class: 'top' });
     el.summary = h('section', { id: 'summary', 'aria-label': 'Summary' });
     el.activity = h('section', { id: 'activity', 'aria-labelledby': 'activity-h' });
+    el.efficiency = h('section', { id: 'efficiency', 'aria-labelledby': 'efficiency-h' });
     el.modelsHead = h('div', { class: 'head' });
     el.table = h('div', { class: 'panel table-wrap' });
     el.idle = h('div', { class: 'idle' });
@@ -87,9 +87,10 @@
       h('p', {}, h('b', { text: 'Families and builds. ' }), 'Each served build is recorded under its own name (-v10, -v11.1, …). The page groups them into a family; open a row to see its builds. A build with no traffic in the chosen period is folded away. Rows from before model tracking began are one aggregate that cannot be split by model.'),
       h('p', {}, h('b', { text: 'Energy ' }), 'comes from the Shelly plug the workstation is plugged into: whole machine, at the wall. The plug keeps no history, only a lifetime counter, so each 15-minute row is the counter delta and the kWh is exact even across downtime. Raw rows: ', h('code', { text: '/var/lib/vllm-stats/power.csv' }), '.'),
       h('p', {}, h('b', { text: 'Cloud equivalent ' }), 'prices the same tokens at a hosted API’s list price (', data.pricingSource, ', ', data.pricingAsOf, '), with the cache-hit share you choose. It is a what-if, not a bill.'),
-      h('p', {}, h('b', { text: 'Tokens per kWh ' }), 'divides generated tokens by wall-socket energy over the days power was tracked, idle time included.'),
+      h('p', {}, h('b', { text: 'Tokens per kWh ' }), 'divides generated tokens by wall-socket energy over the days power was metered, idle time included. Prompt tokens are not counted, though prefill shares the same energy.'),
+      h('p', {}, h('b', { text: 'Energy in perspective ' }), 'compares that figure three ways. Against hosted APIs: what the same prompts and outputs would have cost there, next to what the electricity cost; that is power only, not the hardware or its wear. Against the machine: each 15-minute power reading is matched to the token windows it overlaps, so energy splits into generating, on without tokens (idle, loading a model, restarting) and off. Tokens per kWh while generating is what the hardware does when busy; the blended figure approaches it as idle time shrinks.'),
       h('p', { text: `Ledger rebuilt ${new Date(data.generatedTs * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}; it refreshes every 15 minutes.` }));
-    put(app, el.top, h('main', {}, el.summary, el.activity, el.models, el.now, el.year, about));
+    put(app, el.top, h('main', {}, el.summary, el.activity, el.efficiency, el.models, el.now, el.year, about));
   }
 
   // ---- top bar ---------------------------------------------------------------------
@@ -98,8 +99,9 @@
   function renderTop(c) {
     const { period, today } = c;
     const thisMonth = C.monthOf(today);
+    // [label, short label for phones, spec]: five presets fit one row at 390 px only when short
     const presets = [
-      ['This month', thisMonth], ['Last month', C.addMonths(thisMonth, -1)], ['30 days', '30d'], ['This year', today.slice(0, 4)], ['All time', 'all'],
+      ['This month', 'Month', thisMonth], ['Last month', 'Last', C.addMonths(thisMonth, -1)], ['30 days', '30 d', '30d'], ['This year', 'Year', today.slice(0, 4)], ['All time', 'All', 'all'],
     ];
     const canNext = period.nextSpec != null && (period.kind === 'month' ? period.nextSpec <= thisMonth : Number(period.nextSpec) <= Number(today.slice(0, 4)));
     const canPrev = period.prevSpec != null && (period.kind === 'month' ? period.prevSpec >= C.monthOf(data.firstDay) : Number(period.prevSpec) >= Number(data.firstDay.slice(0, 4)));
@@ -126,35 +128,142 @@
           h('span', { class: 'label', 'aria-live': 'polite', text: period.label }),
           h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Next period', disabled: !canNext, 'data-fk': 'next', onclick: () => go(period.nextSpec) }, arrow(1))),
         h('div', { class: 'seg', role: 'group', 'aria-label': 'Quick periods' },
-          presets.map(([label, spec]) => h('button', { type: 'button', 'aria-pressed': String(period.spec === spec), 'data-fk': `p-${spec}`, onclick: () => go(spec), text: label }))))));
+          presets.map(([label, short, spec]) => h('button', { type: 'button', 'aria-pressed': String(period.spec === spec), 'aria-label': label, 'data-fk': `p-${spec}`, onclick: () => go(spec) },
+            h('span', { class: 'hide-sm', text: label }), h('span', { class: 'show-sm', 'aria-hidden': 'true', text: short })))))));
     document.title = `${period.label} · Local inference`;
   }
 
   // ---- summary ---------------------------------------------------------------------
-  const delta = (cur, prev, label) => {
+  /** A change against the comparison period. Volume is neither good nor bad, so it stays neutral;
+   * only a figure where higher is better (efficiency) gets the good/bad colour. */
+  const delta = (cur, prev, label, higherIsBetter = false) => {
     const v = prev ? C.change(cur, prev) : null;
     if (v == null) return null;
-    return h('span', {}, h('span', { class: `delta ${v >= 0 ? 'up' : 'down'}`, text: C.fmt.percent(v) }), ` vs ${label}`);
+    const tone = higherIsBetter ? (v >= 0 ? ' up' : ' down') : '';
+    return h('span', {}, h('span', { class: `delta${tone}`, text: C.fmt.percent(v) }), ` vs ${label}`);
   };
 
+  const shortLabel = (label) => label.split(' · ')[0];
+
+  function perKwhMetric(c, metric, vs) {
+    const e = c.eff;
+    if (e.kind === 'measured') {
+      const trend = c.prevEff && c.prevEff.kind === 'measured' ? delta(e.perKwh, c.prevEff.perKwh, vs, true) : null;
+      return metric('Tokens per kWh', C.fmt.compact(e.perKwh), '', [
+        h('span', { class: 'note-line', text: `${C.fmt.usd(e.powerPerMillion)} power per 1M` }),
+        trend ? h('span', { class: 'note-line' }, trend) : e.cover.partial ? h('span', { class: 'note-line', text: `since ${C.shortDay(e.cover.from)}` }) : null]);
+    }
+    const why = { unmetered: 'needs power data', 'too-short': `needs ${C.MIN_METERED_DAYS} days of power data`, 'no-tokens': 'nothing generated while metered' }[e.kind];
+    return metric('Tokens per kWh', '—', '', why, true);
+  }
+
   function renderSummary(c) {
-    const { period, range, prev, cost, kwh, pricing, tariff = data.tariff } = c;
+    const { period, range, prev, cost, kwh, pricing } = c;
+    const tariff = data.tariff;
     const vs = period.prev ? period.prev.label : '';
-    const energyKnown = c.tracked && kwh > 0;
-    const perKwh = c.tracked && c.coveredDays >= 2 && kwh > 0 ? C.perKwh(c.coveredGen, kwh) : null;
     const metric = (label, value, unit, note, empty) => h('div', { class: `metric${empty ? ' na' : ''}` },
       h('dt', { text: label }), h('dd', {}, h('span', { class: 'value' }, value, unit ? h('small', { text: ` ${unit}` }) : null), h('span', { class: 'note' }, note)));
     put(el.summary, h('dl', { class: 'metrics' },
       metric('Generated', C.fmt.compact(range.gen), 'tokens', delta(range.gen, prev && prev.gen, vs) || (period.kind === 'all' ? 'output tokens' : ' ')),
       metric('Prompt', C.fmt.compact(range.prompt), 'tokens', delta(range.prompt, prev && prev.prompt, vs) || (period.kind === 'all' ? 'input tokens' : ' ')),
       metric('Requests', C.fmt.compact(range.req), '', delta(range.req, prev && prev.req, vs) || (period.kind === 'all' ? 'completed' : ' ')),
-      energyKnown
+      c.metered && kwh > 0
         ? metric('Energy', C.fmt.kwh(kwh), 'kWh', `≈ ${C.fmt.usd(kwh * tariff)} at $${tariff.toFixed(2)}/kWh`)
-        : metric('Energy', '—', '', c.since ? (c.tracked ? 'no energy recorded' : `tracking began ${C.shortDay(c.since)}`) : 'power tracking not started', true),
-      perKwh != null
-        ? metric('Tokens per kWh', C.fmt.compact(perKwh), '', c.since > period.start ? `since ${C.shortDay(c.since)}` : 'generated, wall-socket')
-        : metric('Tokens per kWh', '—', '', c.tracked ? 'needs 2 days of power data' : 'needs power data', true),
-      metric('Cloud equivalent', C.fmt.usd(cost.total), '', `${pricing.label.split(' · ')[0]}, ${Math.round(state.cacheHit * 100)}% cached`, !c.hasTraffic)));
+        : metric('Energy', '—', '', c.since ? (c.metered ? 'no energy recorded' : `metering began ${C.shortDay(c.since)}`) : 'power metering not started', true),
+      perKwhMetric(c, metric, vs),
+      metric('Cloud equivalent', C.fmt.usd(cost.total), '', `${shortLabel(pricing.label)}, ${Math.round(state.cacheHit * 100)}% cached`, !c.hasTraffic)));
+  }
+
+  // ---- energy in perspective ---------------------------------------------------------------------
+  const share = (part, whole) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
+  const hours = (secs) => (secs >= 36000 ? `${Math.round(secs / 3600)} h` : `${(secs / 3600).toFixed(1)} h`);
+  const times = (x) => `${x >= 10 ? Math.round(x) : x.toFixed(1)}×`;
+
+  /** Hosted prices span two orders of magnitude, so bars are log-scaled, with the floor an octave under the cheapest. */
+  const logScale = (values) => {
+    const lo = Math.min(...values) / 2;
+    const hi = Math.max(...values);
+    return (v) => (hi > lo ? (Math.log(v / lo) / Math.log(hi / lo)) * 100 : 100);
+  };
+
+  function renderEfficiency(c) {
+    const { eff: e, period } = c;
+    const head = (sub) => h('div', { class: 'head' }, h('div', {}, h('h2', { id: 'efficiency-h', text: 'Energy in perspective' }), h('p', { class: 'sub', text: sub })));
+    if (e.kind !== 'measured') {
+      const why = {
+        unmetered: e.since ? `Power metering began ${C.shortDay(e.since)} ${e.since.slice(0, 4)}, after this period.` : 'Power metering has not started.',
+        'too-short': `This period has ${e.cover?.days} day of power data; the comparison needs ${C.MIN_METERED_DAYS}.`,
+        'no-tokens': `${C.fmt.kwh(e.kwh ?? 0)} kWh metered and no tokens generated, so all of it was overhead.`,
+      }[e.kind];
+      put(el.efficiency, head(period.label), h('div', { class: 'panel empty' }, h('strong', { text: 'Nothing to put in perspective yet' }), h('span', { text: why })));
+      return;
+    }
+
+    const selected = e.cloud.find((r) => r.id === state.pricingId) || e.cloud[0];
+    const overhead = e.idle.kwh + e.off.kwh;
+    const overheadShare = share(overhead, e.kwh);
+    const b = (text) => h('b', { text });
+    const verdict = selected.ratio == null ? null : selected.ratio >= 1
+      ? [`For the same work, ${shortLabel(selected.label)} would have charged `, b(C.fmt.usd(selected.cost)), `, ${times(selected.ratio)} what the electricity cost.`]
+      : [`${shortLabel(selected.label)} would have done the same work for `, b(C.fmt.usd(selected.cost)), `, less than the ${C.fmt.usd(e.powerCost)} the electricity cost.`];
+    const lead = h('p', { class: 'lead' },
+      b(`${C.fmt.compact(e.perKwh)} tokens per kWh`), ' comes to ', b(`${C.fmt.usd(e.powerPerMillion)} of electricity per million generated tokens`),
+      ` (${e.whPerThousand.toFixed(1)} Wh per 1,000). `, verdict,
+      overheadShare >= 40 && e.generating.perKwh
+        ? [` ${overheadShare}% of the energy went to time without tokens; while generating, the machine made `, b(`${C.fmt.compact(e.generating.perKwh)} tokens per kWh`), '.']
+        : null);
+
+    // Against hosted APIs: every price for the same work, with the electricity as the reference row and line
+    const pos = logScale([...e.cloud.map((r) => r.cost), e.powerCost].filter((v) => v > 0));
+    const mark = e.powerCost > 0 ? pos(e.powerCost) : null;
+    const track = (value, fillClass) => h('span', { class: 'track', 'aria-hidden': 'true' },
+      h('span', { class: `fill ${fillClass}`, style: `width:${value > 0 ? pos(value) : 0}%` }),
+      mark == null ? null : h('span', { class: 'mark', style: `left:${mark}%` }));
+    const powerRow = h('li', {}, h('div', { class: 'cloud-row power' },
+      h('span', { class: 'cloud-name' }, 'Your electricity', h('span', { class: 'provider', text: `${C.fmt.kwh(e.kwh)} kWh` })),
+      track(e.powerCost, 'is-power'), h('span', { class: 'cost num', text: C.fmt.usd(e.powerCost) }), h('span', { class: 'ratio', text: 'reference' })));
+    const rows = [];
+    let powerPlaced = false;
+    for (const r of e.cloud) {
+      if (!powerPlaced && r.cost < e.powerCost) { rows.push(powerRow); powerPlaced = true; }
+      const cheaper = r.ratio != null && r.ratio < 1;
+      const [name, provider] = r.label.split(' · ');
+      rows.push(h('li', {}, h('button', { class: 'cloud-row', type: 'button', 'aria-pressed': String(r.id === selected.id), 'data-fk': `cloud-${r.id}`,
+        'aria-label': `${r.label}: ${C.fmt.usd(r.cost)}, ${r.ratio == null ? '' : cheaper ? `${times(1 / r.ratio)} less than the electricity` : `${times(r.ratio)} the electricity`}. Price the page against it.`,
+        onclick: () => { state.pricingId = r.id; update(['summary', 'efficiency', 'models', 'models-head']); } },
+      h('span', { class: 'cloud-name' }, name, provider ? h('span', { class: 'provider', text: provider }) : null),
+      track(r.cost, r.id === selected.id ? 'is-selected' : ''), h('span', { class: 'cost num', text: C.fmt.usd(r.cost) }),
+      h('span', { class: `ratio num ${cheaper ? 'bad' : 'good'}`, text: r.ratio == null ? '' : cheaper ? `power ${times(1 / r.ratio)} more` : `${times(r.ratio)} power` }))));
+    }
+    if (!powerPlaced) rows.push(powerRow);
+
+    const cloudPanel = h('div', { class: 'panel chart-card' },
+      h('div', { class: 'mini-head' }, h('h3', { text: 'Against hosted APIs' }), h('span', { class: 'unit', text: `same prompts and outputs · ${Math.round(state.cacheHit * 100)}% cached input` })),
+      h('ul', { class: 'cloud-list' }, rows),
+      h('p', { class: 'fine', text: 'Log scale; the orange line is your electricity. Power only: the hardware, its wear and your time are not in it. Choose a row to price the whole page against it.' }));
+
+    // Against the machine: where the kWh went
+    const states = [
+      { key: 'generating', label: 'Generating', kwh: e.generating.kwh, detail: `${hours(e.generating.secs)}${e.generating.watts ? ` · ~${Math.round(e.generating.watts)} W` : ''}` },
+      { key: 'idle', label: 'On, no tokens', kwh: e.idle.kwh, detail: `${hours(e.idle.secs)}${e.idle.watts ? ` · ~${Math.round(e.idle.watts)} W` : ''}`, title: 'Idle, loading a model or restarting' },
+      { key: 'off', label: 'Off or unpolled', kwh: e.off.kwh, detail: hours(e.off.secs), title: 'Gaps between readings longer than 20 minutes: the machine was down' },
+    ].filter((st) => st.kwh > 0);
+    const stat = (label, value, unit, note) => h('div', {}, h('dt', { text: label }), h('dd', {}, h('span', { class: 'value num' }, value, unit ? h('small', { text: ` ${unit}` }) : null), note ? h('span', { class: 'note', text: note }) : null));
+    const machinePanel = h('div', { class: 'panel chart-card' },
+      h('div', { class: 'mini-head' }, h('h3', { text: 'Where the energy went' }), h('span', { class: 'unit num', text: `${C.fmt.kwh(e.kwh)} kWh over ${e.cover.days} days` })),
+      h('div', { class: 'split-bar', role: 'img', 'aria-label': states.map((st) => `${st.label} ${share(st.kwh, e.kwh)}%`).join(', ') },
+        states.map((st) => h('span', { class: `seg-${st.key}`, style: `flex-grow:${st.kwh}` }))),
+      h('ul', { class: 'split-legend' }, states.map((st) => h('li', { title: st.title },
+        h('span', {}, h('i', { class: `key seg-${st.key}` }), st.label), h('span', { class: 'num', text: `${C.fmt.kwh(st.kwh)} kWh` }),
+        h('span', { class: 'num pct', text: `${share(st.kwh, e.kwh)}%` }), h('span', { class: 'num detail', text: st.detail })))),
+      h('dl', { class: 'eff-stats' },
+        stat('Generating', e.generating.perKwh ? C.fmt.compact(e.generating.perKwh) : '—', 'tok/kWh', 'the hardware when busy'),
+        stat('No-token draw', e.idle.watts ? String(Math.round(e.idle.watts)) : '—', 'W', e.idle.costPerDay != null ? `${C.fmt.usd(e.idle.costPerDay)} a day, left on` : null),
+        stat('Per 1K tokens', e.whPerThousand.toFixed(1), 'Wh', 'all energy, blended')),
+      h('p', { class: 'fine', text: `Counts generated tokens only; the ${C.fmt.compact(e.prompt)} prompt tokens processed alongside share the same energy. The hosted prices include them.` }));
+
+    const sub = `${e.cover.partial ? `Metered days only, ${C.shortDay(e.cover.from)} – ${C.shortDay(e.cover.to)}` : period.label} · electricity at $${e.tariff.toFixed(2)}/kWh`;
+    put(el.efficiency, head(sub), lead, h('div', { class: 'eff-grid' }, cloudPanel, machinePanel));
   }
 
   // ---- chart geometry -----------------------------------------------------------------
@@ -215,7 +324,7 @@
     card.append(chart);
     const showEnergy = bs.some((b) => b.kwh > 0);
     card.append(h('div', { class: 'chart-sub' }, h('span', { text: showEnergy ? `Energy per ${unit} (kWh, wall socket)` : '' }),
-      showEnergy ? null : h('span', { text: c.since ? `No energy recorded for this period · power tracking began ${C.shortDay(c.since)}` : 'Power tracking has not started' })));
+      showEnergy ? null : h('span', { text: c.since ? `No energy recorded for this period · power metering began ${C.shortDay(c.since)}` : 'Power metering has not started' })));
     if (showEnergy) card.append(energy);
     put(el.activity, head, card);
 
@@ -294,12 +403,14 @@
       }
       const label = `${bucketTitle(b, period)}: ${C.fmt.compact(b.total)} tokens`;
       const hit = s('rect', { class: 'hit', x: g.left + g.pitch * i, y: top, width: g.pitch, height: plotH, tabindex: 0, role: 'img', 'aria-label': label });
+      const bucketPerKwh = C.perKwh(b.total, b.kwh);
       const show = (evt) => {
         const rows = fams.filter((f) => b.byFamily[f.id] > 0).sort((a, z) => b.byFamily[z.id] - b.byFamily[a.id]);
         tip.show([h('b', { text: bucketTitle(b, period) }),
           rows.length ? rows.map((f) => h('div', { class: 'row' }, h('span', {}, h('i', { class: 'dot', style: `background:${famColor(f.id)}` }), f.label), h('span', { class: 'num', text: C.fmt.compact(b.byFamily[f.id]) }))) : h('div', { class: 'row', text: 'No tokens' }),
           rows.length > 1 ? h('div', { class: 'row total' }, h('span', { text: 'Total' }), h('span', { class: 'num', text: C.fmt.compact(b.total) })) : null,
-          b.kwh > 0 ? h('div', { class: 'row' }, h('span', { text: 'Energy' }), h('span', { class: 'num', text: `${C.fmt.kwh(b.kwh)} kWh` })) : null], evt, hit);
+          b.kwh > 0 ? h('div', { class: 'row' }, h('span', { text: 'Energy' }), h('span', { class: 'num', text: `${C.fmt.kwh(b.kwh)} kWh` })) : null,
+          bucketPerKwh != null ? h('div', { class: 'row' }, h('span', { text: 'Tokens per kWh' }), h('span', { class: 'num', text: C.fmt.compact(bucketPerKwh) })) : null], evt, hit);
       };
       hit.addEventListener('pointerenter', show); hit.addEventListener('pointermove', show); hit.addEventListener('focus', show);
       hit.addEventListener('pointerleave', () => tip.hide()); hit.addEventListener('blur', () => tip.hide());
@@ -336,11 +447,11 @@
     const { period, range, cost, pricing } = c;
     if (rebuildHead || !el.modelsHead.childNodes.length) {
       const select = h('select', { id: 'pricing', 'aria-label': 'Hosted model to price against', 'data-fk': 'pricing',
-        onchange: (e) => { state.pricingId = e.target.value; update(['summary', 'models']); } },
+        onchange: (e) => { state.pricingId = e.target.value; update(['summary', 'efficiency', 'models']); } },
       data.pricing.map((p) => h('option', { value: p.id, selected: p.id === state.pricingId, text: p.label })));
       const hitLabel = h('output', { class: 'num', id: 'hit-label', text: `${Math.round(state.cacheHit * 100)}%` });
       const range_ = h('input', { type: 'range', min: 0, max: 99, step: 1, value: Math.round(state.cacheHit * 100), 'aria-label': 'Cache hit share', 'data-fk': 'hit',
-        oninput: (e) => { state.cacheHit = Number(e.target.value) / 100; hitLabel.textContent = `${e.target.value}%`; update(['summary', 'models-body']); } });
+        oninput: (e) => { state.cacheHit = Number(e.target.value) / 100; hitLabel.textContent = `${e.target.value}%`; update(['summary', 'efficiency', 'models-body']); } });
       put(el.modelsHead, 
         h('div', {}, h('h2', { id: 'models-h', text: 'Models' }), h('p', { class: 'sub', id: 'models-sub' })),
         h('div', { class: 'pricing' }, h('label', {}, 'Cloud equivalent priced as', select), h('label', {}, 'with', range_, hitLabel, 'cached input')));
@@ -395,10 +506,13 @@
   }
 
   // ---- right now ---------------------------------------------------------------------------------
+  // A narrow chart is not a phone: half-width cards on a desktop are under 520 px too, and must keep their height.
+  const onPhone = () => window.matchMedia('(max-width: 620px)').matches;
+
   function lineChart(host, opts) {
     const W = widthOf(host);
     const mobile = W < 520;
-    const xLabels = opts.xLabels !== false; const H = opts.height ? (mobile ? Math.min(opts.height, 200) : opts.height) : (mobile ? 170 : 190); const top = 10; const bottom = xLabels ? 26 : 8;
+    const xLabels = opts.xLabels !== false; const H = opts.height ? (onPhone() ? Math.min(opts.height, 200) : opts.height) : (mobile ? 170 : 190); const top = 10; const bottom = xLabels ? 26 : 8;
     const left = mobile ? 36 : 44; const right = 8;
     const plotW = W - left - right; const plotH = H - top - bottom;
     const { from, to } = opts;
@@ -414,6 +528,13 @@
     for (let i = 0; i <= scale.n; i++) {
       const v = scale.step * i;
       svg.append(s('line', { class: 'grid', x1: left, x2: W - right, y1: y(v), y2: y(v) }), s('text', { class: 'axis', x: left - 8, y: y(v) + 4, 'text-anchor': 'end' }, axisFmt(v)));
+    }
+    // Say so when the window starts empty (the machine was off), instead of leaving a blank stretch that reads as zero.
+    const firstTs = Math.min(...opts.series.flatMap((sr) => sr.points.map((p) => p[0])));
+    if (firstTs - from > 2 * 3600) {
+      const x1 = x(firstTs) - 6;
+      svg.append(s('rect', { class: 'future', x: left, y: top, width: Math.max(0, x1 - left), height: plotH, rx: 4 }));
+      if (x1 - left > 90) svg.append(s('text', { class: 'axis', x: (left + x1) / 2, y: top + plotH / 2 + 4, 'text-anchor': 'middle' }, `no data before ${new Date(firstTs * 1000).toTimeString().slice(0, 5)}`));
     }
     for (let t = Math.ceil(from / 21600) * 21600; xLabels && t <= to; t += 21600) {
       const d = new Date(t * 1000);
@@ -449,7 +570,7 @@
           h('div', { class: 'mini-head' }, h('h3', {}, h('i', { class: 'key-dot', style: 'background:var(--f1)' }), 'Generation (decode)'), h('span', { class: 'unit num', text: peakNote(2) })), gen,
           h('div', { class: 'mini-head sep' }, h('h3', {}, h('i', { class: 'key-dot', style: 'background:var(--f0)' }), 'Prompt processing (prefill)'), h('span', { class: 'unit num', text: peakNote(1) })), pre),
         h('div', { class: 'panel chart-card' },
-          h('div', { class: 'mini-head' }, h('h3', { text: 'Power draw' }), h('span', { class: 'unit num', text: lastW ? `${Math.round(lastW[2])} W now · ${C.fmt.ago(age)}` : 'watts' })), watts)));
+          h('div', { class: 'mini-head' }, h('h3', { text: 'Power draw · 15-min average' }), h('span', { class: 'unit num', text: lastW ? `${Math.round(lastW[2])} W at last reading, ${C.fmt.ago(age)}` : 'watts' })), watts)));
     redraws.now = () => {
       const common = { from: r.from, to: r.to, gap: 1800, empty: 'No traffic recorded in the last 24 hours.', valueFmt: (v) => `${rate(v)} tok/s` };
       lineChart(gen, { ...common, height: 140, xLabels: false, label: 'Generation throughput, last 24 hours',
@@ -494,7 +615,7 @@
           s('title', {}, `${C.weekday(cl.d)} ${C.shortDay(cl.d)} ${cl.d.slice(0, 4)}: ${cl.gen ? `${C.fmt.compact(cl.gen)} tokens` : 'no tokens'}`)));
       }
       put(host, svg, h('div', { class: 'cal-legend' }, h('span', { text: 'Dimmed days are outside the period shown above.' }),
-        h('span', { class: 'scale' }, 'Less', [0, 1, 2, 3, 4].map((n) => h('i', { style: `background:${n === 0 ? 'var(--sunken)' : `color-mix(in oklch, var(--accent) ${[0, 22, 42, 68, 100][n]}%, var(--sunken))`}` })), 'More')));
+        h('span', { class: 'scale' }, 'Less', [0, 1, 2, 3, 4].map((n) => h('i', { class: `lv${n}` })), 'More')));
     };
     redraws.year();
   }
@@ -512,7 +633,8 @@
     if (want('top')) renderTop(c);
     if (want('summary')) renderSummary(c);
     if (want('activity')) renderActivity(c);
-    if (want('models') || want('models-body')) renderModels(c, all);
+    if (want('efficiency')) renderEfficiency(c);
+    if (want('models') || want('models-body')) renderModels(c, all || parts.includes('models-head'));
     if (all) { renderNow(c); renderYear(c); }
     if (fk) {
       const target = document.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
