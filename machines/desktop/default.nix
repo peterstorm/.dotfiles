@@ -131,6 +131,7 @@ in
     ./comfyui.nix
     ./blender-previz.nix
     ./shelly-plug.nix
+    ./boot-default.nix
   ];
 
   # MT7927 WiFi + Bluetooth. Deliberately not importing
@@ -187,6 +188,8 @@ in
   # Two boot entries: the base/default system is headless so the RTX 6000 Pros
   # start empty for inference; the "graphical" specialisation starts SDDM +
   # XMonad on both cards. systemd-boot lists specialisations as their own entries.
+  # The unattended default is always the newest generation's headless entry,
+  # whatever was applied last: ./boot-default.nix.
   #
   # The desktop stays one command away without rebooting:
   #   systemctl isolate graphical.target    # bring XMonad up
