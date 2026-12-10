@@ -8,6 +8,7 @@ browser checks recorded in the PR; this file pins the data contract between them
 import importlib.util
 import json
 import pathlib
+import random
 import tempfile
 import time
 import unittest
@@ -136,7 +137,7 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(energy["since"], page.day_of(self.now - 1800 - 900))
 
     def test_no_power_data_means_no_energy_not_zero_energy(self):
-        self.assertEqual(self.payload["energy"], {"since": None, "kwhByDay": {}})
+        self.assertEqual(self.payload["energy"], {"since": None, "kwhByDay": {}, "splitByDay": {}})
 
     def test_an_empty_ledger_still_builds(self):
         payload = page.build_payload([], [], self.now)
@@ -146,6 +147,70 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(self.payload["pricing"], page.PRICING)
         self.assertEqual(self.payload["tariff"], page.DEFAULT_TARIFF)
         self.assertEqual(self.payload["defaultCacheHit"], 0.95)  # agent loops re-send long contexts; see the PR for the measured rates
+
+
+class EnergySplitTest(unittest.TestCase):
+    """Each power interval is generating, idle or off, judged by the token windows it overlaps."""
+
+    T = NOON - 6 * 3600  # a block of quarter hours, well inside one local day
+
+    def split(self, power, rows):
+        windows = page.generating_windows(rows)
+        return [page.classify_power(p, windows, [w.end for w in windows]) for p in power]
+
+    def test_an_interval_overlapping_a_generating_window_is_generating_and_carries_its_tokens(self):
+        # the token recorder ran one second before the power recorder: the usual skew
+        [piece] = self.split([prow(self.T + 900, 150, 600)], [row(self.T + 899, "m", gen=900, interval=900)])
+        self.assertEqual(piece.state, "generating")
+        self.assertAlmostEqual(piece.tokens, 900 * 899 / 900)
+
+    def test_recorder_skew_alone_does_not_make_an_interval_generating(self):
+        # the window ends one second into the next power interval; that second is skew, not work
+        pieces = self.split([prow(self.T, 50, 200), prow(self.T + 900, 50, 200)], [row(self.T + 1, "m", gen=900, interval=900)])
+        self.assertEqual([p.state for p in pieces], ["generating", "idle"])
+
+    def test_a_window_straddling_two_intervals_is_shared_pro_rata_not_counted_twice(self):
+        pieces = self.split([prow(self.T, 50, 200), prow(self.T + 900, 50, 200)], [row(self.T + 450, "m", gen=900, interval=900)])
+        self.assertEqual([p.state for p in pieces], ["generating", "generating"])
+        self.assertAlmostEqual(sum(p.tokens for p in pieces), 900)
+
+    def test_intervals_without_tokens_are_idle_and_downtime_gaps_are_off(self):
+        pieces = self.split(
+            [prow(self.T, 50, 200), prow(self.T + 40_000, 30, 3, interval=39_100)],
+            [row(self.T, "m", gen=0, interval=900), row(self.T + 40_000, "m", gen=500, interval=39_100)])  # an unclean window cannot vouch for an interval
+        self.assertEqual([p.state for p in pieces], ["idle", "off"])
+        self.assertEqual([p.tokens for p in pieces], [0.0, 0.0])
+
+    def test_short_manual_polls_still_match_their_window(self):
+        [piece] = self.split([prow(self.T + 29, 8, 1000, interval=29)], [row(self.T + 28, "m", gen=50, interval=29)])
+        self.assertEqual(piece.state, "generating")
+
+    def test_the_split_partitions_each_days_energy_and_never_invents_tokens(self):
+        """Property, over seeded random ledgers: generating + idle + off is the day's kWh, and the tokens
+        attributed never exceed the clean tokens generated."""
+        rng = random.Random(20261210)
+        for _ in range(200):
+            power, rows, t, s = [], [], self.T, self.T + rng.randint(-5, 5)
+            for _ in range(rng.randint(1, 30)):
+                interval = rng.choice([900, 900, 900, 30, 5000])
+                t += interval
+                power.append(prow(t, rng.uniform(0, 300), 0, interval=interval))
+            while s < t:
+                interval = rng.choice([900, 900, 600, 4000])
+                s += interval
+                rows.append(row(s, "m", gen=rng.choice([0, 0, rng.randint(1, 5000)]), interval=interval))
+            energy = page.build_energy(power, rows)
+            for day, kwh in energy["kwhByDay"].items():
+                states = energy["splitByDay"][day]
+                self.assertAlmostEqual(sum(states[k][0] for k in page.ENERGY_STATES), kwh, places=3)
+            attributed = sum(states["generating"][2] for states in energy["splitByDay"].values())
+            clean = sum(r["generation"] for r in rows if page.is_clean_active(r))
+            self.assertLessEqual(attributed, clean + len(power))  # per-day rounding only
+
+    def test_the_payload_carries_the_split_by_day(self):
+        energy = page.build_payload([row(self.T + 899, "m", gen=900, interval=900)], [prow(self.T + 900, 150, 600), prow(self.T + 1800, 50, 200)], NOON)["energy"]
+        day = page.day_of(self.T + 900)
+        self.assertEqual(energy["splitByDay"][day], {"generating": [0.15, 900, 899], "idle": [0.05, 900], "off": [0.0, 0]})
 
 
 class RenderTest(unittest.TestCase):

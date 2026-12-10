@@ -13,6 +13,7 @@ Functional core: ``build_payload`` turns parsed rows into the JSON the page read
 Imperative shell: ``main`` reads the CSVs and assets and writes the file atomically.
 """
 import argparse
+import bisect
 import csv
 import datetime as dt
 import json
@@ -20,6 +21,7 @@ import os
 import re
 import sys
 from collections import defaultdict
+from typing import Literal, NamedTuple
 
 DIR = os.environ.get("VLLM_STATS_DIR", "/var/lib/vllm-stats")
 DEFAULT_OUT = os.path.join(DIR, "heatmap", "index.html")
@@ -264,16 +266,95 @@ def build_days(rows, model_index):
     ]
 
 
-def build_energy(power_rows):
+EnergyState = Literal["generating", "idle", "off"]
+ENERGY_STATES: tuple[EnergyState, ...] = ("generating", "idle", "off")
+# The token and power recorders run back to back in one oneshot, a second or so apart. An
+# overlap shorter than this between a power interval and a token window is that skew, not work.
+RECORDER_SKEW_SECS = 60
+
+
+class Window(NamedTuple):
+    """A clean token window that served tokens, (start, end] in epoch seconds."""
+    start: float
+    end: float
+    generation: float
+
+
+class EnergySlice(NamedTuple):
+    """One power interval, classified. Only a generating slice carries tokens."""
+    state: EnergyState
+    kwh: float
+    secs: float
+    tokens: float
+
+
+def generating_windows(rows):
+    """Clean windows that served tokens, sorted by end, so a power interval can find its overlaps by bisection."""
+    return sorted(
+        (Window(r["ts"] - r["interval"], r["ts"], r["generation"]) for r in rows if is_clean_active(r)),
+        key=lambda w: w.end,
+    )
+
+
+def classify_power(power_row, windows, ends):
+    """What the machine was doing during one power interval, and the tokens it made then.
+
+    off         the interval spans downtime (longer than a clean window): the energy is exact, the activity unknown
+    generating  a clean token window overlaps it by more than recorder skew; each window's tokens are shared
+                pro rata to overlap, so a window straddling two power intervals is not counted twice
+    idle        powered and polled, but no tokens
+    """
+    p_end = power_row["ts"]
+    p_start = p_end - power_row["interval"]
+    kwh = power_row["wh"] / 1000
+    if power_row["interval"] > ACTIVE_WINDOW_MAX_SECS:
+        return EnergySlice("off", kwh, power_row["interval"], 0.0)
+    slack = min(RECORDER_SKEW_SECS, power_row["interval"] / 2)
+    tokens, overlapped = 0.0, False
+    for window in windows[bisect.bisect_right(ends, p_start):]:
+        if window.end >= p_end + ACTIVE_WINDOW_MAX_SECS:
+            break  # a clean window is at most that long, so this one and every later one start after the interval
+        overlap = min(window.end, p_end) - max(window.start, p_start)
+        if overlap > slack:
+            overlapped = True
+            tokens += window.generation * overlap / (window.end - window.start)
+    if overlapped:
+        return EnergySlice("generating", kwh, power_row["interval"], tokens)
+    return EnergySlice("idle", kwh, power_row["interval"], 0.0)
+
+
+def build_energy(power_rows, rows=()):
+    """Energy per day, and the same energy split by what the machine was doing.
+
+    splitByDay[day] = {"generating": [kwh, secs, tokens], "idle": [kwh, secs], "off": [kwh, secs]}
+    The three states partition the day's energy: their kWh add up to kwhByDay[day].
+    """
     if not power_rows:
-        return {"since": None, "kwhByDay": {}}
+        return {"since": None, "kwhByDay": {}, "splitByDay": {}}
+    windows = generating_windows(rows)
+    ends = [w.end for w in windows]
     by_day = defaultdict(float)
+    split = defaultdict(lambda: {state: [0.0, 0.0, 0.0] for state in ENERGY_STATES})
     for row in power_rows:
-        by_day[day_of(row["ts"])] += row["wh"] / 1000
+        day = day_of(row["ts"])
+        by_day[day] += row["wh"] / 1000
+        piece = classify_power(row, windows, ends)
+        totals = split[day][piece.state]
+        totals[0] += piece.kwh
+        totals[1] += piece.secs
+        totals[2] += piece.tokens
     first = power_rows[0]
     return {
         "since": day_of(first["ts"] - first["interval"]),
         "kwhByDay": {day: round(kwh, 4) for day, kwh in sorted(by_day.items())},
+        "splitByDay": {
+            day: {
+                "generating": [round(s["generating"][0], 4), round(s["generating"][1]), round(s["generating"][2])],
+                "idle": [round(s["idle"][0], 4), round(s["idle"][1])],
+                "off": [round(s["off"][0], 4), round(s["off"][1])],
+            }
+            for day, s in sorted(split.items())
+        },
     }
 
 
@@ -319,7 +400,7 @@ def build_payload(rows, power_rows, now_ts):
         "families": build_families(models),
         "models": models,
         "days": days,
-        "energy": build_energy(power_rows),
+        "energy": build_energy(power_rows, rows),
         "recent": build_recent(rows, power_rows, now_ts),
         "latest": build_latest(rows, models, model_index),
         "pricing": PRICING,

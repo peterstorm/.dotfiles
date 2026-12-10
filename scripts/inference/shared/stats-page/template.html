@@ -19,7 +19,7 @@ FIRST VIEWPORT: period bar (stepper + month/30 days/year/all) top; below it six 
 FORM: Operate dashboard; period-scoped, data embedded as JSON, drawn client-side (core.js pure + view.js DOM).
 -->
 <div id="app"><p class="boot">Loading the ledger…</p></div>
-<noscript><p class="boot">This page draws its charts with JavaScript. The raw data is at /stats.csv.</p></noscript>
+<noscript><p class="boot">This page draws its charts with JavaScript. The raw ledgers are on the desktop at /var/lib/vllm-stats/stats.csv and power.csv.</p></noscript>
 <script type="application/json" id="stats-data">{{DATA}}</script>
 <script>
 {{CORE_JS}}
