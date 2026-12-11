@@ -10,6 +10,14 @@ creation_rules:
     - age:
       - *peterstorm
       - *hansen142
+  # Company credentials the homelab never needs: alert-bridge's Uptrends API account
+  # (sealed into OpenShift from here) and the Jira/Confluence PAT for reading the
+  # second-brands spaces.
+  - path_regex: secrets/users/hansen142/(uptrends|jira)\.yaml$
+    key_groups:
+    - age:
+      - *peterstorm
+      - *hansen142
   # ArgoCD homelab app secrets (ksops)
   - path_regex: k8s/argocd-homelab/.*\.enc\.(yaml|json)$
     key_groups:
