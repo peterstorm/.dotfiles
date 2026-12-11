@@ -7,6 +7,8 @@ return {
     dev = true,
     main = "relay",
     event = "VeryLazy",
-    opts = {},
+    -- Enter right after the paste: Claude Code (v2.1.322) submits correctly even when the
+    -- Enter lands in the same read as the paste, so the default 120 ms pause only costs time.
+    opts = { submit_delay_ms = 0 },
   },
 }
