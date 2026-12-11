@@ -79,10 +79,16 @@ case "$pct_used" in
     *) pct_used=$(printf '%.0f' "$pct_used" 2>/dev/null || echo 0) ;;
 esac
 
-# Reasoning effort
-effort_level="${CLAUDE_CODE_EFFORT_LEVEL:-}"
+# Reasoning effort: the session's live level arrives on stdin as .effort.level
+# (absent when the model does not support effort). Fall back to the env var,
+# then the persisted default in settings.json, which a session-level
+# /effort or --effort override does not change.
+effort_level=$(echo "$input" | jq -r '.effort.level // empty')
+if [ -z "$effort_level" ]; then
+    effort_level="${CLAUDE_CODE_EFFORT_LEVEL:-}"
+fi
 if [ -z "$effort_level" ] && [ -f "$HOME/.claude/settings.json" ]; then
-    effort_level=$(jq -r '.effortLevel // "high"' "$HOME/.claude/settings.json" 2>/dev/null)
+    effort_level=$(jq -r '.effortLevel // empty' "$HOME/.claude/settings.json" 2>/dev/null)
 fi
 effort_level="${effort_level:-high}"
 
@@ -112,7 +118,10 @@ out+="effort: "
 case "$effort_level" in
     low)    out+="${dim}low${reset}" ;;
     medium) out+="${orange}med${reset}" ;;
-    *)      out+="${green}high${reset}" ;;
+    high)   out+="${green}high${reset}" ;;
+    xhigh)  out+="${cyan}xhigh${reset}" ;;
+    max)    out+="${red}max${reset}" ;;
+    *)      out+="${white}${effort_level}${reset}" ;;
 esac
 
 # ===== Rate limits (from stdin; present for Pro/Max after first API response) =====
