@@ -29,6 +29,9 @@ in
     # OpenShift SealedSecret (kube_apps_openshift alert-bridge/prod).
     (util.sops.userSecret "uptrends-api-username" "uptrends.yaml" "api_username")
     (util.sops.userSecret "uptrends-api-password" "uptrends.yaml" "api_password")
+    # Personal access token for the company Jira/Confluence (3wiki.tre.se), for
+    # reading the second-brands Confluence spaces from this machine.
+    (util.sops.userSecret "jira-pat" "jira.yaml" "pat")
   ]
   # Every ssh host has its own Access token (terraform local.ssh_hosts): a leaked
   # or rotated vLLM token, or another host's, must not open a path to this sshd.
@@ -59,6 +62,11 @@ in
     (util.sops.envTemplate "uptrends-env" {
       UPTRENDS_API_USERNAME = "uptrends-api-username";
       UPTRENDS_API_PASSWORD = "uptrends-api-password";
+    })
+    # Not sourced into every shell either: `source` it where a call needs it, and
+    # pass it as a header (Authorization: Bearer $JIRA_PAT), never in a URL.
+    (util.sops.envTemplate "jira-env" {
+      JIRA_PAT = "jira-pat";
     })
     (util.sops.envTemplate "cf-access-env" {
       CF_ACCESS_CLIENT_ID = "cf-access-vllm-id";
