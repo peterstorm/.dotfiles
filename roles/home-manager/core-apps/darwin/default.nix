@@ -25,6 +25,10 @@ in
     # Kept separate from the long-lived Cloudflare service-token file so an
     # inference-only rotation can be shipped through dotfiles and applied atomically.
     (util.sops.userSecret "vllm-api-key" "inference-api.yaml" "vllm_api_key")
+    # alert-bridge's dedicated Uptrends API account, the source of truth for the
+    # OpenShift SealedSecret (kube_apps_openshift alert-bridge/prod).
+    (util.sops.userSecret "uptrends-api-username" "uptrends.yaml" "api_username")
+    (util.sops.userSecret "uptrends-api-password" "uptrends.yaml" "api_password")
   ]
   # Every ssh host has its own Access token (terraform local.ssh_hosts): a leaked
   # or rotated vLLM token, or another host's, must not open a path to this sshd.
@@ -48,6 +52,13 @@ in
       AZURE_CLIENT_SECRET = "azure-client-secret";
       KEYCLOAK_ADMIN_PASSWORD_ONR = "keycloak-admin-password-onr";
       KEYCLOAK_ADMIN_PASSWORD_OPR = "keycloak-admin-password-opr";
+    })
+    # Named as alert-bridge reads them (application.yml app.uptrends.*), so one
+    # `source` serves both sealing the OpenShift secret and a local run. Not
+    # sourced into every shell: only the commands that need it load it.
+    (util.sops.envTemplate "uptrends-env" {
+      UPTRENDS_API_USERNAME = "uptrends-api-username";
+      UPTRENDS_API_PASSWORD = "uptrends-api-password";
     })
     (util.sops.envTemplate "cf-access-env" {
       CF_ACCESS_CLIENT_ID = "cf-access-vllm-id";

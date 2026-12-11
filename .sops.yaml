@@ -10,6 +10,13 @@ creation_rules:
     - age:
       - *peterstorm
       - *hansen142
+  # Company Uptrends API account for alert-bridge (sealed into OpenShift from here);
+  # the homelab never needs it.
+  - path_regex: secrets/users/hansen142/uptrends\.yaml$
+    key_groups:
+    - age:
+      - *peterstorm
+      - *hansen142
   # ArgoCD homelab app secrets (ksops)
   - path_regex: k8s/argocd-homelab/.*\.enc\.(yaml|json)$
     key_groups:

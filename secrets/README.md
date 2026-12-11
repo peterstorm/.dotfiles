@@ -19,6 +19,8 @@ secrets/
 │   └── laptop-xps/
 │       └── example.yaml
 └── users/{username}/ # User-specific secrets (home-manager)
+    ├── hansen142/
+    │   └── uptrends.yaml         # alert-bridge's Uptrends API account (api_username, api_password); company-only, not sealed to homelab. Exposed as the `uptrends-env` template (UPTRENDS_API_USERNAME/PASSWORD), the source for the OpenShift SealedSecret
     └── peterstorm/
         └── personal-github.yaml
 ```
