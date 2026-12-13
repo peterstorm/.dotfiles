@@ -1,14 +1,16 @@
 # shellcheck shell=bash
-# The transactional start/stop of one Hyperflare GLM-5.3 TP2 profile, shared by
+# The transactional start/stop of one Hyperflare (Flare) TP2 profile, shared by
 # every Hyperflare switcher (switch-glm53-hyperflare-tp2-v16.sh for the v16 and
-# uncensored variants, switch-glm53-hyperflare-tp2-v17.sh for v17). Source it;
-# it defines functions only. The switcher that sources it sets what it serves:
+# uncensored variants, switch-glm53-hyperflare-tp2-v17.sh for v17, and
+# deepseek/ds41-trellismx/switch-ds41-trellismx.sh for the DeepSeek-V4.1-Flash
+# TrellisMX package). Source it; it defines functions only. The switcher that
+# sources it sets what it serves:
 #
 #   TARGET          the container the run script starts
 #   EXPECTED_MODEL  the one id /v1/models must serve
 #   RUN             the run script (--preflight, --identity, --launch)
 #   BOOT_RECEIPT    where an accepted boot's receipt goes
-#   PROFILE_LABEL   the profile's short name in messages (v16, uncensored, v17)
+#   PROFILE_LABEL   the profile's short name in messages (v16, uncensored, v17-…, ds41-trellismx)
 #   MODE            status | start | stop
 #
 # and then calls hyperflare_switch_main. It also needs inference-api-key.sh and

@@ -1,0 +1,5 @@
+{
+  "name": "semver-satisfies",
+  "type": "module",
+  "private": true
+}

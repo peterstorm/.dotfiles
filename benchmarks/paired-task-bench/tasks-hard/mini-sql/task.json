@@ -1,0 +1,8 @@
+{
+  "id": "mini-sql",
+  "title": "Finish a SQL SELECT evaluator: NULL logic, grouping, aggregates, ordering",
+  "maxSteps": 100,
+  "maxCompletionTokens": 300000,
+  "timeoutSeconds": 5400,
+  "check": ["bun", "test", "./__hidden__/"]
+}

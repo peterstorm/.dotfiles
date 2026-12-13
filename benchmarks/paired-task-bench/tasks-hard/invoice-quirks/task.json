@@ -1,0 +1,8 @@
+{
+  "id": "invoice-quirks",
+  "title": "Add tiered tax and credit notes to a legacy invoice calculator without changing its quirks",
+  "maxSteps": 100,
+  "maxCompletionTokens": 300000,
+  "timeoutSeconds": 5400,
+  "check": ["bun", "test", "./__hidden__/"]
+}

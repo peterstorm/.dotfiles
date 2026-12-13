@@ -1,0 +1,8 @@
+{
+  "id": "tiny-interp",
+  "title": "Implement an interpreter for a small language with closures and proper tail calls",
+  "maxSteps": 100,
+  "maxCompletionTokens": 300000,
+  "timeoutSeconds": 5400,
+  "check": ["bun", "test", "./__hidden__/"]
+}

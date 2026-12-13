@@ -1,0 +1,5 @@
+{
+  "name": "csv-quoted-fields",
+  "type": "module",
+  "private": true
+}

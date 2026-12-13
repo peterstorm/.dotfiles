@@ -241,13 +241,14 @@ this server with the real Neovim adapter, and reads replies this extension write
 ## Local AI Workstation
 
 `models.json` registers one OpenAI-compatible provider on the `desktop` workstation
-with the four **primary** models, served by two engines that take turns on port 8000
+with the five **primary** models, served by three engines that take turns on port 8000
 (the full table, with launchers and pins, is `scripts/inference/INDEX.md`):
 
 - `desktop-vllm/warmind-1017-native` — jcartu's abliterated WARMIND-1017 on ds4-native behind Maya's server: Experts streamed from the NVMe, DSpark, 262,144-token context, conversations kept as KV checkpoints in RAM. **Pi's default model.**
 - `desktop-vllm/deepseek-v4.1-flash-native` — stock DeepSeek-V4.1-Flash-1017 at released precision on the same engine; only the Backbone differs.
 - `desktop-vllm/glm-5.3-flash-hyperflare-tp2-v18` — the `glm` primary since 2026-12-08: GLM-5.3-Flash (NVIDIA FP4-Local) on upstream NVIDIA Hyperflare v0.7.2 with hyperflare-recipes' pipelined prefill, the token embedding in host memory and the NVFP4 MTP draft quantization, TP2/DCP2: 8 slots, MTP 5, ~2.39M KV tokens, vision. Against v17 (Hyperflare v0.5.0, still launchable as the rollback): decode +9 / +6 / +2 % at c1 / c4 / c8, cold prefill −9 to −12 % (upstream's two-term A4 activation quantization, traded for ~24 % lower KLD), KV +2 %. The engine serves a 1,048,576-token context but the catalog caps it at **400K** (2026-11-15: at 1M both GLM builds spiral into degenerate reasoning, so Pi compacts earlier). GLM always thinks; `reasoning_effort` `low`/`high` select that effort and anything else gives max. Runbook `scripts/inference/runbooks/glm53-flash-hyperflare-tp2-v18-runbook-2026-12-08.md`.
 - `desktop-vllm/glm-5.3-flash-hyperflare-tp2-v18-uncensored` — the `uncensored` primary (variant `uncensored`, since 2026-11-15; on v18 since 2026-12-08, v17 before it and `…-tp2-uncensored` on v16 before that): dealignai's GLM-5.3-Flash-UNCENSORED-NVFP4 (`745aac2f`, the refusal edit in every layer, experts included) converted by `scripts/inference/glm53/glm53-uncensored-convert.py` into v16's storage formats — dense FP8, slab-CSF expert scales with the gate/up globals folded, and v16's vision tower, expert input scales and chat template — so it fits v16's GPU budget (on v17 2,335,232 KV tokens, against stock's 2,342,912). Same engine, flags, 400K catalog cap and vision as `glm`. On the 21-prompt refusal probe it refused none at default effort (four answers ran out of the probe's 4K-token cap mid-thinking) and one at low effort (a request for copyrighted lyrics), against v16's 3 and the retired `cyber-hybrid-bf16`'s 6. Reached by name and as GLM's toggle counterpart (since 2026-11-19 toggle flips stock ↔ uncensored on the engine that serves: GLM ↔ this, DeepSeek ↔ WARMIND). It replaced the CYBERSECURITY splices (`cyber-hybrid`, `cyber-hybrid-bf16`), retired the same day. Build and rationale in the runbook's *Variant: uncensored* section.
+- `desktop-vllm/deepseek-v4.1-flash-trellismx-tp2` — the `trellis` primary since 2026-12-13: DeepSeek-V4.1-Flash-1017 as Local Inference Lab's signed TrellisMX 2.35 bpw package on their Flare 0.7.4, every weight resident on the GPUs, the Engram tables read from the NVMe, DSpark MTP 7, 8 slots, ~6.98M KV tokens, text only. On desktop it decodes at 266 tok/s at c1 (~3× ds4-native) and prefills ~22k tok/s (~6.5×); on the paired task bench it took 0.21× the `deepseek` primary's time per task with 0.78× (hard set: 0.49×) the tokens, at no measurable loss of outcome (23/24 against 24/24, then 24/24 on the hard set). The engine serves 1,048,576 tokens and found needles at every depth up to 772K, but the catalog caps it at **400K**, like GLM (owner's choice, 2026-12-13). Known risk: Flare answers HTTP 500 when the model emits a tool call with a repeated argument name (5 of 48 bench episodes), which ends that Pi turn with a server error. No toggle counterpart. Runbook `scripts/inference/runbooks/ds41-trellismx-flare-runbook-2026-12-13.md`.
 
 Thinking defaults to **max** everywhere (2026-11-14): each primary's `defaultThinkingLevel`,
 Pi's global `defaultThinkingLevel` (cloud models start at `max` too; Home Manager copies
@@ -259,23 +260,23 @@ Switch the primary with `scripts/inference/switch-primary.sh` (from any machine;
 `desktop` it re-runs itself there over ssh):
 
 ```bash
-scripts/inference/switch-primary.sh            # toggle stock <-> uncensored on the same engine: GLM <-> uncensored, DeepSeek <-> WARMIND
-scripts/inference/switch-primary.sh glm        # or uncensored / warmind / deepseek: exactly that one
+scripts/inference/switch-primary.sh            # toggle stock <-> uncensored on the same engine: GLM <-> uncensored, DeepSeek <-> WARMIND (none on Flare)
+scripts/inference/switch-primary.sh glm        # or uncensored / warmind / deepseek / trellis: exactly that one
 scripts/inference/switch-primary.sh status
 ```
 
 It refuses to cut over while :8000 has requests in flight, and brings the previous
-primary back if the new one fails to start. Both engines answer **any** model id with
+primary back if the new one fails to start. Every engine answers **any** model id with
 whatever is loaded, so a pinned session keeps working across a switch — with its
-entry's limits, which is why the default is WARMIND (262K, safe on either engine)
-rather than GLM's 400K entry. The switcher prints the id that matches what now serves.
+entry's limits, which is why the default is WARMIND (262K, safe on every engine)
+rather than a 400K entry (GLM's, TrellisMX's). The switcher prints the id that matches what now serves.
 
 From inside Pi, `/switch` does the same and moves the session along
 (`extensions/primary-switch/`):
 
 ```text
 /switch                 toggle, like the script with no argument
-/switch glm             or uncensored / warmind / deepseek
+/switch glm             or uncensored / warmind / deepseek / trellis
 /switch status          what serves now, what toggle would do, and whether ARTEX matches
 ```
 
@@ -294,11 +295,13 @@ ARTEX runs at once, all through ARTEX's HTTP API, hot-applied, no restart:
 
 - **The model.** `/switch` owns one ARTEX LLM profile, `desktop-primary`, and makes it the
   active one with the served id, `desktop-vllm`'s base URL and the catalog's context
-  window (in ARTEX's K of 1,000 tokens, rounded down: 400K for GLM-5.3 Flash). It creates
+  window (in ARTEX's K of 1,000 tokens, rounded down: 400K for GLM-5.3 Flash and
+  TrellisMX, not Flare's 1M). It creates
   the profile on first use with `desktop-vllm`'s key; later updates keep the stored key.
   ARTEX's other profiles are never edited, only deactivated by the activation.
 - **The agent shape.** Each engine decodes a fixed number of requests at once (its Lanes,
-  read from the launchers by the tests): Hyperflare 8, ds4-native 4. An
+  read from the launchers by the tests): Hyperflare 8, ds4-native 4, Flare 8
+  (TrellisMX's `MAX_CONCURRENCY`). An
   ARTEX task calls the model from one planner plus `workers` workers, so `/switch` sets
   the widest shape whose callers fit, with task concurrency on:
 
@@ -306,6 +309,7 @@ ARTEX runs at once, all through ARTEX's HTTP API, hot-applied, no restart:
   |---|---|---|---|
   | `glm`, `uncensored` (Hyperflare) | 8 | 3 | 2 |
   | `warmind`, `deepseek` (ds4-native) | 4 | 3 | 1 |
+  | `trellis` (Flare) | 8 | 3 | 2 |
 
   ARTEX reads the worker count when a task starts, so running tasks keep theirs.
 
@@ -711,7 +715,7 @@ instead of a fixed id:
 
 | Active parent | Subagent launch binding |
 |---|---|
-| desktop-vllm model (any of the three primaries, even one that is not the served one) | The model desktop-vllm serves now, at the **parent's** thinking level (`local-desktop-children-use-served`) |
+| desktop-vllm model (any primary, even one that is not the served one) | The model desktop-vllm serves now, at the **parent's** thinking level (`local-desktop-children-use-served`) |
 | Any other local model (e.g. `llama.cpp/*`) | The local parent itself (`other-local-children-inherit-parent`): desktop-vllm's served model says nothing about it |
 | Cloud model, agent `worker` | The cloud parent itself (`cloud-workers-use-parent`) |
 | Any other cloud or unknown model | The model desktop-vllm serves now, at `max` (`served-max`) |

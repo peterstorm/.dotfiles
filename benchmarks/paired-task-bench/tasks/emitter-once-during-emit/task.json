@@ -1,0 +1,8 @@
+{
+  "id": "emitter-once-during-emit",
+  "title": "Fix listener bookkeeping bugs in an event emitter",
+  "maxSteps": 40,
+  "maxCompletionTokens": 150000,
+  "timeoutSeconds": 1500,
+  "check": ["bun", "test", "./__hidden__/"]
+}
