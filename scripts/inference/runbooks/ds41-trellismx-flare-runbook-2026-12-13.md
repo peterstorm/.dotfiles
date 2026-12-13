@@ -7,7 +7,10 @@ same afternoon.** It ran end to end (see "Desktop log" and "Measured on
 desktop"). It starts, passes acceptance, decodes at 266 tok/s (96% of the card) and
 finishes the paired bench's tasks in about a fifth of native's time with 22% fewer
 tokens; 23 of 24 passed against native's 24, the one loss a Flare HTTP 500 on a
-malformed tool call. The bench's tasks are too easy to separate the two on quality.
+malformed tool call. On the harder task set it again takes 0.21× native's time, with
+half the tokens, and passes all 24 of its episodes; native passed all 8 of its one
+repetition, so no quality gap shows at either difficulty. The Flare 500 hit 5 of 48
+TrellisMX episodes in all.
 
 The official Local Inference Lab release replaces the 2.25 bpw community package this
 profile first pinned (runbook of 2026-12-04, removed; its pins are in git history).
@@ -20,9 +23,12 @@ Everything that does not need desktop is done and checked:
 
 The five desktop steps (space, download, image, start and smoke, paired bench) are done.
 What is left:
-1. **Quality at a difficulty that separates the two:** harder paired-bench tasks, ones
-   native passes about half the time (open question 2).
-2. Open questions 4–6: the identity line online, relaxed ordering, promotion.
+1. **Native's reps 1–2 on the hard set** (about 4.5 h on the `deepseek` primary), to
+   pair TrellisMX's other 16 hard episodes (open question 2).
+2. **The Flare HTTP 500 on a repeated tool-argument name** (5 of 48 TrellisMX
+   episodes): report it upstream or find a Flare option that tolerates it, before
+   using the profile with Pi.
+3. Open questions 4–6: the identity line online, relaxed ordering, promotion.
 
 The package (359.84 GiB, verified) and the image stay on desktop; "Desktop procedure"
 steps 4–5 start it again.
@@ -142,13 +148,39 @@ both arms at temperature 1, top-p 1:
 - **Outcome: no detectable difference.** One discordant pair (McNemar p = 1.0): Flare
   answered `lru-ttl-cache` rep 0 with HTTP 500 "invalid DeepSeek tool arguments: tool
   argument names must be nonempty and unique". The model emitted a call with a repeated
-  argument name and Flare rejected its own output; ds4-native passes a malformed call
-  back, where it counts as broken and the model retries. So broken-call counts do not
-  compare across the two servers, and a client on Flare sees such a call as a failed
-  request (Pi included).
+  argument name and Flare rejected its own output. Maya passes the arguments string
+  through unchanged and a JSON parser keeps the last value, so on ds4-native the same
+  slip goes unnoticed (it is not even counted as broken). A client on Flare sees it as
+  a failed request (Pi included).
 - **The tasks are at native's ceiling** (24/24), so the bench can only show a gross
   regression: detecting one needs 6 discordant pairs (p = 0.031). Reproducing the card's
   57 vs 51 SWE-bench gap needs harder tasks, ones native passes about half the time.
+  Rescored by partial credit (share of hidden tests passed): native 100%, TrellisMX 99%,
+  −0.7 points (95% CI −2.1 to 0), sign-flip p = 1.0; the whole gap is the 500'd
+  episode, which had 15 of 18 tests passing.
+
+Hard set (`tasks-hard/`, 8 tasks with 36–121 hidden tests each; report
+`results/native-vs-trellismx-hard.md` in the bench). Native ran one repetition (its
+calibration pilot), TrellisMX three:
+
+| arm | passed | hidden tests | mean wall | mean completion tok | broken calls | endings |
+|---|---|---|---|---|---|---|
+| native, rep 0 | 8/8 | 100% | 998 s | 90,942 | 14 | finished 8 |
+| trellismx, rep 0 | 8/8 | 100% | 248 s | 43,659 | 2 | finished 8 |
+| trellismx, reps 0–2 | 24/24 | 100% | 237 s | 49,154 | 12 | finished 20, model-error 4 |
+
+- **Time per task: 0.21× native** (95% CI 0.15–0.33), the same factor as the first set.
+- **Tokens per task: 0.49× native** (0.43–0.57), against 0.78× on the first set: on
+  harder tasks TrellisMX reaches the same result in half the tokens and fewer steps.
+- **Outcome: no difference at this difficulty either.** Native passed all 8 on its one
+  attempt (7–27 min each), so pass/fail saturates again, and partial credit is 100% on
+  both sides. Native's reps 1–2 (about 4.5 h) remain to pair the other 16 episodes.
+- **The Flare HTTP 500 recurs**: 4 of the 24 hard episodes (`job-queue`, `line-diff`,
+  `rrule-expand`, `tiny-interp`), each after the code was complete, so no test was lost.
+  Across both sets it is 5 of 48 TrellisMX episodes, one of which cost a pass. Flare's
+  log gives only the column of the duplicate, not the call. In interactive use that is
+  a session-ending server error about once an hour of agentic work: the main obstacle
+  to using this profile with Pi, not speed or quality.
 
 ## Files
 
