@@ -13,7 +13,7 @@ slower per task. This bench measures per task.
 
 ```bash
 bun install
-bun test                       # 70 tests, ~5 s; needs Docker (pulls nothing at test time once the image is local)
+bun test                       # 72 tests, ~6 s; needs Docker (pulls nothing at test time once the image is local)
 bun run typecheck
 bun src/cli.ts validate        # every task's check fails the fixture and passes the reference solution
 ```
@@ -70,10 +70,14 @@ settings.
   and put the bound between them. `lru-ttl-cache` first had a 2 s bound that its own
   reference took 1.9–2.0 s to meet, and a native episode failed it by 3.5 ms; it is now
   12 s (reference ~2 s, a scan per call ~76–97 s).
-- **An unreachable endpoint is not a model failure.** A refused connection stops the
-  arm with exit code 2 and records nothing for the episode, so a re-run attempts it
-  again. An HTTP error or an unparsable reply is recorded as a `model-error` ending,
-  and counts as the model's failure. A request timeout counts as `time-limit`.
+- **An unreachable endpoint is not a model failure.** A refused or dropped connection
+  stops the arm with exit code 2 and records nothing for the episode, so a re-run
+  attempts it again. An HTTP error or an unparsable reply is recorded as a
+  `model-error` ending, and counts as the model's failure. A request counts as
+  `time-limit` only when the episode's own deadline ends it. Bun's `fetch` has an idle
+  timer that fails a request receiving nothing for 300–360 s, which a non-streaming
+  request to a slow model reaches; the adapter turns it off. Before that fix (2026-12-13)
+  it cut a native turn at 305 s and recorded the episode as `time-limit` after 864 s.
 
 ## Episode
 

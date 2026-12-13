@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SandboxPath } from '../domain/sandbox-path.ts';
 import { type DockerWorkspace, openWorkspace } from './docker-workspace.ts';
-import { openAiChat, parseReply, toWire } from './openai-chat.ts';
+import { openAiChat, parseReply, toWire, transportError } from './openai-chat.ts';
 import { taskDigest } from './task-store.ts';
 
 const PACKAGE = resolve(import.meta.dir, '../..');
@@ -67,6 +67,22 @@ describe('OpenAI wire', () => {
     const chat = openAiChat({ baseUrl: 'http://127.0.0.1:9/v1', apiKey: null }, { model: 'm', temperature: null, topP: null, extraBody: '{}' });
     const r = await chat([{ role: 'user', content: 'x' }], { maxTokens: 10, timeoutMs: 5_000 });
     expect(r.ok ? null : r.error.kind).toBe('network');
+  });
+  test('only the episode deadline makes a timeout; a runtime timer before it is a network failure', () => {
+    const bunIdle = new DOMException('The operation timed out.', 'TimeoutError');
+    expect(transportError(bunIdle, false)).toEqual({ kind: 'network', message: 'TimeoutError: The operation timed out.' });
+    expect(transportError(bunIdle, true)).toEqual({ kind: 'timeout' });
+    expect(transportError(new TypeError('socket closed'), false)).toEqual({ kind: 'network', message: 'TypeError: socket closed' });
+  });
+  test('openAiChat reports a timeout when its deadline passes mid-request', async () => {
+    const slow = Bun.serve({ port: 0, fetch: async () => { await Bun.sleep(5_000); return new Response('{}'); } });
+    try {
+      const chat = openAiChat({ baseUrl: `http://127.0.0.1:${slow.port}/v1`, apiKey: null }, { model: 'm', temperature: null, topP: null, extraBody: '{}' });
+      const r = await chat([{ role: 'user', content: 'x' }], { maxTokens: 10, timeoutMs: 300 });
+      expect(r.ok ? null : r.error).toEqual({ kind: 'timeout' });
+    } finally {
+      slow.stop(true);
+    }
   });
 });
 
