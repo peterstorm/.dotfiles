@@ -23,7 +23,8 @@
 # that may be serving, and the container is memory-capped so a misbehaving
 # downloader OOM-kills itself (and resumes), never the engine. Resumable: re-run to
 # continue. Only --verify writes $PKG/.download-complete (REPO@REV) and the receipt;
-# the image build and the run script refuse a package without that marker.
+# the run script refuses a package without that marker (the image build does not
+# need the package).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

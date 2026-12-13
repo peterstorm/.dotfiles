@@ -2,7 +2,8 @@
 # Build the TrellisMX profile's image: Local Inference Lab's published Flare runtime,
 # pinned by digest, with uid 1000 mapped to /flare-home (Dockerfile). Nothing is
 # compiled and nothing is copied in, so the Dockerfile goes in on stdin with no build
-# context, and the image does not wait for the package download. ~45 MB. No GPU
+# context, and the image does not wait for the package download. ~120 MB (119.5 MB
+# built on desktop, 2026-12-13). No GPU
 # needed; safe while another profile serves.
 set -euo pipefail
 

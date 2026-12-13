@@ -3,6 +3,8 @@
 ## Status
 
 **Prepared on the laptop on 2026-12-13 while desktop was off. Not yet run on GPUs.**
+Later the same day on desktop: space freed, image built, download started, the paired
+bench's `native` arm run (see "Desktop log").
 
 The official Local Inference Lab release replaces the 2.25 bpw community package this
 profile first pinned (runbook of 2026-12-04, removed; its pins are in git history).
@@ -185,9 +187,12 @@ closure plus a 32 GiB margin.
   while serving. That rules out `rpool`, which has about 31 GiB free.
 - `download-ds41-trellismx.sh --plan` measures and refuses without creating anything.
 
-The last known free space on `/models/nvme2` is about 130 GiB, after the v17 cores were
-exported on 2026-11-30. **About 262 GiB has to be freed.** The owner decides what goes.
-Measure first:
+**Done 2026-12-13.** Measured before: 347.6 GiB free (not the ~130 GiB last recorded
+after the v17 export on 2026-11-30), so 44 GiB short. The owner chose to delete the v16
+checkpoints (331 GiB); `/models/nvme2` then had 677.8 GiB free and `--plan` printed
+`SPACE OK`. XFS returns deleted space in the background: `df` showed 442 GiB at first and
+677.8 GiB some 20 s later, so re-measure before concluding a delete freed less than its
+size. The owner decides what goes. Measure first:
 
 ```
 df -B1 /models/nvme2
@@ -200,14 +205,15 @@ Candidates, cheapest loss first:
 | candidate | size | what is lost |
 |---|---|---|
 | `/models/nvme2/bench/*` | measure | Old benchmark receipts. Copy the JSONs off first. |
-| v16 checkpoints (`glm53-hyperflare/glm53-fp4-local`, `…/glm53-uncensored`) | ~165 GiB + measure | Re-exporting a v16 or v17 core first needs a re-download (v16 downloader). The cores themselves keep serving. |
+| v16 checkpoints (`glm53-hyperflare/glm53-fp4-local`, `…/glm53-uncensored`) | 166 + 165 GiB | **Deleted 2026-12-13.** Re-exporting a v16, v17 or v18 core now first needs a re-download (v16 downloader; the uncensored build also its conversion). The exported cores keep serving: the v18 launcher mounts only its own Flare store. |
 | v16 rollback packages in v16's Flare store (`glm53-fp4-local@gb202-tp2-202611291407`, `…291427`) | measure | The `glm`/`uncensored` rollback to v16. Free them with `flare models remove MODEL@VERSION`, then `flare models gc` in the v16 image as uid 1000. Removing the directory frees nothing (v17 runbook: Space). |
 
 Not candidates:
 - `/models/nvme2/ds41/engram.ds4n`: 188.8 GiB that the `warmind` and `deepseek` primaries
   serve from. It holds the same Engram tables as this package, but in ds4-native's format,
   so the two cannot share storage.
-- The v17 cores, which serve the `glm` and `uncensored` primaries.
+- The v18 cores (`glm53-hyperflare-v18`), which serve the `glm` and `uncensored`
+  primaries, and the v17 cores (`glm53-hyperflare-v17`), their rollback.
 
 ## Desktop procedure
 
@@ -304,6 +310,25 @@ is safe while a primary serves, until step 5.
 5. **Relaxed ordering.** The card's `RO=1` is an A/B on its own, as for GLM v17.
 6. **Promotion.** If it wins on time per task without losing tasks, make it a primary in a
    separate change: `switch-primary.sh`, `pi/models.json` and the INDEX primaries table.
+
+## Desktop log (2026-12-13)
+
+The branch was copied to desktop (`~/.dotfiles-ds41-trellismx-235`) before merging; the
+steps below ran from there.
+
+- **Power and state.** Desktop was off; reclaw's `workstation-power.ts on` booted it. The
+  `glm` primary (v18) came back at boot.
+- **Step 1, space.** See "Space": the v16 checkpoints were deleted, 677.8 GiB free.
+- **Step 2, image.** `IMAGE OK`, `flare 0.7.4`, image `sha256:eee37a34…`, 119.5 MB.
+- **Step 3, download.** Started with `--detach` at 08:58 CET (07:58 UTC). It ran at about 15 MiB/s over
+  desktop's Wi-Fi (both Ethernet ports unplugged), so 360 GiB takes about 7 hours. Writes
+  that slow do not contend with ds4-native's reads from the same NVMe, which is why the
+  `native` arm ran during the download.
+- **Step 9, `native` arm first.** `switch-primary.sh deepseek` (53 s, ready at once). A
+  one-episode smoke into a scratch file passed in 115 s with reasoning returned and 0
+  broken tool calls; ds4-native does not report reasoning tokens separately
+  (`reasoningTokens: null`). No `--extra-body` is needed. The full arm then ran with the
+  runbook's command.
 
 ## Offline verification (2026-12-13, laptop)
 
