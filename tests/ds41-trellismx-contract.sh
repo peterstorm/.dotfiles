@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Static contract for the DeepSeek-V4.1-Flash TrellisMX 2.25 bpw Flare test profile
+# Static contract for the DeepSeek-V4.1-Flash TrellisMX 2.35 bpw Flare test profile
 # (scripts/inference/deepseek/ds41-trellismx/). Without Docker, a GPU or the network it
-# proves that the package, runner, base image and signing key are pinned once
-# (pins.sh) and agree with the checked-in manifest and with each other (the
-# fingerprint is the sha256 of the pinned public key); that the download marks a
-# package complete only after hashing every file; that the image refuses any other
-# runner and maps uid 1000's home; that the run script fails closed on image, package,
-# workstation, endpoint and host memory before it reserves the GPUs, and passes the key
-# as a read-only file; that the switch reuses the Hyperflare transaction; and that the
-# profile is catalogued but is neither a primary nor in Pi's catalog.
+# proves that the package, its TP2 closure, the runtime image and the signing key are
+# pinned once (pins.sh) and agree with the checked-in manifest and with each other (the
+# fingerprint is the sha256 of the pinned public key; every manifest file is in the
+# closure the download fetches); that the download marks a package complete only after
+# hashing every file; that the image is the pinned upstream runtime by digest with uid
+# 1000's home mapped and nothing copied in; that the run script selects the TP2
+# deployment, keeps mDNS off, and fails closed on image, package, workstation, endpoint
+# and host memory before it reserves the GPUs, passing the key as a read-only file;
+# that the switch reuses the Hyperflare transaction; and that the profile is catalogued
+# but is neither a primary nor in Pi's catalog.
 # shellcheck disable=SC2016
 set -euo pipefail
 
@@ -26,14 +28,15 @@ WORKSTATION="$ROOT/scripts/inference/glm53/hyperflare-workstation.sh"
 CATALOG="$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
 SWITCH_PRIMARY="$ROOT/scripts/inference/switch-primary.sh"
 PI_MODELS="$ROOT/pi/models.json"
-RUNBOOK="$ROOT/scripts/inference/runbooks/ds41-trellismx-flare-runbook-2026-12-04.md"
+RUNBOOK_NAME="ds41-trellismx-flare-runbook-2026-12-13.md"
+RUNBOOK="$ROOT/scripts/inference/runbooks/$RUNBOOK_NAME"
 INDEX="$ROOT/scripts/inference/INDEX.md"
 
 # The pins, restated: a re-pin is a deliberate edit of both files.
-REPO="brandonmusic/deepseek-v41-flash-exl3-tr3-qec-flare"
-REVISION="6ce36cefa20b7f52037c908caebc6e37ed9a08bb"
-RUNNER_SHA256="e79ab6a28ae442b128a110a2e8c03a2ab856144009ddb7e052a4e0a334728c73"
-FINGERPRINT="c9532088cde6bc3f565383e0b5ea897ff9319090f694049ec1ce68221045870f"
+REPO="local-inference-lab/DeepSeek-V4.1-Flash-1017-TrellisMX-2.35bpw-FLARE"
+REVISION="72268d7daeb4b5943e16bc135f719a4fef510662"
+FLARE_IMAGE="ghcr.io/local-inference-lab/flare@sha256:4a43375c7258f30a1c641ca9c19c5e15cc1811b78efdae05a0657ef5b4d7d3fe"
+FINGERPRINT="937c0143f6856d3ee8ad164f62e3d804bd825d7a8750d0accb9a5849f703a8c1"
 CONTAINER="ds41-flash-trellismx-tp2"
 SERVED="deepseek-v4.1-flash-trellismx-tp2"
 
@@ -54,24 +57,30 @@ bash -n "$PINS" || fail "pins.sh does not parse"
 # shellcheck source=scripts/inference/deepseek/ds41-trellismx/pins.sh
 source "$PINS"
 [ "$TRELLISMX_REPO" = "$REPO" ] && [ "$TRELLISMX_REVISION" = "$REVISION" ] || fail "pins.sh repo/revision changed"
-[ "$TRELLISMX_RUNNER_SHA256" = "$RUNNER_SHA256" ] || fail "pins.sh runner changed"
+[ "$TRELLISMX_FLARE_IMAGE" = "$FLARE_IMAGE" ] || fail "pins.sh runtime image changed"
 [ "$TRELLISMX_SIGNING_KEY_FINGERPRINT" = "$FINGERPRINT" ] || fail "pins.sh signing key changed"
 [ "$TRELLISMX_CONTAINER" = "$CONTAINER" ] && [ "$TRELLISMX_SERVED" = "$SERVED" ] || fail "pins.sh container/served id changed"
-[ "$TRELLISMX_PUBLISHER" = brandonmusic ] || fail "the publisher namespace must be brandonmusic"
+[ "$TRELLISMX_PUBLISHER" = local-inference-lab ] || fail "the publisher namespace must be local-inference-lab"
+[ "$TRELLISMX_DEPLOYMENT" = gb202-tp2 ] || fail "the profile serves the resident TP2 deployment"
 [ "$(sha256sum "$MANIFEST" | cut -d' ' -f1)" = "$TRELLISMX_MANIFEST_SHA256" ] || fail "package.manifest does not match TRELLISMX_MANIFEST_SHA256"
 [ "$(trellismx_manifest_census <"$MANIFEST")" = "$TRELLISMX_FILES $TRELLISMX_BYTES" ] || fail "package.manifest census differs from pins.sh"
 [ "$(cut -d' ' -f3 "$MANIFEST" | sort -u | wc -l)" = "$TRELLISMX_FILES" ] || fail "package.manifest names a path twice"
 ! cut -d' ' -f3 "$MANIFEST" | grep -Eq '^/|(^|/)\.\.(/|$)' || fail "package.manifest has an absolute or escaping path"
-grep -Fxq "$TRELLISMX_CORE_SHA256 13441049 model.safetensors" "$MANIFEST" || fail "the core is not the manifest's model.safetensors"
-grep -Fxq "$TRELLISMX_RUNNER_SHA256 34598072 runner/flare-linux-x86_64" "$MANIFEST" || fail "the runner is not the manifest's runner"
-grep -Fxq "$TRELLISMX_PUBLISHER_KEYS_SHA256 468 publisher.json" "$MANIFEST" || fail "the publisher profile is not the manifest's publisher.json"
+while read -r _sha _size path; do
+  trellismx_in_closure "$path" || fail "package.manifest's $path is outside TRELLISMX_CLOSURE_PATTERNS"
+done <"$MANIFEST"
+! grep -Eq ' (weights/tp1|deployments/gb202-tp[12]-pool)/' "$MANIFEST" || fail "package.manifest holds another deployment's files"
+grep -Fxq "$TRELLISMX_CORE_SHA256 13522969 model.safetensors" "$MANIFEST" || fail "the core is not the manifest's model.safetensors"
+grep -Fxq "$TRELLISMX_PUBLISHER_KEYS_SHA256 480 publisher.json" "$MANIFEST" || fail "the publisher profile is not the manifest's publisher.json"
 for rank in 0 1; do
-  for part in graphs kernels initial-state initial-state-globals; do
+  for part in graphs kernels initial-state; do
     grep -Eq " deployments/gb202-tp2/rank-$rank/$part\.safetensors$" "$MANIFEST" || fail "manifest lacks rank $rank $part"
   done
-  [ "$(grep -Ec " weights/tp2/rank-$rank/layer-[0-9]{3}\.safetensors$" "$MANIFEST")" = 40 ] || fail "manifest lacks rank $rank's 40 layers"
+  [ "$(grep -Ec " weights/tp2/rank-$rank/group-[0-9]{3}\.safetensors$" "$MANIFEST")" = 11 ] || fail "manifest lacks rank $rank's 11 weight groups"
+  [ "$(grep -Ec " weights/shard-0$rank/extents-experts-seg-[0-9]{3}\.safetensors$" "$MANIFEST")" = 40 ] \
+    || fail "manifest lacks shard $rank's 40 expert extents"
 done
-[ "$(grep -Ec ' deployments/gb202-tp2/engram-[01]-shard-[01]-(weights|scales)\.safetensors$' "$MANIFEST")" = 8 ] \
+[ "$(grep -Ec ' weights/shard-0[01]/engram-[01]-(weights|scales)\.safetensors$' "$MANIFEST")" = 8 ] \
   || fail "manifest lacks the 8 Engram table files"
 # The fingerprint flare asks for is the sha256 of the raw ed25519 public key.
 [[ "$TRELLISMX_SIGNING_PUBLIC_KEY" =~ ^[0-9a-f]{64}$ ]] || fail "the public key is not 32 bytes of hex"
@@ -80,27 +89,34 @@ key_escapes="$(sed 's/../\\x&/g' <<<"$TRELLISMX_SIGNING_PUBLIC_KEY")"
 # shellcheck disable=SC2059 # the escapes are the format, by design
 [ "$(printf "$key_escapes" | sha256sum | cut -d' ' -f1)" = "$TRELLISMX_SIGNING_KEY_FINGERPRINT" ] \
   || fail "TRELLISMX_SIGNING_KEY_FINGERPRINT is not the sha256 of TRELLISMX_SIGNING_PUBLIC_KEY"
-[[ "$TRELLISMX_BASE_IMAGE" == debian:trixie-slim@sha256:* ]] || fail "the base must be Debian 13 (glibc >= 2.39), pinned by digest"
-[ "$TRELLISMX_IMAGE" = "peterstorm/flare-ds41-trellismx:runner-${RUNNER_SHA256:0:12}" ] || fail "the image tag must name the runner"
+[[ "$TRELLISMX_FLARE_IMAGE" =~ ^ghcr\.io/local-inference-lab/flare@sha256:[0-9a-f]{64}$ ]] \
+  || fail "the runtime must be Local Inference Lab's published flare image, pinned by digest"
+[[ "$TRELLISMX_FLARE_REVISION" =~ ^[0-9a-f]{40}$ ]] || fail "the runtime revision must be a full commit"
 [[ "$TRELLISMX_DEFAULT_ROOT" == /models/nvme2/* ]] || fail "the package must default to the NVMe (Engram tables are read while serving)"
+card=" ${TRELLISMX_CARD_ARGS[*]} "
+for arg in '--max-concurrency 16' '--mtp-draft-tokens 7' '--mtp-adaptive-verification ' \
+  '--mtp-max-verification-token-budget 64' '--kv-cache-limit memory'; do
+  [[ "$card" == *" $arg"* ]] || fail "TRELLISMX_CARD_ARGS lacks the card's $arg"
+done
 
 # --- the image -------------------------------------------------------------------
-contains "$DOCKERFILE" "ARG BASE_IMAGE=$TRELLISMX_BASE_IMAGE"
-contains "$DOCKERFILE" 'echo "$RUNNER_SHA256  /usr/local/bin/flare" | sha256sum -c -'
-contains "$DOCKERFILE" 'test -n "$RUNNER_SHA256"'
+contains "$DOCKERFILE" "ARG FLARE_IMAGE=$TRELLISMX_FLARE_IMAGE"
+contains "$DOCKERFILE" 'FROM ${FLARE_IMAGE}'
 contains "$DOCKERFILE" 'useradd --uid 1000 --gid 1000 --home-dir /flare-home'
 contains "$DOCKERFILE" 'test "$(getent passwd 1000 | cut -d: -f6)" = /flare-home'
-contains "$DOCKERFILE" "$TRELLISMX_LABEL_RUNNER=\"\${RUNNER_SHA256}\""
-contains "$DOCKERFILE" "$TRELLISMX_LABEL_BASE=\"\${BASE_IMAGE}\""
+contains "$DOCKERFILE" "$TRELLISMX_LABEL_FLARE_IMAGE=\"\${FLARE_IMAGE}\""
 contains "$DOCKERFILE" 'USER 1000:1000'
-contains "$BUILD" '--build-arg "BASE_IMAGE=$TRELLISMX_BASE_IMAGE"'
-contains "$BUILD" '--build-arg "RUNNER_SHA256=$TRELLISMX_RUNNER_SHA256"'
+contains "$DOCKERFILE" 'ENTRYPOINT ["/usr/local/bin/flare"]'
+absent "$DOCKERFILE" 'COPY '
+absent "$DOCKERFILE" 'ADD '
+contains "$BUILD" '--build-arg "FLARE_IMAGE=$TRELLISMX_FLARE_IMAGE"'
+contains "$BUILD" '- <"$SCRIPT_DIR/Dockerfile"'
 contains "$BUILD" 'trellismx_image_matches_pins "$labels"'
-contains "$BUILD" 'grep -Fxq "$TRELLISMX_REPO@$TRELLISMX_REVISION" "$PKG/.download-complete"'
-before "$BUILD" '.download-complete' 'docker build'
+contains "$BUILD" '[ "$version" = "flare $TRELLISMX_FLARE_VERSION" ]'
 
 # --- the download ----------------------------------------------------------------
-contains "$DOWNLOAD" 'hf download "$TRELLISMX_REPO" --revision "$TRELLISMX_REVISION" --local-dir /pkg'
+contains "$DOWNLOAD" 'hf download "$TRELLISMX_REPO" --revision "$TRELLISMX_REVISION" --local-dir /pkg$INCLUDES'
+contains "$DOWNLOAD" 'for pattern in "${TRELLISMX_CLOSURE_PATTERNS[@]}"; do INCLUDES+=" --include '"'"'$pattern'"'"'"; done'
 contains "$DOWNLOAD" 'HF_HUB_DISABLE_XET=1'
 contains "$DOWNLOAD" '--memory "$MEMORY_CAP" --memory-swap "$MEMORY_CAP"'
 contains "$DOWNLOAD" 'inference_verify_checkpoint_manifest "$PKG" "$MANIFEST" || return 1'
@@ -116,9 +132,16 @@ contains "$RUN" 'source "$SCRIPT_DIR/../../glm53/hyperflare-workstation.sh"'
 contains "$RUN" 'trellismx_image_matches_pins "$labels"'
 contains "$RUN" 'grep -Fxq "$TRELLISMX_REPO@$TRELLISMX_REVISION" "$PKG/.download-complete"'
 contains "$RUN" 'trellismx_resolve_embedding_tables "${EMBEDDING_TABLES:-disk}"'
-contains "$RUN" 'trellismx_resolve_prefix_cache "${PREFIX_CACHE:-16G}"'
+contains "$RUN" 'trellismx_resolve_gib ROW_CACHE "${ROW_CACHE:-32G}"'
+contains "$RUN" 'trellismx_resolve_gib PREFIX_CACHE "${PREFIX_CACHE:-16G}"'
 contains "$RUN" 'trellismx_pcie_perf_check_args "$PCIE_PERF_CHECK"'
 contains "$RUN" 'PCIE_PERF_CHECK="${PCIE_PERF_CHECK:-enforce}"'
+contains "$RUN" 'run /models/model.safetensors'
+contains "$RUN" '--deployment "$TRELLISMX_DEPLOYMENT"'
+contains "$RUN" '--no-advertise'
+contains "$RUN" '"${TRELLISMX_CARD_ARGS[@]}"'
+contains "$RUN" '--embedding-table-cache-size "$ROW_CACHE"'
+contains "$RUN" '--prefix-cache-memory "$PREFIX_CACHE"'
 contains "$RUN" '--dangerously-approve-key "$TRELLISMX_SIGNING_KEY_FINGERPRINT"'
 contains "$RUN" '--dangerously-accept-publisher "$TRELLISMX_PUBLISHER"'
 contains "$RUN" '--publisher-keys /models/publisher.json'
@@ -131,13 +154,14 @@ contains "$RUN" '-v "$PKG:/models:ro"'
 contains "$RUN" '--security-opt seccomp=unconfined'
 contains "$RUN" '--restart no'
 contains "$RUN" '[ "$(id -u)" = 1000 ]'
+contains "$RUN" 'trellismx_host_memory_shortfall "$(awk '"'"'/^MemAvailable:/ {print $2}'"'"' /proc/meminfo)" "$PREFIX_CACHE" "$ROW_CACHE"'
 absent "$RUN" '--embedding-table-storage ram'
 absent "$RUN" '-e VLLM_API_KEY'
 absent "$RUN" 'restart unless-stopped'
-for label in package served-model embedding-tables prefix-cache scheduler pcie-perf-check; do
+for label in package deployment served-model embedding-tables row-cache prefix-cache scheduler pcie-perf-check; do
   contains "$RUN" "ai.peterstorm.inference.$label="
 done
-contains "$RUN" '"$TRELLISMX_LABEL_RUNNER=$TRELLISMX_RUNNER_SHA256"'
+contains "$RUN" '"$TRELLISMX_LABEL_FLARE_IMAGE=$TRELLISMX_FLARE_IMAGE"'
 before "$RUN" 'IDENTITY_LABELS=(' 'if [ "$MODE" = --identity ]'
 before "$RUN" '.download-complete' 'if [ "$MODE" = --identity ]'
 before "$RUN" 'hyperflare_require_workstation' 'docker run -d'
@@ -162,13 +186,16 @@ absent "$PI_MODELS" "$SERVED"
 
 # --- documentation ---------------------------------------------------------------
 [ -f "$RUNBOOK" ] || fail "runbook missing: ${RUNBOOK#"$ROOT"/}"
-for needle in "$REVISION" "$FINGERPRINT" "$SERVED" "$CONTAINER" 'download-ds41-trellismx.sh --plan' \
-  'PCIE_PERF_CHECK=bypass switch-ds41-trellismx.sh start' 'EMBEDDING_TABLES' '## Space'; do
+for needle in "$REVISION" "$FINGERPRINT" "$SERVED" "$CONTAINER" "$TRELLISMX_DEPLOYMENT" \
+  'download-ds41-trellismx.sh --plan' 'PCIE_PERF_CHECK=bypass switch-ds41-trellismx.sh start' \
+  'EMBEDDING_TABLES' 'ROW_CACHE' '## Space' '## Quality' 'paired-task-bench'; do
   contains "$RUNBOOK" "$needle"
 done
-contains "$INDEX" 'ds41-trellismx-flare-runbook-2026-12-04.md'
+contains "$INDEX" "$RUNBOOK_NAME"
 contains "$INDEX" "$SERVED"
-contains "$PINS" 'ds41-trellismx-flare-runbook-2026-12-04.md'
+contains "$PINS" "$RUNBOOK_NAME"
+[ ! -e "$ROOT/scripts/inference/runbooks/ds41-trellismx-flare-runbook-2026-12-04.md" ] \
+  || fail "the 2.25 bpw runbook is replaced, not kept beside the 2.35 one"
 
 bash "$ROOT/tests/ds41-trellismx-unit.sh" >/dev/null || fail "tests/ds41-trellismx-unit.sh failed"
 echo "PASS: ds41-trellismx contract"

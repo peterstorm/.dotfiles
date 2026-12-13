@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Download the DeepSeek-V4.1-Flash TrellisMX 2.25 bpw Flare package (gb202, TP2) to
-# desktop, pinned to one revision and checked file by file against package.manifest.
+# Download the DeepSeek-V4.1-Flash TrellisMX 2.35 bpw Flare package's TP2 closure
+# (gb202-tp2) to desktop, pinned to one revision and checked file by file against
+# package.manifest.
 #
 #   download-ds41-trellismx.sh --plan     the space check alone: what is there, what is missing
 #   download-ds41-trellismx.sh [--detach] start (or attach to) the download and return
 #   download-ds41-trellismx.sh --wait     start or attach, wait, then --verify
-#   download-ds41-trellismx.sh --verify   re-hash all 116 files; on success write the marker
+#   download-ds41-trellismx.sh --verify   re-hash all 145 files; on success write the marker
 #
-# 361.68 GiB into $TRELLISMX_ROOT/package (default /models/nvme2/ds41-trellismx/package).
+# 359.84 GiB into $TRELLISMX_ROOT/package (default /models/nvme2/ds41-trellismx/package):
+# only the files TRELLISMX_CLOSURE_PATTERNS select (pins.sh), not the TP1 and pooled
+# deployments the same revision also carries.
 # The package is served from where it lands: flare reads the 188.8 GiB of Engram
 # tables from it while serving (desktop's 96 GB cannot hold them), so it must be
 # local NVMe. Every start refuses unless the filesystem can take what is still
@@ -131,6 +134,10 @@ else
   else
     echo "note: no HF token at $TOKEN_FILE - downloading unauthenticated (public repo)" >&2
   fi
+  # The pinned hf CLI takes one --include per pattern (checked with --dry-run on
+  # 2026-12-13: these select exactly the manifest's 145 files).
+  INCLUDES=""
+  for pattern in "${TRELLISMX_CLOSURE_PATTERNS[@]}"; do INCLUDES+=" --include '$pattern'"; done
   # The body lives beside the package (not in /tmp) so --restart on-failure can
   # re-read it after this script exits.
   DL_SCRIPT="$ROOT/.download-package.sh"
@@ -141,7 +148,7 @@ mkdir -p "\$HF_HOME"
 if [ -r /run/hf-token ]; then cp /run/hf-token "\$HF_HOME/token"; fi
 python -m pip install --quiet --no-cache-dir --user '$HF_HUB_PIN'
 export PATH="\$HOME/.local/bin:\$PATH" HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_PROGRESS_BARS=1
-hf download "$TRELLISMX_REPO" --revision "$TRELLISMX_REVISION" --local-dir /pkg
+hf download "$TRELLISMX_REPO" --revision "$TRELLISMX_REVISION" --local-dir /pkg$INCLUDES
 echo DOWNLOAD_COMPLETE
 EOF
   chmod 644 "$DL_SCRIPT"

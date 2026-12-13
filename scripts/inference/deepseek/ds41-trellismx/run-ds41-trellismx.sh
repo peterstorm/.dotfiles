@@ -1,31 +1,38 @@
 #!/usr/bin/env bash
-# DeepSeek-V4.1-Flash-1017 TrellisMX 2.25 bpw on Flare, TP2 across desktop's two RTX
-# PRO 6000 Blackwell cards: brandonmusic's prepared gb202 package (signed core,
-# 18,990 compiled SM120 kernels, 123 captured graphs) served by the package's own
-# prebuilt runner, unmodified. A test profile: switch-ds41-trellismx.sh starts it,
-# Pi's catalog does not offer it, and switch-primary.sh refuses to switch while it
-# holds the GPUs.
+# DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw on Flare, TP2 across desktop's two RTX
+# PRO 6000 Blackwell cards: Local Inference Lab's signed gb202 core, deployment
+# gb202-tp2 (all weights resident, 84 captured graphs a rank), served by their
+# published Flare runtime (0.7.4), unmodified. A test profile: switch-ds41-trellismx.sh
+# starts it, Pi's catalog does not offer it, and switch-primary.sh refuses to switch
+# while it holds the GPUs.
 #
 #   run-ds41-trellismx.sh --preflight   everything but the GPUs; prints the launch
 #   run-ds41-trellismx.sh --identity    the labels a launch would set now
 #   run-ds41-trellismx.sh [--launch]    start it at restart=no (the switch promotes it)
 #
-# What the core fixes (pins.sh, the runbook's "Prepared settings"): 16 slots, a
-# 1,048,576-token context, DSpark MTP with 7 drafts, 4,096-token row-sharded prefill,
-# vocabulary-parallel sampling, one concurrent image. What this script chooses:
+# What the core fixes (`flare inspect`, the runbook's Pins): 16 slots, a 1,048,576-token
+# context, 8,192-token prefill chunks, 88.28 GiB per rank, temperature and top-p 1.
+# The card's serving settings are fixed in pins.sh
+# (TRELLISMX_CARD_ARGS: DSpark MTP7, adaptive verification within 64 rows). What this
+# script chooses:
 #   EMBEDDING_TABLES  disk (default): the 188.8 GiB Engram tables are read from the
 #                     package on NVMe through io_uring. ram needs 320 GiB of host
 #                     RAM and is refused on desktop's 96 GB.
+#   ROW_CACHE         32G (default), whole GiB: host RAM for Engram rows read from disk
+#                     (flare's --embedding-table-cache-size; its own default is 4G). The
+#                     card's disk example uses 112G, which desktop's 96 GB cannot hold
+#                     beside the prefix cache; how much decode 32G costs is measured on
+#                     desktop (runbook: Open questions).
 #   PREFIX_CACHE      16G (default), whole GiB: warm host memory for prefix
-#                     checkpoints. The card's 48G assumes more RAM than desktop has
-#                     beside ~22 GiB of disk-table runtime.
-#   SCHEDULER         balanced (flare's default) or throughput (the card's benchmarks).
+#                     checkpoints. The card's 32G assumes more RAM than desktop has.
+#   SCHEDULER         balanced (flare's default and the card's) or throughput.
 #   PCIE_PERF_CHECK   enforce (default) or bypass. flare refuses PCIe TP2 when the host
 #                     fails its checks; desktop fails NVreg_EnablePCIERelaxedOrderingMode=0,
 #                     as for GLM v17, which the card asks to set to 1. The choice is a label.
 # Kept from GLM v17: the API key as a read-only file, the pinned signing key for
 # unattended first use, uid 1000, and the fail-closed workstation gates
-# (glm53/hyperflare-workstation.sh).
+# (glm53/hyperflare-workstation.sh). New with flare 0.7.4: --no-advertise, since a
+# non-loopback --host is otherwise announced over mDNS.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -50,7 +57,8 @@ case "$MODE" in
 esac
 EMBEDDING_TABLES="$(trellismx_resolve_embedding_tables "${EMBEDDING_TABLES:-disk}" \
   "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)")" || exit 2
-PREFIX_CACHE="$(trellismx_resolve_prefix_cache "${PREFIX_CACHE:-16G}")" || exit 2
+ROW_CACHE="$(trellismx_resolve_gib ROW_CACHE "${ROW_CACHE:-32G}")" || exit 2
+PREFIX_CACHE="$(trellismx_resolve_gib PREFIX_CACHE "${PREFIX_CACHE:-16G}")" || exit 2
 SCHEDULER="${SCHEDULER:-balanced}"
 case "$SCHEDULER" in
   balanced | throughput) ;;
@@ -72,7 +80,7 @@ labels="$(docker image inspect "$TRELLISMX_IMAGE" --format "$(trellismx_image_la
 mismatch="$(trellismx_image_matches_pins "$labels")" || { echo "error: image $TRELLISMX_IMAGE: $mismatch" >&2; exit 1; }
 
 # The package: verified once by the downloader (the marker), and still all there at
-# its pinned sizes now (116 stats, not a re-hash: --verify re-hashes).
+# its pinned sizes now (145 stats, not a re-hash: --verify re-hashes).
 [ ! -L "$ROOT" ] && [ ! -L "$PKG" ] || { echo "error: $ROOT and $PKG must not be symbolic links" >&2; exit 1; }
 grep -Fxq "$TRELLISMX_REPO@$TRELLISMX_REVISION" "$PKG/.download-complete" 2>/dev/null || {
   echo "error: no verified package at $PKG; run scripts/inference/deepseek/ds41-trellismx/download-ds41-trellismx.sh --wait" >&2
@@ -93,9 +101,11 @@ done <"$MANIFEST_FILE"
 # only when it carries every one (hyperflare-switch.sh target_serves_request).
 IDENTITY_LABELS=(
   "ai.peterstorm.inference.package=$TRELLISMX_REPO@$TRELLISMX_REVISION"
-  "$TRELLISMX_LABEL_RUNNER=$TRELLISMX_RUNNER_SHA256"
+  "ai.peterstorm.inference.deployment=$TRELLISMX_DEPLOYMENT"
+  "$TRELLISMX_LABEL_FLARE_IMAGE=$TRELLISMX_FLARE_IMAGE"
   "ai.peterstorm.inference.served-model=$TRELLISMX_SERVED"
   "ai.peterstorm.inference.embedding-tables=$EMBEDDING_TABLES"
+  "ai.peterstorm.inference.row-cache=$ROW_CACHE"
   "ai.peterstorm.inference.prefix-cache=$PREFIX_CACHE"
   "ai.peterstorm.inference.scheduler=$SCHEDULER"
   "ai.peterstorm.inference.pcie-perf-check=$PCIE_PERF_CHECK"
@@ -108,10 +118,13 @@ fi
 # shellcheck disable=SC2054 # "0,1" is flare's single --gpus value, not two elements
 FLARE_ARGS=(
   run /models/model.safetensors
-  --gpus 0,1 --host 0.0.0.0 --port 8000
+  --deployment "$TRELLISMX_DEPLOYMENT"
+  --gpus 0,1 --host 0.0.0.0 --port 8000 --no-advertise
   --served-model-name "$TRELLISMX_SERVED"
   --api-key-file /run/inference/api-key
+  "${TRELLISMX_CARD_ARGS[@]}"
   --embedding-table-storage "$EMBEDDING_TABLES"
+  --embedding-table-cache-size "$ROW_CACHE"
   --prefix-cache-memory "$PREFIX_CACHE"
   --scheduler-policy "$SCHEDULER"
   # Unattended first use: the publisher profile verifies the signatures, and the
@@ -133,10 +146,10 @@ hyperflare_require_workstation "$SCRIPT_DIR" || exit 1
 inference_remove_container_if_present "$TRELLISMX_CONTAINER"
 hyperflare_require_free_endpoint || exit 1
 # Checked here, after the switch stopped whatever served before: the disk-table
-# runtime and the prefix cache must fit in what the host has free now.
-shortfall="$(trellismx_host_memory_shortfall "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" "$PREFIX_CACHE")"
+# runtime and both caches must fit in what the host has free now.
+shortfall="$(trellismx_host_memory_shortfall "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" "$PREFIX_CACHE" "$ROW_CACHE")"
 [ "$shortfall" = 0 ] || {
-  echo "error: host memory is $shortfall GiB short of ${TRELLISMX_HOST_BASE_GIB} GiB + PREFIX_CACHE $PREFIX_CACHE; lower PREFIX_CACHE or free memory" >&2
+  echo "error: host memory is $shortfall GiB short of ${TRELLISMX_HOST_BASE_GIB} GiB + ROW_CACHE $ROW_CACHE + PREFIX_CACHE $PREFIX_CACHE; lower a cache or free memory" >&2
   exit 1
 }
 install -d -m 700 "$FLARE_HOME"
@@ -169,8 +182,8 @@ docker run -d --init \
   "$TRELLISMX_IMAGE" \
   "${FLARE_ARGS[@]}"
 
-printf "Started DeepSeek-V4.1-Flash TrellisMX Flare TP2 profile '%s' (%s tables, prefix cache %s). Follow: docker logs -f %s\n" \
-  "$TRELLISMX_CONTAINER" "$EMBEDDING_TABLES" "$PREFIX_CACHE" "$TRELLISMX_CONTAINER"
+printf "Started DeepSeek-V4.1-Flash TrellisMX Flare TP2 profile '%s' (%s tables, row cache %s, prefix cache %s). Follow: docker logs -f %s\n" \
+  "$TRELLISMX_CONTAINER" "$EMBEDDING_TABLES" "$ROW_CACHE" "$PREFIX_CACHE" "$TRELLISMX_CONTAINER"
 printf "API key: %s (send as 'Authorization: Bearer <key>')\n" "$KEYFILE"
 printf '%s\n' "Served model id: $TRELLISMX_SERVED."
 printf '%s\n' 'Metrics: :8000/metrics (raw flare_*) and the model-labelled bridge on :8011.'
