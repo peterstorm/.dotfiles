@@ -1,0 +1,5 @@
+{
+  "name": "lru-ttl-cache",
+  "type": "module",
+  "private": true
+}

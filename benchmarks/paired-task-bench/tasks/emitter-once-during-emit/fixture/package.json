@@ -1,0 +1,5 @@
+{
+  "name": "emitter-once-during-emit",
+  "type": "module",
+  "private": true
+}
