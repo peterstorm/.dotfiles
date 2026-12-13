@@ -1,0 +1,8 @@
+{
+  "id": "json-pointer",
+  "title": "Implement RFC 6901 JSON Pointer get and immutable set",
+  "maxSteps": 40,
+  "maxCompletionTokens": 150000,
+  "timeoutSeconds": 1500,
+  "check": ["bun", "test", "./__hidden__/"]
+}

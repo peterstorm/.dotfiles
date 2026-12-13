@@ -132,8 +132,10 @@ describe("monitor repair regression (monitor-review-20261116)", () => {
 		const h = harness();
 		// Detached wrapper-shaped process carrying the monitor's argv marker; the exec
 		// replaces the image with a foreign argv0 at the same pid — how a recycled pid
-		// presents after the monitor exited. Cancel must refuse to signal it.
-		const foreign = spawn("bash", ["-c", "sleep 0.4; exec -a foreign-recycled sleep 30", "pi-monitor-gate"], { detached: true, stdio: "ignore" });
+		// presents after the monitor exited. Cancel must refuse to signal it. The foreign
+		// image is bash, not sleep: a multi-call coreutils (NixOS's coreutils-full)
+		// dispatches on argv0 and exits at once on "foreign-recycled", leaving no pid to gate.
+		const foreign = spawn("bash", ["-c", "sleep 0.4; exec -a foreign-recycled bash -c 'sleep 30'", "pi-monitor-gate"], { detached: true, stdio: "ignore" });
 		const pid = foreign.pid ?? 0;
 		expect(pid).toBeGreaterThan(0);
 		try {

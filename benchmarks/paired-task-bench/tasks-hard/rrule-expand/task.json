@@ -1,0 +1,8 @@
+{
+  "id": "rrule-expand",
+  "title": "Expand an iCalendar RRULE subset in an IANA time zone",
+  "maxSteps": 100,
+  "maxCompletionTokens": 300000,
+  "timeoutSeconds": 5400,
+  "check": ["bun", "test", "./__hidden__/"]
+}

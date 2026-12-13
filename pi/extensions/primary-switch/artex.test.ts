@@ -56,6 +56,7 @@ const SERVED: Readonly<Record<Primary, string>> = {
 	uncensored: "glm-5.3-flash-hyperflare-tp2-v18-uncensored",
 	warmind: "warmind-1017-native",
 	deepseek: "deepseek-v4.1-flash-native",
+	trellis: "deepseek-v4.1-flash-trellismx-tp2",
 };
 
 const targetFor = (primary: Primary): ArtexTarget => {
@@ -72,6 +73,7 @@ describe("the engines, against their launchers", () => {
 		const launchers: Readonly<Record<string, Engine>> = {
 			GLM_SWITCH: "hyperflare",
 			DS41_RUN: "ds4-native",
+			TRELLISMX_SWITCH: "flare",
 		};
 		const fromScript = new Map<string, Engine>();
 		// An arm may continue over lines; its launcher is the last "$NAME" before the arm's `;;`.
@@ -91,6 +93,12 @@ describe("the engines, against their launchers", () => {
 		const capacity = read("scripts/inference/glm53/glm53-v18-hyperflare/pins.sh");
 		const slots = new RegExp(`^\\s+(?:[a-z]+ \\| )*${mode}(?: \\| [a-z]+)*\\) echo "[01] (\\d+)" ;;$`, "m").exec(capacity)?.[1];
 		expect(Number(slots)).toBe(ENGINE_LANES.hyperflare);
+		// Flare's slots are TrellisMX's launcher default, which switch-primary.sh keeps by clearing
+		// MAX_CONCURRENCY from the environment it starts the switcher with.
+		const trellis = read("scripts/inference/deepseek/ds41-trellismx/run-ds41-trellismx.sh");
+		const flareSlots = /^MAX_CONCURRENCY="\$\(trellismx_resolve_concurrency "\$\{MAX_CONCURRENCY:-(\d+)\}"\)"/m.exec(trellis)?.[1];
+		expect(Number(flareSlots)).toBe(ENGINE_LANES.flare);
+		expect(read("scripts/inference/switch-primary.sh")).toMatch(/^TRELLISMX_ENV=\(-u MAX_CONCURRENCY /m);
 	});
 
 	it("hands ARTEX every primary's context window inside the range ARTEX takes as given", () => {
@@ -138,6 +146,16 @@ describe("the agent shape an engine allows", () => {
 		expect(agentShapeFor(1)).toEqual({ workers: 1, tasks: 1 });
 		expect(agentShapeFor(ENGINE_LANES["ds4-native"])).toEqual({ workers: 3, tasks: 1 });
 		expect(agentShapeFor(ENGINE_LANES.hyperflare)).toEqual({ workers: 3, tasks: 2 });
+		expect(agentShapeFor(ENGINE_LANES.flare)).toEqual({ workers: 3, tasks: 2 });
+	});
+
+	it("hands ARTEX TrellisMX's 400K catalog cap, not Flare's 1M engine context", () => {
+		expect(targetFor("trellis")).toEqual({
+			model: "deepseek-v4.1-flash-trellismx-tp2",
+			baseUrl: BASE,
+			contextWindowK: 400,
+			shape: { workers: 3, tasks: 2 },
+		});
 	});
 });
 

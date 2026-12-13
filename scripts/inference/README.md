@@ -6,13 +6,15 @@ in `runbooks/` are the source of truth for rationale; the contract tests in
 `tests/` are the source of truth for the pins. [INDEX.md](INDEX.md) maps primaries,
 launchers, runbooks and contracts; retired runbooks live in `runbooks/archive/`.
 
-**Primaries (since 2026-11-14).** Pi offers exactly four local models: `warmind-1017-native`
+**Primaries (since 2026-11-14).** Pi offers exactly five local models: `warmind-1017-native`
 and `deepseek-v4.1-flash-native` (ds4-native, `deepseek/ds41-1017-native/`),
 `glm-5.3-flash-hyperflare-tp2-v18` plus `glm-5.3-flash-hyperflare-tp2-v18-uncensored`,
 dealignai's UNCENSORED build converted into v16's storage (upstream Hyperflare v18 since
 2026-12-08, `glm53/`; one launcher set, one `VARIANT`, named in `glm53/hyperflare-variants.sh`;
-v17's build of the same two, and v16's fork build before it, stay launchable as the rollback).
-GLM-5.3 full (753B) on ds4-native's GLM engine, offered from 2026-11-21 with three Backbones,
+v17's build of the same two, and v16's fork build before it, stay launchable as the rollback),
+and since 2026-12-13 `deepseek-v4.1-flash-trellismx-tp2`, DeepSeek-V4.1-Flash TrellisMX
+2.35 bpw on Local Inference Lab's Flare 0.7.4 (`deepseek/ds41-trellismx/`, 8 slots, Pi's
+context capped at 400K). GLM-5.3 full (753B) on ds4-native's GLM engine, offered from 2026-11-21 with three Backbones,
 was retired on 2026-12-08 together with its model stores.
 Switch between them with `switch-primary.sh [toggle|PRIMARY|status]`
 from any machine: a pure decision (`primary_decide`, `tests/switch-primary-unit.sh`)
@@ -33,7 +35,11 @@ qwen38/    Qwen3.8 profiles: 27B BF16 downloaders and launchers, DSpark,
            family-12 QSA kernel is non-deterministic. Existing 27B launchers remain validated rollback pins.
 deepseek/  DeepSeek-V4-Flash-0731 r18 rollback plus the source-guarded
            DeepSeek-V4-Flash-Vision-Exp r21 overlay, downloader, launcher,
-           transactional switcher, and target/fixed-K6 qualification probes.
+           transactional switcher, and target/fixed-K6 qualification probes;
+           ds41-1017-native/ (the warmind and deepseek primaries); and
+           ds41-trellismx/, the trellis primary, serving Local Inference Lab's signed
+           DeepSeek-V4.1-Flash TrellisMX 2.35 bpw Flare package (gb202-tp2, disk
+           Engram) on their pinned Flare 0.7.4 image through the Hyperflare switch.
 glm53/     GLM-5.3-Flash profiles: immutable NVFP4 and EXL3 K4 checkpoints,
            digest-pinned custom vLLM SM120 images, a multimodal 262K NVFP4 TP2
            profile, a conservative 128K/C1 EXL3 rollback, an upstream-aligned

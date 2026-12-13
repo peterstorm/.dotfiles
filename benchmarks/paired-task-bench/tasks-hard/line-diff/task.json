@@ -1,0 +1,8 @@
+{
+  "id": "line-diff",
+  "title": "Minimal line diff, unified hunks and a strict patch applier",
+  "maxSteps": 100,
+  "maxCompletionTokens": 300000,
+  "timeoutSeconds": 5400,
+  "check": ["bun", "test", "./__hidden__/"]
+}

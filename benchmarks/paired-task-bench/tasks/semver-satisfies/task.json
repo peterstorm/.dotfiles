@@ -1,0 +1,8 @@
+{
+  "id": "semver-satisfies",
+  "title": "Implement semver range matching (no prereleases)",
+  "maxSteps": 40,
+  "maxCompletionTokens": 150000,
+  "timeoutSeconds": 1500,
+  "check": ["bun", "test", "./__hidden__/"]
+}

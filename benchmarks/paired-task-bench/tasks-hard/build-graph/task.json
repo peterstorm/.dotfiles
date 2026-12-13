@@ -1,0 +1,8 @@
+{
+  "id": "build-graph",
+  "title": "Implement an incremental build planner with early cutoff, canonical topological order and cycle reporting",
+  "maxSteps": 100,
+  "maxCompletionTokens": 300000,
+  "timeoutSeconds": 5400,
+  "check": ["bun", "test", "./__hidden__/"]
+}

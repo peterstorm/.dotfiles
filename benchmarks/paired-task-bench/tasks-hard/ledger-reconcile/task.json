@@ -1,0 +1,8 @@
+{
+  "id": "ledger-reconcile",
+  "title": "Find three defects behind wrong month-end numbers in a multi-currency double-entry ledger",
+  "maxSteps": 100,
+  "maxCompletionTokens": 300000,
+  "timeoutSeconds": 5400,
+  "check": ["bun", "test", "./__hidden__/"]
+}
