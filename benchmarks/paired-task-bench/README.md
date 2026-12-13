@@ -13,7 +13,7 @@ slower per task. This bench measures per task.
 
 ```bash
 bun install
-bun test                       # 72 tests, ~6 s; needs Docker (pulls nothing at test time once the image is local)
+bun test                       # 81 tests, ~6 s; needs Docker (pulls nothing at test time once the image is local)
 bun run typecheck
 bun src/cli.ts validate        # every task's check fails the fixture and passes the reference solution
 ```
@@ -118,15 +118,18 @@ to the record.
 |---|---|
 | Passed (95% Wilson) | Per arm, over the paired runs |
 | Only A / only B passed, exact McNemar p | The paired outcome test: the pairs where the arms disagree |
+| Hidden tests passed, B minus A, exact sign-flip p | Partial credit: each run's share of its task's hidden tests, read from the check's `bun test` summary in the record. A task's count is the most tests any of its paired runs completed (a hidden file that fails to load counts as one failure). Per arm the mean over tasks; B minus A with a 95% bootstrap interval over tasks and the exact paired permutation (sign-flip) test over tasks. A run whose check left no summary scores 0 and is counted |
 | Wall-clock per task, completion tokens per task | B over A, as the geometric mean of the per-task ratios (means over reps), with a 95% bootstrap interval over tasks (4,000 resamples, seeded: `--seed`, default 20261213) |
 | …, tasks both arms passed every time | The same ratios, only where the outcome was equal: cost at equal quality |
 | Completion tokens per pass | All completion tokens an arm spent, divided by its passes: the price of one success |
 | Mean steps, broken tool calls, endings | Where the difference comes from |
 
 **Power.** With 8 tasks × 3 reps there are 24 pairs. McNemar detects a large pass-rate
-gap at best (with 6 discordant pairs all one way, p = 0.031). The cost ratios are
-the sharper instrument: their interval is over tasks. A pass-rate verdict needs more
-tasks, not more reps.
+gap at best (with 6 discordant pairs all one way, p = 0.031). The cost ratios and the
+hidden-test share are the sharper instruments: their intervals are over tasks, and a
+share moves when a model gets a task mostly right, where pass/fail does not. With 8
+tasks the sign-flip test's smallest p-value is 2/256 = 0.008 (every task one way).
+Partial credit needs no re-run: it is read from records already written.
 
 ## Tasks
 
@@ -144,8 +147,9 @@ tasks, not more reps.
 ### Hard set (`tasks-hard/`)
 
 The set above sits at ds4-native's ceiling (24/24 on 2026-12-13), so it can show
-only a gross regression. `tasks-hard/` aims at native passing about half the time,
-where nearly equal models can separate; its design and rules are in
+only a gross regression. `tasks-hard/` asks more of a model per task, so that
+hidden-test shares spread out and nearly equal models can separate; its design and
+rules are in
 `tasks-hard/DESIGN.md`. Budgets are 100 steps, 300,000 completion tokens and 90
 minutes for both arms: a safety net, not a criterion, since native decodes 3–4×
 slower. Run it with `--tasks tasks-hard` into its own results file and arm names.

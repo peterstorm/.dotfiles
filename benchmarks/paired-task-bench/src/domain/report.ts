@@ -1,5 +1,5 @@
 // The comparison as Markdown. Pure: the CLI writes it.
-import type { ArmSummary, Comparison } from './compare.ts';
+import type { ArmSummary, Comparison, PartialCredit } from './compare.ts';
 import type { RatioEstimate } from './stats.ts';
 
 const pct = (x: number): string => (Number.isNaN(x) ? '–' : `${(x * 100).toFixed(0)}%`);
@@ -15,6 +15,22 @@ const describeEnds = (ends: Readonly<Record<string, number>>): string =>
     .join(', ');
 
 const tableRow = (cells: ReadonlyArray<string | number>): string => `| ${cells.join(' | ')} |`;
+
+const points = (x: number): string => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}`;
+
+const describeCredit = (c: Comparison, credit: PartialCredit | null): string => {
+  if (credit === null) return '**Hidden tests passed.** No run reported a test count.';
+  const d = credit.difference;
+  const uncounted =
+    credit.uncountedA + credit.uncountedB > 0
+      ? ` Runs with no test count, scored 0: ${credit.uncountedA} of ${c.a.arm}, ${credit.uncountedB} of ${c.b.arm}.`
+      : '';
+  return (
+    `**Hidden tests passed** (partial credit: each run's share of its task's hidden tests, tasks weighted equally). ` +
+    `${c.a.arm} ${pct(credit.a)}, ${c.b.arm} ${pct(credit.b)}; ${c.b.arm} minus ${c.a.arm}: ${points(d.difference)} points ` +
+    `(95% CI ${points(d.ci.lo)} to ${points(d.ci.hi)}, ${d.pairs} tasks), exact sign-flip p = ${d.p.toFixed(3)}.${uncounted}`
+  );
+};
 
 const armRow = (s: ArmSummary): string =>
   tableRow([
@@ -45,6 +61,8 @@ export const renderReport = (c: Comparison): string => {
     `**Outcome.** Only ${c.a.arm} passed ${c.onlyAPassed} pairs; only ${c.b.arm} passed ${c.onlyBPassed}. ` +
       `Exact McNemar p = ${c.mcnemarP.toFixed(3)}.`,
     '',
+    describeCredit(c, c.partialCredit),
+    '',
     `**Cost, ${c.b.arm} over ${c.a.arm}** (geometric mean of per-task ratios, bootstrap over tasks):`,
     '',
     `- wall-clock per task: ${describeRatio(c.wallRatio)}`,
@@ -54,10 +72,22 @@ export const renderReport = (c: Comparison): string => {
     '',
     '## Per task',
     '',
-    `| Task | Reps | ${c.a.arm} passed | ${c.b.arm} passed | ${c.a.arm} wall s | ${c.b.arm} wall s | ${c.a.arm} tok | ${c.b.arm} tok |`,
-    '|---|---|---|---|---|---|---|---|',
+    `| Task | Reps | ${c.a.arm} passed | ${c.b.arm} passed | Hidden tests | ${c.a.arm} tests passed | ${c.b.arm} tests passed | ${c.a.arm} wall s | ${c.b.arm} wall s | ${c.a.arm} tok | ${c.b.arm} tok |`,
+    '|---|---|---|---|---|---|---|---|---|---|---|',
     ...c.tasks.map((t) =>
-      tableRow([t.task, t.reps, t.passA, t.passB, fixed(t.wallMsA / 1000, 1), fixed(t.wallMsB / 1000, 1), fixed(t.tokensA), fixed(t.tokensB)]),
+      tableRow([
+        t.task,
+        t.reps,
+        t.passA,
+        t.passB,
+        t.credit === null ? '–' : t.credit.tests,
+        t.credit === null ? '–' : pct(t.credit.a),
+        t.credit === null ? '–' : pct(t.credit.b),
+        fixed(t.wallMsA / 1000, 1),
+        fixed(t.wallMsB / 1000, 1),
+        fixed(t.tokensA),
+        fixed(t.tokensB),
+      ]),
     ),
     '',
   ].join('\n');

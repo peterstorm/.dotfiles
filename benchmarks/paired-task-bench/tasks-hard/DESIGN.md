@@ -1,8 +1,16 @@
 # Hard task set: design
 
 The first set (`../tasks/`) sits at native ds4-native's ceiling: 24/24 on 2026-12-13, so
-the bench could only show TrellisMX being grossly worse. This set aims at **native
-passing about half the time**, where two models of nearly equal quality can separate.
+the bench could only show TrellisMX being grossly worse. This set first aimed at
+**native passing about half the time**, where two models of nearly equal quality can
+separate on pass/fail. The native pilot on 2026-12-13 passed the first six tasks it
+finished, at 7–27 minutes and 40–160k tokens each, so harder still would make an arm
+take most of a day. Quality is instead measured by **partial credit** (the share of
+hidden tests passed, with a paired sign-flip test over tasks; see the bench README's
+report section), which separates close models without a task near 50%: these tasks'
+36–124 hidden tests give the share room to move. A task is reworked only if native
+fails it outright or its tests are all-or-nothing.
+
 It is a separate directory so the first set stays a stable baseline:
 
 ```
@@ -66,5 +74,5 @@ and any visible tests), `hidden/*.hidden.test.ts` (imports `../src/…`), `solut
 2. The assertion audit: each hidden assertion traced to the prompt or fixture text that
    determines it.
 3. Any timing bound measured in the sandbox image under its limits (reference and naive).
-4. Calibration: a pilot on native; a task native always passes or never passes is
-   reworked or dropped.
+4. Calibration: a pilot on native; a task native never makes progress on, or whose
+   hidden tests pass all together or not at all, is reworked or dropped.

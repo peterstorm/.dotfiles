@@ -1,11 +1,15 @@
 // The comparison's statistics and pairing rules.
 import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
-import { compare, pairRuns } from './compare.ts';
+import { compare, pairRuns, parseCheckCount } from './compare.ts';
 import { type ArmName, type ArmSettings, emptyTally, RUN_SCHEMA, type RunRecord, type Task, type TaskId } from './model.ts';
 import { pendingEpisodes } from './plan.ts';
 import { renderReport } from './report.ts';
-import { mcnemarExact, mulberry32, pairedRatio, wilson } from './stats.ts';
+import { mcnemarExact, mulberry32, pairedDifference, pairedRatio, wilson } from './stats.ts';
+
+// The end of a `bun test` run's output, as a check's tail holds it.
+const bunTail = (pass: number, fail: number): string =>
+  `bun test v1.4.4 (38afee6c8)\n\n__hidden__/x.hidden.test.ts:\n(pass) one case [0.12ms]\n\n ${pass} pass\n ${fail} fail\n 40 expect() calls\nRan ${pass + fail} tests across 1 file. [31.00ms]\n`;
 
 const A = 'native' as ArmName;
 const B = 'trellis' as ArmName;
@@ -78,6 +82,51 @@ describe('stats', () => {
     expect((forward?.ratio ?? 0) * (back?.ratio ?? 0)).toBeCloseTo(1, 10);
     expect(pairedRatio([{ a: 0, b: 1 }], mulberry32(1))).toBeNull();
   });
+  test('pairedDifference is exact for a constant difference and negates when arms swap', () => {
+    fc.assert(
+      fc.property(fc.array(fc.double({ min: 0, max: 1, noNaN: true }), { minLength: 1, maxLength: 10 }), fc.double({ min: -0.5, max: 0.5, noNaN: true }), (as, k) => {
+        const d = pairedDifference(as.map((a) => ({ a, b: a + k })), mulberry32(1), 200);
+        expect(d?.difference).toBeCloseTo(k, 9);
+        expect(d?.ci.lo).toBeCloseTo(k, 9);
+        expect(d?.ci.hi).toBeCloseTo(k, 9);
+      }),
+    );
+    fc.assert(
+      fc.property(fc.array(fc.record({ a: fc.double({ min: 0, max: 1, noNaN: true }), b: fc.double({ min: 0, max: 1, noNaN: true }) }), { minLength: 1, maxLength: 10 }), (pairs) => {
+        const forward = pairedDifference(pairs, mulberry32(2), 50);
+        const back = pairedDifference(pairs.map(({ a, b }) => ({ a: b, b: a })), mulberry32(2), 50);
+        expect((forward?.difference ?? 0) + (back?.difference ?? 0)).toBeCloseTo(0, 9);
+        expect(forward?.p).toBe(back?.p as number);
+        expect(forward?.p).toBeGreaterThan(0);
+        expect(forward?.p).toBeLessThanOrEqual(1);
+      }),
+    );
+    expect(pairedDifference([], mulberry32(1))).toBeNull();
+  });
+  test('the sign-flip p-value is exact for small samples and sampled for large ones', () => {
+    const same = (n: number, d: number) => Array.from({ length: n }, () => ({ a: 0.5, b: 0.5 + d }));
+    expect(pairedDifference(same(4, 0), mulberry32(1))?.p).toBe(1);
+    // Five equal gains: only "all +" and "all −" are as extreme, 2 of 32 assignments.
+    expect(pairedDifference(same(5, 0.1), mulberry32(1))?.p).toBeCloseTo(2 / 32, 12);
+    // Gains of 0.1, 0.2, 0.3: |sum| >= 0.6 only for all + and all −, 2 of 8.
+    expect(pairedDifference([{ a: 0, b: 0.1 }, { a: 0, b: 0.2 }, { a: 0, b: 0.3 }], mulberry32(1))?.p).toBeCloseTo(2 / 8, 12);
+    // 24 equal gains: 2 in 2^24 exactly; the sample of 100,000 sees none, so (0 + 1) / 100,001.
+    expect(pairedDifference(same(24, 0.1), mulberry32(1))?.p).toBeCloseTo(1 / 100_001, 12);
+  });
+});
+
+describe('parseCheckCount', () => {
+  test('reads the pass and fail lines a bun test run ends with', () => {
+    expect(parseCheckCount(bunTail(54, 0))).toEqual({ kind: 'counted', pass: 54, fail: 0 });
+    expect(parseCheckCount(bunTail(15, 3))).toEqual({ kind: 'counted', pass: 15, fail: 3 });
+    fc.assert(fc.property(fc.nat(5000), fc.nat(5000), (pass, fail) => expect(parseCheckCount(bunTail(pass, fail))).toEqual({ kind: 'counted', pass, fail })));
+  });
+  test('a tail without both lines is uncounted, and the last summary wins', () => {
+    expect(parseCheckCount('')).toEqual({ kind: 'uncounted' });
+    expect(parseCheckCount('error: Cannot find module\n 3 pass\n')).toEqual({ kind: 'uncounted' });
+    expect(parseCheckCount('(pass) 5 pass cases [1ms]\n(fail) 2 fail cases\n')).toEqual({ kind: 'uncounted' });
+    expect(parseCheckCount(`${bunTail(1, 9)}${bunTail(7, 3)}`)).toEqual({ kind: 'counted', pass: 7, fail: 3 });
+  });
 });
 
 describe('pairing', () => {
@@ -142,6 +191,66 @@ describe('compare', () => {
   test('is reproducible for a seed', () => {
     const again = compare(records, A, B, mulberry32(1));
     expect(again).toEqual(c);
+  });
+  test('without test counts there is no partial credit, and the report says so', () => {
+    if (!c.ok) throw new Error('compare failed');
+    expect(c.value.partialCredit).toBeNull();
+    expect(c.value.tasks.map((t) => t.credit)).toEqual([null, null]);
+    expect(renderReport(c.value)).toContain('**Hidden tests passed.** No run reported a test count.');
+  });
+});
+
+describe('partial credit', () => {
+  const tail = (checkTail: string) => ({ checkTail });
+  const records = [
+    // t1, 18 tests: A passes both reps; B passes 15 then all 18.
+    run(A, 't1', 0, true, 10_000, 1_000, tail(bunTail(18, 0))), run(B, 't1', 0, false, 30_000, 2_500, tail(bunTail(15, 3))),
+    run(A, 't1', 1, true, 12_000, 1_100, tail(bunTail(18, 0))), run(B, 't1', 1, true, 25_000, 2_000, tail(bunTail(18, 0))),
+    // t2, 10 tests: A's hidden file failed to load (bun counts one failure), B passed 8.
+    run(A, 't2', 0, false, 40_000, 4_000, tail(bunTail(0, 1))), run(B, 't2', 0, false, 20_000, 3_000, tail(bunTail(8, 2))),
+    // t3, 4 tests: A's check left no summary (scored 0), B passed all 4.
+    run(A, 't3', 0, false, 5_000, 900, tail('Killed\n')), run(B, 't3', 0, true, 9_000, 1_700, tail(bunTail(4, 0))),
+  ];
+  const c = compare(records, A, B, mulberry32(1));
+  test('each task scores against the most tests any of its runs completed', () => {
+    if (!c.ok) throw new Error('compare failed');
+    expect(c.value.tasks.map((t): unknown[] => [t.task, t.credit?.tests, t.credit?.a, t.credit?.b])).toEqual([
+      ['t1', 18, 1, (15 / 18 + 1) / 2],
+      ['t2', 10, 0, 0.8],
+      ['t3', 4, 0, 1],
+    ]);
+  });
+  test('tasks weigh equally; B minus A with its exact sign-flip p', () => {
+    if (!c.ok) throw new Error('compare failed');
+    const credit = c.value.partialCredit;
+    expect(credit?.a).toBeCloseTo(1 / 3, 12);
+    expect(credit?.b).toBeCloseTo((11 / 12 + 0.8 + 1) / 3, 12);
+    expect(credit?.difference.difference).toBeCloseTo((11 / 12 - 1 + 0.8 + 1) / 3, 12);
+    // Differences -1/12, 0.8 and 1: |sum| >= 1.7167 for + + +, − + +, + − −, − − −: 4 of 8.
+    expect(credit?.difference.p).toBeCloseTo(0.5, 12);
+    expect([credit?.uncountedA, credit?.uncountedB]).toEqual([1, 0]);
+  });
+  test('the report gives the shares, the difference and each task’s tests', () => {
+    if (!c.ok) throw new Error('compare failed');
+    const md = renderReport(c.value);
+    expect(md).toContain('native 33%, trellis 91%; trellis minus native: +57.2 points');
+    expect(md).toContain('exact sign-flip p = 0.500. Runs with no test count, scored 0: 1 of native, 0 of trellis.');
+    expect(md).toContain('| t1 | 2 | 2 | 1 | 18 | 100% | 92% |');
+  });
+  test('adding partial credit leaves the cost ratios’ intervals as they were', () => {
+    // Ten tasks, so a ratio's interval depends on the draws (with three, its ends are
+    // always the extreme ratios) and drawing partial credit first would move it.
+    const many = Array.from({ length: 10 }, (_, i) => [
+      run(A, `t${i}`, 0, true, 10_000 + 1_000 * i, 1_000 + 37 * i, tail(bunTail(10, 0))),
+      run(B, `t${i}`, 0, i % 3 !== 0, 9_000 + 2_300 * ((i * 7) % 10), 1_200 + 53 * ((i * 3) % 10), tail(bunTail(10 - (i % 4), i % 4))),
+    ]).flat();
+    const counted = compare(many, A, B, mulberry32(9));
+    const bare = compare(many.map((r) => ({ ...r, checkTail: '' })), A, B, mulberry32(9));
+    if (!counted.ok || !bare.ok) throw new Error('compare failed');
+    expect(counted.value.partialCredit).not.toBeNull();
+    expect(counted.value.wallRatio).toEqual(bare.value.wallRatio);
+    expect(counted.value.completionTokenRatio).toEqual(bare.value.completionTokenRatio);
+    expect(counted.value.wallRatioBothPassed).toEqual(bare.value.wallRatioBothPassed);
   });
 });
 

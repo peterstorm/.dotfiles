@@ -3,7 +3,26 @@
 // of arm A meets the record of arm B with the same task and repetition.
 import { assertNever, err, ok, type Result } from '../../../shared/result.ts';
 import { type ArmName, type ArmSettings, episodeKey, type RunRecord, sameSettings, type TaskId } from './model.ts';
-import { mcnemarExact, mean, pairedRatio, type Interval, type RatioEstimate, wilson } from './stats.ts';
+import { type DifferenceEstimate, mcnemarExact, mean, pairedDifference, pairedRatio, type Interval, type RatioEstimate, wilson } from './stats.ts';
+
+// What a check's output says about the hidden tests. `bun test` ends with " N pass" and
+// " M fail" lines; a tail without them (the check crashed or was killed first) is
+// uncounted and scores no test.
+export type CheckCount = Readonly<{ kind: 'counted'; pass: number; fail: number }> | Readonly<{ kind: 'uncounted' }>;
+
+const lastCount = (tail: string, word: 'pass' | 'fail'): number | null => {
+  const last = [...tail.matchAll(new RegExp(`^\\s*(\\d+) ${word}\\s*$`, 'gm'))].at(-1)?.[1];
+  return last === undefined ? null : Number(last);
+};
+
+export const parseCheckCount = (tail: string): CheckCount => {
+  const pass = lastCount(tail, 'pass');
+  const fail = lastCount(tail, 'fail');
+  return pass === null || fail === null ? { kind: 'uncounted' } : { kind: 'counted', pass, fail };
+};
+
+const testsPassed = (c: CheckCount): number => (c.kind === 'counted' ? c.pass : 0);
+const testsRun = (c: CheckCount): number => (c.kind === 'counted' ? c.pass + c.fail : 0);
 
 export type PairedRun = Readonly<{ task: TaskId; rep: number; a: RunRecord; b: RunRecord }>;
 
@@ -65,6 +84,11 @@ export type ArmSummary = Readonly<{
   ends: Readonly<Record<string, number>>;
 }>;
 
+// Partial credit on one task: its number of hidden tests (the most any of its paired runs
+// completed; a test file that fails to load counts as one failure, so a single run can
+// undercount) and each arm's mean share of them over the repetitions.
+export type TaskCredit = Readonly<{ tests: number; a: number; b: number }>;
+
 export type TaskRow = Readonly<{
   task: TaskId;
   reps: number;
@@ -74,6 +98,19 @@ export type TaskRow = Readonly<{
   wallMsB: number;
   tokensA: number;
   tokensB: number;
+  // null when no run of the task reported a test count.
+  credit: TaskCredit | null;
+}>;
+
+// Partial credit over tasks: each arm's mean share of hidden tests passed (tasks weigh
+// equally), B minus A with its interval and sign-flip p-value, and how many runs left no
+// count (scored 0).
+export type PartialCredit = Readonly<{
+  a: number;
+  b: number;
+  difference: DifferenceEstimate;
+  uncountedA: number;
+  uncountedB: number;
 }>;
 
 export type Comparison = Readonly<{
@@ -92,6 +129,8 @@ export type Comparison = Readonly<{
   // The same ratios over tasks both arms passed in every repetition: cost at equal outcome.
   wallRatioBothPassed: RatioEstimate | null;
   completionTokenRatioBothPassed: RatioEstimate | null;
+  // null when no task reported a test count.
+  partialCredit: PartialCredit | null;
   tasks: readonly TaskRow[];
 }>;
 
@@ -115,6 +154,13 @@ const summarise = (arm: ArmName, runs: readonly RunRecord[]): ArmSummary => {
   };
 };
 
+const taskCredit = (ps: readonly PairedRun[]): TaskCredit | null => {
+  const counts = ps.map((p) => ({ a: parseCheckCount(p.a.checkTail), b: parseCheckCount(p.b.checkTail) }));
+  const tests = Math.max(0, ...counts.flatMap((c) => [testsRun(c.a), testsRun(c.b)]));
+  if (tests === 0) return null;
+  return { tests, a: mean(counts.map((c) => testsPassed(c.a) / tests)), b: mean(counts.map((c) => testsPassed(c.b) / tests)) };
+};
+
 const taskRows = (pairs: readonly PairedRun[]): TaskRow[] => {
   const byTask = new Map<TaskId, PairedRun[]>();
   for (const p of pairs) byTask.set(p.task, [...(byTask.get(p.task) ?? []), p]);
@@ -127,7 +173,16 @@ const taskRows = (pairs: readonly PairedRun[]): TaskRow[] => {
     wallMsB: mean(ps.map((p) => p.b.wallMs)),
     tokensA: mean(ps.map((p) => p.a.tally.completionTokens)),
     tokensB: mean(ps.map((p) => p.b.tally.completionTokens)),
+    credit: taskCredit(ps),
   }));
+};
+
+const partialCredit = (pairs: readonly PairedRun[], tasks: readonly TaskRow[], random: () => number): PartialCredit | null => {
+  const credits = tasks.flatMap((t) => (t.credit === null ? [] : [t.credit]));
+  const difference = pairedDifference(credits, random);
+  if (difference === null) return null;
+  const uncounted = (side: 'a' | 'b') => pairs.filter((p) => parseCheckCount(p[side].checkTail).kind === 'uncounted').length;
+  return { a: mean(credits.map((c) => c.a)), b: mean(credits.map((c) => c.b)), difference, uncountedA: uncounted('a'), uncountedB: uncounted('b') };
 };
 
 // compare: the paired comparison. The bootstrap draws from RANDOM; seed it for a
@@ -158,6 +213,8 @@ export const compare = (
     completionTokenRatio: pairedRatio(tasks.map((t) => ({ a: t.tokensA, b: t.tokensB })), random),
     wallRatioBothPassed: pairedRatio(always.map((t) => ({ a: t.wallMsA, b: t.wallMsB })), random),
     completionTokenRatioBothPassed: pairedRatio(always.map((t) => ({ a: t.tokensA, b: t.tokensB })), random),
+    // Drawn last, so the ratios' intervals stay what they were before partial credit.
+    partialCredit: partialCredit(pairs, tasks, random),
     tasks,
   });
 };
