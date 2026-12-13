@@ -2,9 +2,12 @@
 
 ## Status
 
-**Prepared on the laptop on 2026-12-13 while desktop was off. Not yet run on GPUs.**
-Later the same day on desktop: space freed, image built, download started, the paired
-bench's `native` arm run (see "Desktop log").
+**Prepared on homelab on 2026-12-13 while desktop was off; run on desktop's GPUs the
+same afternoon.** It ran end to end (see "Desktop log" and "Measured on
+desktop"). It starts, passes acceptance, decodes at 266 tok/s (96% of the card) and
+finishes the paired bench's tasks in about a fifth of native's time with 22% fewer
+tokens; 23 of 24 passed against native's 24, the one loss a Flare HTTP 500 on a
+malformed tool call. The bench's tasks are too easy to separate the two on quality.
 
 The official Local Inference Lab release replaces the 2.25 bpw community package this
 profile first pinned (runbook of 2026-12-04, removed; its pins are in git history).
@@ -15,14 +18,14 @@ Everything that does not need desktop is done and checked:
 - the exact launch, rehearsed up to GPU initialisation;
 - the download's file selection, dry-run against the pinned revision.
 
-What is left needs desktop:
-1. Free the space.
-2. Download 359.84 GiB.
-3. Build the image (a ~120 MB pull).
-4. Start it, accept it, smoke it.
-5. Benchmark it against the `deepseek` primary with the paired task bench.
+The five desktop steps (space, download, image, start and smoke, paired bench) are done.
+What is left:
+1. **Quality at a difficulty that separates the two:** harder paired-bench tasks, ones
+   native passes about half the time (open question 2).
+2. Open questions 4–6: the identity line online, relaxed ordering, promotion.
 
-See "Desktop procedure".
+The package (359.84 GiB, verified) and the image stay on desktop; "Desktop procedure"
+steps 4–5 start it again.
 
 ## What it is
 
@@ -111,6 +114,42 @@ of RAM), so expect less than the card.
 task is TrellisMX on desktop, and does it lose tasks the exact MXFP4 model solves?
 `benchmarks/paired-task-bench` measures both.
 
+### Measured on desktop (2026-12-13)
+
+Throughput (`probe-hyperflare-throughput.py`, receipts in
+`/models/nvme2/bench/ds41-trellismx/`), defaults: disk Engram, 32G row cache, 16G
+prefix cache, balanced scheduler, PCIe check bypassed, 400 W:
+
+| | desktop | card | ds4-native `deepseek` (desktop) |
+|---|---|---|---|
+| decode, C=1 | **266 tok/s** (MTP length 2.93) | 277–279 | ~84–91 |
+| aggregate, C=4 / C=8 | 429 / 563 tok/s | 588 / 787 | |
+| prefill, 22K / 80K | **21.4k / 22.3k tok/s** | 32.6–32.7k | ~3.4k |
+
+Paired task bench (`results/native-vs-trellismx.md` in the bench), 8 tasks × 3 reps,
+both arms at temperature 1, top-p 1:
+
+| arm | passed (95% Wilson) | mean wall s | mean completion tok | broken tool calls | endings |
+|---|---|---|---|---|---|
+| native (`deepseek`) | 24/24 (86–100%) | 210.9 | 16,271 | 8 | finished 24 |
+| trellismx | 23/24 (80–99%) | 48.1 | 12,025 | 9 | finished 23, model-error 1 |
+
+- **Time per task: 0.21× native** (95% CI 0.18–0.25), about 4.8× faster; the same on
+  the 7 tasks both always passed (0.21×, 0.17–0.26). Nearly all of an episode is model
+  time, so this is decode and prefill speed, less 22% of the tokens.
+- **Tokens per task: 0.78× native** (0.69–0.91). The card's SWE-bench run had TrellisMX
+  making more tool calls; here it spent fewer tokens on 6 of 8 tasks.
+- **Outcome: no detectable difference.** One discordant pair (McNemar p = 1.0): Flare
+  answered `lru-ttl-cache` rep 0 with HTTP 500 "invalid DeepSeek tool arguments: tool
+  argument names must be nonempty and unique". The model emitted a call with a repeated
+  argument name and Flare rejected its own output; ds4-native passes a malformed call
+  back, where it counts as broken and the model retries. So broken-call counts do not
+  compare across the two servers, and a client on Flare sees such a call as a failed
+  request (Pi included).
+- **The tasks are at native's ceiling** (24/24), so the bench can only show a gross
+  regression: detecting one needs 6 discordant pairs (p = 0.031). Reproducing the card's
+  57 vs 51 SWE-bench gap needs harder tasks, ones native passes about half the time.
+
 ## Files
 
 | file | role |
@@ -171,8 +210,13 @@ when any of them changes and the switch relaunches.
 - `TRELLISMX_HOST_BASE_GIB` (18 GiB, an estimate that leaves out both caches);
 - plus `ROW_CACHE` and `PREFIX_CACHE`.
 
-The defaults need 66 GiB. Measure the base on desktop (procedure step 6) and update the
-pin.
+The defaults need 66 GiB. **Measured 2026-12-13:** the container held 40.6 GiB at idle
+and the same at its peak after the whole paired bench (cgroup: 34.4 GiB anon, 6.1 GiB
+mapped package files, 6.1 GiB shmem). Flare reserves both caches at start ("32768 MiB
+row cache", "host prefix cache memory 14.0 GiB"), so use does not grow it. Everything
+but the row cache is at most ~14.6 GiB, so the 18 GiB pin stays: it is a safe bound,
+and with decode at 96% of the card there is no reason to spend the margin on a bigger
+row cache.
 
 **Trust is unattended.** On every start flare checks the core against `publisher.json`.
 The pinned key and namespace (`--dangerously-approve-key`, `--dangerously-accept-publisher`)
@@ -290,6 +334,11 @@ is safe while a primary serves, until step 5.
 
 ## Open questions (answer on desktop)
 
+Answered on 2026-12-13: 1 (no: 266 tok/s at C=1, 96% of the card, with disk Engram and
+the 32G row cache), 2 (cost yes, 0.21× time and 0.78× tokens; outcome not separable at
+this task difficulty) and 3 (the gate passes on 0.7.4). Open: 2's quality half (harder
+tasks), 4, 5 and 6.
+
 1. **Disk Engram speed.** Is decode bound by Engram row reads from the chipset-attached
    NVMe (~6.5–7 GB/s)?
    - Compare c1 decode with the card's 277 tok/s, keeping 400 W, RO=0 and the 32G row
@@ -340,9 +389,22 @@ steps below ran from there.
   episode, 3 broken tool calls in all. The one failure, `lru-ttl-cache` rep 1, missed the
   2 s timing bound by 3.5 ms; the reference solution itself takes 1.9–2.0 s there, so the
   bound was flaky. It is now 12 s (a whole-cache scan per call takes 76–97 s), and the
-  three `lru-ttl-cache` episodes were moved to `results/pilot/` and run again.
+  three `lru-ttl-cache` episodes were moved to `results/pilot/` and run again: native
+  24/24.
+- **Steps 3–8.** The download ended at 15:28 (exit 0, no restarts); `--verify` took
+  10 min (`PACKAGE OK`). `PCIE_PERF_CHECK=bypass switch-ds41-trellismx.sh start` was
+  accepted in 44 s, the generation gate included. KV: 11.6 GiB, 6,908,160 tokens (card
+  11.8 GiB, 7.03M); 88.53 GiB loaded per GPU. Smoke: a tool call, a two-turn exchange
+  with reasoning sent back, and a red PNG named "Red" all passed; `top_p` 0.95 is
+  accepted (the core samples at 1.0). Throughput and memory: "Measured on desktop" and
+  "Launch choices".
+- **Step 9, `trellismx` arm.** A one-episode smoke passed `duration-parse` in 15 s with
+  reasoning returned; Flare reports reasoning tokens (ds4-native does not). Then 24
+  episodes in about 20 minutes: 23 passed (results in "Measured on desktop").
+- **Step 10.** `switch-ds41-trellismx.sh stop`, then `switch-primary.sh glm`, the primary
+  desktop booted into; v18 was accepted without the deleted v16 checkpoints.
 
-## Offline verification (2026-12-13, laptop)
+## Offline verification (2026-12-13, homelab)
 
 - **Manifest.**
   - The HF tree API for revision `72268d7d…` lists 169 files and 370.52 GiB.
@@ -373,7 +435,7 @@ steps below ran from there.
   - It printed `Signature: Valid`, then `Verify stored data. 549.6 MiB`, then
     `Signing key accepted for local-inference-lab`, then `Prepare model. 2 ranks`.
   - It stopped only at `Initialize GPUs: libcuda.so.1: cannot open shared object file`.
-    There is no GPU on the laptop.
+    There is no GPU on homelab.
   - The trust store was written to `flare-home/trust.toml` (mode 600, owned by the
     operator).
 - **Refusals.**
