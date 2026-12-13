@@ -65,6 +65,11 @@ settings.
   every assertion against its prompt tightened five prompts (`cart-discounts`,
   `csv-quoted-fields`, `duration-parse`, `json-pointer`, `lru-ttl-cache`). Repeat
   that audit for any new task.
+- **A timing bound separates complexity classes, with margin both ways.** Measure the
+  reference and a deliberately naive solution in the sandbox image under its limits,
+  and put the bound between them. `lru-ttl-cache` first had a 2 s bound that its own
+  reference took 1.9–2.0 s to meet, and a native episode failed it by 3.5 ms; it is now
+  12 s (reference ~2 s, a scan per call ~76–97 s).
 - **An unreachable endpoint is not a model failure.** A refused connection stops the
   arm with exit code 2 and records nothing for the episode, so a re-run attempts it
   again. An HTTP error or an unparsable reply is recorded as a `model-error` ending,

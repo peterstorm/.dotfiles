@@ -336,6 +336,11 @@ steps below ran from there.
   tasks' records stayed valid, and the arm resumed with 22 episodes pending. Stopping it
   had left its sandbox and lock behind, so `run` now cleans both up on SIGINT/SIGTERM
   (bench README).
+- **`native` arm, 10:47.** 23 of 24 passed, mean 222 s and 16,785 completion tokens per
+  episode, 3 broken tool calls in all. The one failure, `lru-ttl-cache` rep 1, missed the
+  2 s timing bound by 3.5 ms; the reference solution itself takes 1.9–2.0 s there, so the
+  bound was flaky. It is now 12 s (a whole-cache scan per call takes 76–97 s), and the
+  three `lru-ttl-cache` episodes were moved to `results/pilot/` and run again.
 
 ## Offline verification (2026-12-13, laptop)
 

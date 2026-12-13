@@ -133,6 +133,10 @@ describe('TTL', () => {
   });
 });
 
+// The bound separates "no whole-cache scan per call" from a scan, not fast from slow:
+// in the sandbox (4 CPUs) the reference takes ~2 s and a scan on every full set ~76 s
+// (measured 2026-12-13), so 12 s leaves ~6x either way. The test's own timeout is
+// higher still, so only the bound decides.
 test('many operations stay fast', () => {
   const { cache } = make(10_000);
   const start = performance.now();
@@ -140,6 +144,6 @@ test('many operations stay fast', () => {
     cache.set(`k${i % 15_000}`, i);
     cache.get(`k${(i * 7) % 15_000}`);
   }
-  expect(performance.now() - start).toBeLessThan(2_000);
+  expect(performance.now() - start).toBeLessThan(12_000);
   expect(cache.size).toBe(10_000);
-});
+}, 120_000);
