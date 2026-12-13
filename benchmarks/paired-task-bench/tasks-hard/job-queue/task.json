@@ -1,0 +1,8 @@
+{
+  "id": "job-queue",
+  "title": "Implement a job queue with priorities, retries, timeouts and cancellation over an injected scheduler",
+  "maxSteps": 100,
+  "maxCompletionTokens": 300000,
+  "timeoutSeconds": 5400,
+  "check": ["bun", "test", "./__hidden__/"]
+}

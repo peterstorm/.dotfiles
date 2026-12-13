@@ -13,7 +13,7 @@ slower per task. This bench measures per task.
 
 ```bash
 bun install
-bun test                       # 68 tests, ~5 s; needs Docker (pulls nothing at test time once the image is local)
+bun test                       # 70 tests, ~5 s; needs Docker (pulls nothing at test time once the image is local)
 bun run typecheck
 bun src/cli.ts validate        # every task's check fails the fixture and passes the reference solution
 ```
@@ -137,7 +137,30 @@ tasks, not more reps.
 | `json-pointer` | implement to RFC 6901 | escapes, array index rules, an immutable `set` that shares structure |
 | `cart-discounts` | multi-file fix plus feature | integer cents, half-away rounding per line, buy-x-get-y, promotions that do not compound |
 
-A task is a directory `tasks/<id>/`:
+### Hard set (`tasks-hard/`)
+
+The set above sits at ds4-native's ceiling (24/24 on 2026-12-13), so it can show
+only a gross regression. `tasks-hard/` aims at native passing about half the time,
+where nearly equal models can separate; its design and rules are in
+`tasks-hard/DESIGN.md`. Budgets are 100 steps, 300,000 completion tokens and 90
+minutes for both arms: a safety net, not a criterion, since native decodes 3–4×
+slower. Run it with `--tasks tasks-hard` into its own results file and arm names.
+
+| Task | Kind | What the hidden check covers |
+|---|---|---|
+| `ledger-reconcile` | three-defect bug hunt from a finance report | FX rate on its own date, revaluation sign for liabilities, account roll-up by parent links; regressions on reversals, rounding, locks |
+| `invoice-quirks` | change legacy code without breaking it | characterisation tests of eight quirks, tiered tax rounded once per group, credit notes as after-minus-before recomputation |
+| `job-queue` | async state machine on a fake scheduler | priority and FIFO, backoff, timeouts, cancellation in every state, re-entrant `add`, `onIdle`, no leaked timers |
+| `line-diff` | algorithm and format | minimality by property, GNU hunk shape, strict `applyPatch`, 50,000 lines under 1 s (reference ~40 ms, O(n·m) ≥3.5 s) |
+| `mini-sql` | evaluator over a given parser | three-valued logic, grouping and aggregate NULL rules, static-check order, ORDER BY keys and NULL placement, OFFSET/LIMIT |
+| `build-graph` | graph algorithms | error precedence, canonical cycle, smallest-ready topological order, early cutoff; 200,000-deep chains without recursion |
+| `rrule-expand` | spec-heavy dates | RRULE subset in IANA zones, DST gaps and overlaps (incl. Lord Howe, Apia 2011), dedupe before COUNT; expectations checked against an independent brute force |
+| `tiny-interp` | language semantics | closures over variables, bigint and float rules, evaluation order, five error kinds, tail calls 1,000,000 deep |
+
+Every hidden assertion was audited against its prompt and fixture by a reviewer that
+did not write the task. Two wording gaps were closed.
+
+A task is a directory `tasks/<id>/` (or `tasks-hard/<id>/`):
 
 - `task.json`: id, title, budgets, and the check argv;
 - `prompt.md`;

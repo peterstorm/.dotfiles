@@ -531,6 +531,10 @@
     {
       "path": "benchmarks/paired-task-bench/tasks/",
       "reason": "benchmark task data: fixtures are deliberately buggy or unimplemented starting points for the model, and each solution/ is the fixture with the fix applied, so duplication and the fixtures defects are the content, not code to maintain"
+    },
+    {
+      "path": "benchmarks/paired-task-bench/tasks-hard/",
+      "reason": "the hard benchmark task set: same kind of data as benchmarks/paired-task-bench/tasks/ (deliberately defective fixtures, solutions that copy them with the fix applied, graders)"
     }
   ]
 }

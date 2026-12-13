@@ -1,0 +1,177 @@
+import { describe, expect, test } from 'bun:test';
+import { expand, RRuleError } from '../src/index.ts';
+
+// Expected instants. Each list was computed three ways and all three agree: the reference
+// solution; an independent day-by-day brute force (every local date from DTSTART to the
+// horizon tested against a predicate for the rule, wall times resolved with Python's
+// zoneinfo at fold=0, which is exactly the task's gap and overlap rule); and
+// python-dateutil's rrule for the dates (except for the case that mixes plain and ordinal
+// BYDAY entries, which dateutil intersects instead of unioning). The RFC 5545 examples
+// (section 3.8.5.3) match the RFC's own lists.
+const CASES: Array<[string, string, string, string, string[]]> = [
+  ['RFC daily for 10 occurrences', '1997-09-02T09:00:00', 'America/New_York', 'FREQ=DAILY;COUNT=10', ['1997-09-02T13:00:00Z', '1997-09-03T13:00:00Z', '1997-09-04T13:00:00Z', '1997-09-05T13:00:00Z', '1997-09-06T13:00:00Z', '1997-09-07T13:00:00Z', '1997-09-08T13:00:00Z', '1997-09-09T13:00:00Z', '1997-09-10T13:00:00Z', '1997-09-11T13:00:00Z']],
+  ['RFC every 10 days, 5 occurrences', '1997-09-02T09:00:00', 'America/New_York', 'FREQ=DAILY;INTERVAL=10;COUNT=5', ['1997-09-02T13:00:00Z', '1997-09-12T13:00:00Z', '1997-09-22T13:00:00Z', '1997-10-02T13:00:00Z', '1997-10-12T13:00:00Z']],
+  ['RFC weekly for 10 occurrences, across the fall-back', '1997-09-02T09:00:00', 'America/New_York', 'FREQ=WEEKLY;COUNT=10', ['1997-09-02T13:00:00Z', '1997-09-09T13:00:00Z', '1997-09-16T13:00:00Z', '1997-09-23T13:00:00Z', '1997-09-30T13:00:00Z', '1997-10-07T13:00:00Z', '1997-10-14T13:00:00Z', '1997-10-21T13:00:00Z', '1997-10-28T14:00:00Z', '1997-11-04T14:00:00Z']],
+  ['RFC weekly on Tuesday and Thursday until October', '1997-09-02T09:00:00', 'America/New_York', 'FREQ=WEEKLY;UNTIL=19971007T000000Z;WKST=SU;BYDAY=TU,TH', ['1997-09-02T13:00:00Z', '1997-09-04T13:00:00Z', '1997-09-09T13:00:00Z', '1997-09-11T13:00:00Z', '1997-09-16T13:00:00Z', '1997-09-18T13:00:00Z', '1997-09-23T13:00:00Z', '1997-09-25T13:00:00Z', '1997-09-30T13:00:00Z', '1997-10-02T13:00:00Z']],
+  ['RFC every other week, WKST=MO', '1997-08-05T09:00:00', 'America/New_York', 'FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=MO', ['1997-08-05T13:00:00Z', '1997-08-10T13:00:00Z', '1997-08-19T13:00:00Z', '1997-08-24T13:00:00Z']],
+  ['RFC every other week, WKST=SU', '1997-08-05T09:00:00', 'America/New_York', 'FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=SU', ['1997-08-05T13:00:00Z', '1997-08-17T13:00:00Z', '1997-08-19T13:00:00Z', '1997-08-31T13:00:00Z']],
+  ['RFC every other week on MO,WE,FR until December', '1997-09-01T09:00:00', 'America/New_York', 'FREQ=WEEKLY;INTERVAL=2;UNTIL=19971224T000000Z;WKST=SU;BYDAY=MO,WE,FR', ['1997-09-01T13:00:00Z', '1997-09-03T13:00:00Z', '1997-09-05T13:00:00Z', '1997-09-15T13:00:00Z', '1997-09-17T13:00:00Z', '1997-09-19T13:00:00Z', '1997-09-29T13:00:00Z', '1997-10-01T13:00:00Z', '1997-10-03T13:00:00Z', '1997-10-13T13:00:00Z', '1997-10-15T13:00:00Z', '1997-10-17T13:00:00Z', '1997-10-27T14:00:00Z', '1997-10-29T14:00:00Z', '1997-10-31T14:00:00Z', '1997-11-10T14:00:00Z', '1997-11-12T14:00:00Z', '1997-11-14T14:00:00Z', '1997-11-24T14:00:00Z', '1997-11-26T14:00:00Z', '1997-11-28T14:00:00Z', '1997-12-08T14:00:00Z', '1997-12-10T14:00:00Z', '1997-12-12T14:00:00Z', '1997-12-22T14:00:00Z']],
+  ['RFC monthly on the first Friday', '1997-09-05T09:00:00', 'America/New_York', 'FREQ=MONTHLY;COUNT=10;BYDAY=1FR', ['1997-09-05T13:00:00Z', '1997-10-03T13:00:00Z', '1997-11-07T14:00:00Z', '1997-12-05T14:00:00Z', '1998-01-02T14:00:00Z', '1998-02-06T14:00:00Z', '1998-03-06T14:00:00Z', '1998-04-03T14:00:00Z', '1998-05-01T13:00:00Z', '1998-06-05T13:00:00Z']],
+  ['RFC every other month on the first and last Sunday', '1997-09-07T09:00:00', 'America/New_York', 'FREQ=MONTHLY;INTERVAL=2;COUNT=10;BYDAY=1SU,-1SU', ['1997-09-07T13:00:00Z', '1997-09-28T13:00:00Z', '1997-11-02T14:00:00Z', '1997-11-30T14:00:00Z', '1998-01-04T14:00:00Z', '1998-01-25T14:00:00Z', '1998-03-01T14:00:00Z', '1998-03-29T14:00:00Z', '1998-05-03T13:00:00Z', '1998-05-31T13:00:00Z']],
+  ['RFC monthly on the second-to-last Monday', '1997-09-22T09:00:00', 'America/New_York', 'FREQ=MONTHLY;COUNT=6;BYDAY=-2MO', ['1997-09-22T13:00:00Z', '1997-10-20T13:00:00Z', '1997-11-17T14:00:00Z', '1997-12-22T14:00:00Z', '1998-01-19T14:00:00Z', '1998-02-16T14:00:00Z']],
+  ['RFC monthly on the third-to-last day', '1997-09-28T09:00:00', 'America/New_York', 'FREQ=MONTHLY;BYMONTHDAY=-3;COUNT=6', ['1997-09-28T13:00:00Z', '1997-10-29T14:00:00Z', '1997-11-28T14:00:00Z', '1997-12-29T14:00:00Z', '1998-01-29T14:00:00Z', '1998-02-26T14:00:00Z']],
+  ['RFC monthly on the 2nd and 15th', '1997-09-02T09:00:00', 'America/New_York', 'FREQ=MONTHLY;COUNT=10;BYMONTHDAY=2,15', ['1997-09-02T13:00:00Z', '1997-09-15T13:00:00Z', '1997-10-02T13:00:00Z', '1997-10-15T13:00:00Z', '1997-11-02T14:00:00Z', '1997-11-15T14:00:00Z', '1997-12-02T14:00:00Z', '1997-12-15T14:00:00Z', '1998-01-02T14:00:00Z', '1998-01-15T14:00:00Z']],
+  ['RFC monthly on the first and last day', '1997-09-30T09:00:00', 'America/New_York', 'FREQ=MONTHLY;COUNT=10;BYMONTHDAY=1,-1', ['1997-09-30T13:00:00Z', '1997-10-01T13:00:00Z', '1997-10-31T14:00:00Z', '1997-11-01T14:00:00Z', '1997-11-30T14:00:00Z', '1997-12-01T14:00:00Z', '1997-12-31T14:00:00Z', '1998-01-01T14:00:00Z', '1998-01-31T14:00:00Z', '1998-02-01T14:00:00Z']],
+  ['RFC Friday the 13th, DTSTART not on one', '1997-09-02T09:00:00', 'America/New_York', 'FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13;COUNT=5', ['1998-02-13T14:00:00Z', '1998-03-13T14:00:00Z', '1998-11-13T14:00:00Z', '1999-08-13T13:00:00Z', '2000-10-13T13:00:00Z']],
+  ['RFC first Saturday after the first Sunday', '1997-09-13T09:00:00', 'America/New_York', 'FREQ=MONTHLY;BYDAY=SA;BYMONTHDAY=7,8,9,10,11,12,13;COUNT=10', ['1997-09-13T13:00:00Z', '1997-10-11T13:00:00Z', '1997-11-08T14:00:00Z', '1997-12-13T14:00:00Z', '1998-01-10T14:00:00Z', '1998-02-07T14:00:00Z', '1998-03-07T14:00:00Z', '1998-04-11T13:00:00Z', '1998-05-09T13:00:00Z', '1998-06-13T13:00:00Z']],
+  ['RFC every 18 months on 10th to 15th', '1997-09-10T09:00:00', 'America/New_York', 'FREQ=MONTHLY;INTERVAL=18;BYMONTHDAY=10,11,12,13,14,15;COUNT=10', ['1997-09-10T13:00:00Z', '1997-09-11T13:00:00Z', '1997-09-12T13:00:00Z', '1997-09-13T13:00:00Z', '1997-09-14T13:00:00Z', '1997-09-15T13:00:00Z', '1999-03-10T14:00:00Z', '1999-03-11T14:00:00Z', '1999-03-12T14:00:00Z', '1999-03-13T14:00:00Z']],
+  ['RFC every Tuesday, every other month', '1997-09-02T09:00:00', 'America/New_York', 'FREQ=MONTHLY;INTERVAL=2;BYDAY=TU;COUNT=18', ['1997-09-02T13:00:00Z', '1997-09-09T13:00:00Z', '1997-09-16T13:00:00Z', '1997-09-23T13:00:00Z', '1997-09-30T13:00:00Z', '1997-11-04T14:00:00Z', '1997-11-11T14:00:00Z', '1997-11-18T14:00:00Z', '1997-11-25T14:00:00Z', '1998-01-06T14:00:00Z', '1998-01-13T14:00:00Z', '1998-01-20T14:00:00Z', '1998-01-27T14:00:00Z', '1998-03-03T14:00:00Z', '1998-03-10T14:00:00Z', '1998-03-17T14:00:00Z', '1998-03-24T14:00:00Z', '1998-03-31T14:00:00Z']],
+  ['monthly on the 31st skips short months', '2026-01-31T10:00:00', 'UTC', 'FREQ=MONTHLY;COUNT=6', ['2026-01-31T10:00:00Z', '2026-03-31T10:00:00Z', '2026-05-31T10:00:00Z', '2026-07-31T10:00:00Z', '2026-08-31T10:00:00Z', '2026-10-31T10:00:00Z']],
+  ['monthly on the 30th skips February', '2027-01-30T08:00:00', 'UTC', 'FREQ=MONTHLY;COUNT=4', ['2027-01-30T08:00:00Z', '2027-03-30T08:00:00Z', '2027-04-30T08:00:00Z', '2027-05-30T08:00:00Z']],
+  ['BYMONTHDAY=31,-31: only in 31-day months', '2026-01-01T07:00:00', 'UTC', 'FREQ=MONTHLY;BYMONTHDAY=31,-31;COUNT=8', ['2026-01-01T07:00:00Z', '2026-01-31T07:00:00Z', '2026-03-01T07:00:00Z', '2026-03-31T07:00:00Z', '2026-05-01T07:00:00Z', '2026-05-31T07:00:00Z', '2026-07-01T07:00:00Z', '2026-07-31T07:00:00Z']],
+  ['BYMONTHDAY=1,-31 name the same day in January', '2026-01-01T07:00:00', 'UTC', 'FREQ=MONTHLY;BYMONTHDAY=1,-31;COUNT=4', ['2026-01-01T07:00:00Z', '2026-02-01T07:00:00Z', '2026-03-01T07:00:00Z', '2026-04-01T07:00:00Z']],
+  ['BYMONTHDAY=29,30 in February of a leap year', '2028-01-29T07:00:00', 'UTC', 'FREQ=MONTHLY;BYMONTHDAY=29,30;COUNT=5', ['2028-01-29T07:00:00Z', '2028-01-30T07:00:00Z', '2028-02-29T07:00:00Z', '2028-03-29T07:00:00Z', '2028-03-30T07:00:00Z']],
+  ['fifth Monday only in months that have one', '2026-01-01T09:00:00', 'Europe/Oslo', 'FREQ=MONTHLY;BYDAY=5MO;COUNT=4', ['2026-03-30T07:00:00Z', '2026-06-29T07:00:00Z', '2026-08-31T07:00:00Z', '2026-11-30T08:00:00Z']],
+  ['last and fifth-from-last Friday', '2026-01-01T09:00:00', 'Europe/Oslo', 'FREQ=MONTHLY;BYDAY=-1FR,-5FR;COUNT=6', ['2026-01-02T08:00:00Z', '2026-01-30T08:00:00Z', '2026-02-27T08:00:00Z', '2026-03-27T08:00:00Z', '2026-04-24T07:00:00Z', '2026-05-01T07:00:00Z']],
+  ['plain and ordinal BYDAY are a union', '2026-01-01T09:00:00', 'UTC', 'FREQ=MONTHLY;BYDAY=MO,1FR;COUNT=7', ['2026-01-02T09:00:00Z', '2026-01-05T09:00:00Z', '2026-01-12T09:00:00Z', '2026-01-19T09:00:00Z', '2026-01-26T09:00:00Z', '2026-02-02T09:00:00Z', '2026-02-06T09:00:00Z']],
+  ['+1 ordinal and duplicates', '2026-01-01T09:00:00', 'UTC', 'FREQ=MONTHLY;BYDAY=+1WE,1WE;COUNT=3', ['2026-01-07T09:00:00Z', '2026-02-04T09:00:00Z', '2026-03-04T09:00:00Z']],
+  ['first weekday of the month (ordinal with BYMONTHDAY)', '2026-01-01T09:00:00', 'UTC', 'FREQ=MONTHLY;BYDAY=1MO,1TU,1WE,1TH,1FR;BYMONTHDAY=1,2,3;COUNT=6', ['2026-01-01T09:00:00Z', '2026-01-02T09:00:00Z', '2026-02-02T09:00:00Z', '2026-02-03T09:00:00Z', '2026-03-02T09:00:00Z', '2026-03-03T09:00:00Z']],
+  ['last workday via -1 weekday ordinals and BYMONTHDAY', '2026-01-01T17:00:00', 'Europe/Oslo', 'FREQ=MONTHLY;BYDAY=-1MO,-1TU,-1WE,-1TH,-1FR;BYMONTHDAY=-1,-2,-3;COUNT=6', ['2026-01-29T16:00:00Z', '2026-01-30T16:00:00Z', '2026-02-26T16:00:00Z', '2026-02-27T16:00:00Z', '2026-03-30T15:00:00Z', '2026-03-31T15:00:00Z']],
+  ['monthly DTSTART after the month\'s matches', '2026-01-20T09:00:00', 'UTC', 'FREQ=MONTHLY;BYDAY=1MO,2MO;COUNT=3', ['2026-02-02T09:00:00Z', '2026-02-09T09:00:00Z', '2026-03-02T09:00:00Z']],
+  ['every third month on Tuesdays', '2026-02-10T09:00:00', 'UTC', 'FREQ=MONTHLY;INTERVAL=3;BYDAY=TU;COUNT=9', ['2026-02-10T09:00:00Z', '2026-02-17T09:00:00Z', '2026-02-24T09:00:00Z', '2026-05-05T09:00:00Z', '2026-05-12T09:00:00Z', '2026-05-19T09:00:00Z', '2026-05-26T09:00:00Z', '2026-08-04T09:00:00Z', '2026-08-11T09:00:00Z']],
+  ['daily filtered by BYDAY', '2026-03-04T08:30:00', 'UTC', 'FREQ=DAILY;BYDAY=MO,WE,FR;COUNT=6', ['2026-03-04T08:30:00Z', '2026-03-06T08:30:00Z', '2026-03-09T08:30:00Z', '2026-03-11T08:30:00Z', '2026-03-13T08:30:00Z', '2026-03-16T08:30:00Z']],
+  ['every other day filtered by BYDAY', '2026-03-02T08:30:00', 'UTC', 'FREQ=DAILY;INTERVAL=2;BYDAY=MO,TU;COUNT=6', ['2026-03-02T08:30:00Z', '2026-03-10T08:30:00Z', '2026-03-16T08:30:00Z', '2026-03-24T08:30:00Z', '2026-03-30T08:30:00Z', '2026-04-07T08:30:00Z']],
+  ['daily filtered to the last day of the month', '2026-01-15T23:59:59', 'UTC', 'FREQ=DAILY;BYMONTHDAY=-1;COUNT=4', ['2026-01-31T23:59:59Z', '2026-02-28T23:59:59Z', '2026-03-31T23:59:59Z', '2026-04-30T23:59:59Z']],
+  ['daily filtered by BYDAY and BYMONTHDAY', '2026-01-01T12:00:00', 'UTC', 'FREQ=DAILY;BYDAY=FR;BYMONTHDAY=13;COUNT=3', ['2026-02-13T12:00:00Z', '2026-03-13T12:00:00Z', '2026-11-13T12:00:00Z']],
+  ['weekly default day is DTSTART\'s', '2026-02-26T19:45:00', 'Europe/Oslo', 'FREQ=WEEKLY;COUNT=6', ['2026-02-26T18:45:00Z', '2026-03-05T18:45:00Z', '2026-03-12T18:45:00Z', '2026-03-19T18:45:00Z', '2026-03-26T18:45:00Z', '2026-04-02T17:45:00Z']],
+  ['weekly, DTSTART mid-week excludes earlier days of week 0', '2026-07-15T09:00:00', 'UTC', 'FREQ=WEEKLY;BYDAY=MO,FR;COUNT=4', ['2026-07-17T09:00:00Z', '2026-07-20T09:00:00Z', '2026-07-24T09:00:00Z', '2026-07-27T09:00:00Z']],
+  ['every other week from a Sunday, WKST=MO', '2026-03-01T09:00:00', 'UTC', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO;COUNT=6', ['2026-03-01T09:00:00Z', '2026-03-09T09:00:00Z', '2026-03-15T09:00:00Z', '2026-03-23T09:00:00Z', '2026-03-29T09:00:00Z', '2026-04-06T09:00:00Z']],
+  ['every other week from a Sunday, WKST=SU', '2026-03-01T09:00:00', 'UTC', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO;WKST=SU;COUNT=6', ['2026-03-01T09:00:00Z', '2026-03-02T09:00:00Z', '2026-03-15T09:00:00Z', '2026-03-16T09:00:00Z', '2026-03-29T09:00:00Z', '2026-03-30T09:00:00Z']],
+  ['every third week, WKST=WE', '2026-03-03T09:00:00', 'UTC', 'FREQ=WEEKLY;INTERVAL=3;BYDAY=TU,WE,TH;WKST=WE;COUNT=7', ['2026-03-03T09:00:00Z', '2026-03-18T09:00:00Z', '2026-03-19T09:00:00Z', '2026-03-24T09:00:00Z', '2026-04-08T09:00:00Z', '2026-04-09T09:00:00Z', '2026-04-14T09:00:00Z']],
+  ['DTSTART that does not match is not an occurrence', '2026-05-06T10:00:00', 'UTC', 'FREQ=WEEKLY;BYDAY=FR;COUNT=2', ['2026-05-08T10:00:00Z', '2026-05-15T10:00:00Z']],
+  ['Oslo daily 02:30 through the spring gap', '2026-03-27T02:30:00', 'Europe/Oslo', 'FREQ=DAILY;COUNT=5', ['2026-03-27T01:30:00Z', '2026-03-28T01:30:00Z', '2026-03-29T01:30:00Z', '2026-03-30T00:30:00Z', '2026-03-31T00:30:00Z']],
+  ['Oslo daily 02:30 through the autumn overlap', '2026-10-23T02:30:00', 'Europe/Oslo', 'FREQ=DAILY;COUNT=5', ['2026-10-23T00:30:00Z', '2026-10-24T00:30:00Z', '2026-10-25T00:30:00Z', '2026-10-26T01:30:00Z', '2026-10-27T01:30:00Z']],
+  ['Oslo DTSTART inside the gap', '2026-03-29T02:00:00', 'Europe/Oslo', 'FREQ=DAILY;COUNT=2', ['2026-03-29T01:00:00Z', '2026-03-30T00:00:00Z']],
+  ['Oslo 01:59:59 is just before the gap', '2026-03-28T01:59:59', 'Europe/Oslo', 'FREQ=DAILY;COUNT=3', ['2026-03-28T00:59:59Z', '2026-03-29T00:59:59Z', '2026-03-29T23:59:59Z']],
+  ['Oslo 03:00 is just after the gap', '2026-03-28T03:00:00', 'Europe/Oslo', 'FREQ=DAILY;COUNT=3', ['2026-03-28T02:00:00Z', '2026-03-29T01:00:00Z', '2026-03-30T01:00:00Z']],
+  ['Oslo 02:00 on the overlap day takes the earlier instant', '2026-10-24T02:00:00', 'Europe/Oslo', 'FREQ=DAILY;COUNT=3', ['2026-10-24T00:00:00Z', '2026-10-25T00:00:00Z', '2026-10-26T01:00:00Z']],
+  ['Oslo 03:00 just after the overlap', '2026-10-24T03:00:00', 'Europe/Oslo', 'FREQ=DAILY;COUNT=3', ['2026-10-24T01:00:00Z', '2026-10-25T02:00:00Z', '2026-10-26T02:00:00Z']],
+  ['New York Sunday 01:30 through the fall-back', '2026-10-25T01:30:00', 'America/New_York', 'FREQ=WEEKLY;COUNT=3', ['2026-10-25T05:30:00Z', '2026-11-01T05:30:00Z', '2026-11-08T06:30:00Z']],
+  ['New York second Sunday 02:30 (gap in March)', '2026-01-11T02:30:00', 'America/New_York', 'FREQ=MONTHLY;BYDAY=2SU;COUNT=4', ['2026-01-11T07:30:00Z', '2026-02-08T07:30:00Z', '2026-03-08T07:30:00Z', '2026-04-12T06:30:00Z']],
+  ['New York first Sunday 01:30 (overlap in November)', '2026-09-06T01:30:00', 'America/New_York', 'FREQ=MONTHLY;BYDAY=1SU;COUNT=3', ['2026-09-06T05:30:00Z', '2026-10-04T05:30:00Z', '2026-11-01T05:30:00Z']],
+  ['Lord Howe 30-minute gap', '2026-10-02T02:15:00', 'Australia/Lord_Howe', 'FREQ=DAILY;COUNT=4', ['2026-10-01T15:45:00Z', '2026-10-02T15:45:00Z', '2026-10-03T15:45:00Z', '2026-10-04T15:15:00Z']],
+  ['Lord Howe 30-minute overlap', '2026-04-04T01:45:00', 'Australia/Lord_Howe', 'FREQ=DAILY;COUNT=3', ['2026-04-03T14:45:00Z', '2026-04-04T14:45:00Z', '2026-04-05T15:15:00Z']],
+  ['Sao Paulo gap at midnight (2018)', '2018-11-03T00:30:00', 'America/Sao_Paulo', 'FREQ=DAILY;COUNT=3', ['2018-11-03T03:30:00Z', '2018-11-04T03:30:00Z', '2018-11-05T02:30:00Z']],
+  ['Apia skipped a whole day: two candidates, one instant', '2011-12-28T09:00:00', 'Pacific/Apia', 'FREQ=DAILY;COUNT=4', ['2011-12-28T19:00:00Z', '2011-12-29T19:00:00Z', '2011-12-30T19:00:00Z', '2011-12-31T19:00:00Z']],
+  ['Apia with UNTIL at the merged instant', '2011-12-28T09:00:00', 'Pacific/Apia', 'FREQ=DAILY;UNTIL=20111230T190000Z', ['2011-12-28T19:00:00Z', '2011-12-29T19:00:00Z', '2011-12-30T19:00:00Z']],
+  ['UNTIL equal to the earlier instant of an overlap is included', '2026-10-24T02:30:00', 'Europe/Oslo', 'FREQ=DAILY;UNTIL=20261025T003000Z', ['2026-10-24T00:30:00Z', '2026-10-25T00:30:00Z']],
+  ['UNTIL one second earlier excludes it', '2026-10-24T02:30:00', 'Europe/Oslo', 'FREQ=DAILY;UNTIL=20261025T002959Z', ['2026-10-24T00:30:00Z']],
+  ['UNTIL before DTSTART', '2026-05-01T09:00:00', 'UTC', 'FREQ=DAILY;UNTIL=20260430T000000Z', []],
+  ['UNTIL equal to DTSTART', '2026-05-01T09:00:00', 'Asia/Kolkata', 'FREQ=DAILY;UNTIL=20260501T033000Z', ['2026-05-01T03:30:00Z']],
+  ['leap day every 12 months', '2024-02-29T12:00:00', 'UTC', 'FREQ=MONTHLY;INTERVAL=12;BYMONTHDAY=29;COUNT=3', ['2024-02-29T12:00:00Z', '2028-02-29T12:00:00Z', '2032-02-29T12:00:00Z']],
+  ['leap day every 12 months skips 2100', '2096-02-29T12:00:00', 'UTC', 'FREQ=MONTHLY;INTERVAL=12;COUNT=3', ['2096-02-29T12:00:00Z', '2104-02-29T12:00:00Z', '2108-02-29T12:00:00Z']],
+  ['horizon: leap days up to 2200', '2192-02-29T12:00:00', 'UTC', 'FREQ=MONTHLY;INTERVAL=12;BYMONTHDAY=29', ['2192-02-29T12:00:00Z', '2196-02-29T12:00:00Z']],
+  ['horizon: yearly-ish through 2200-12-31', '2199-06-15T00:00:00', 'UTC', 'FREQ=MONTHLY;INTERVAL=12', ['2199-06-15T00:00:00Z', '2200-06-15T00:00:00Z']],
+  ['horizon: the last two days', '2200-12-30T23:00:00', 'UTC', 'FREQ=DAILY', ['2200-12-30T23:00:00Z', '2200-12-31T23:00:00Z']],
+  ['horizon applies to local dates, not UTC dates', '2200-12-30T22:00:00', 'America/New_York', 'FREQ=DAILY;COUNT=5', ['2200-12-31T03:00:00Z', '2201-01-01T03:00:00Z']],
+  ['a rule that never matches ends at the horizon', '2026-02-01T09:00:00', 'UTC', 'FREQ=MONTHLY;INTERVAL=12;BYMONTHDAY=30', []],
+  ['a weekly rule from 1900', '1900-01-01T00:00:00', 'UTC', 'FREQ=WEEKLY;INTERVAL=520;BYDAY=SU', ['1900-01-07T00:00:00Z', '1909-12-26T00:00:00Z', '1919-12-14T00:00:00Z', '1929-12-01T00:00:00Z', '1939-11-19T00:00:00Z', '1949-11-06T00:00:00Z', '1959-10-25T00:00:00Z', '1969-10-12T00:00:00Z', '1979-09-30T00:00:00Z', '1989-09-17T00:00:00Z', '1999-09-05T00:00:00Z', '2009-08-23T00:00:00Z', '2019-08-11T00:00:00Z', '2029-07-29T00:00:00Z', '2039-07-17T00:00:00Z', '2049-07-04T00:00:00Z', '2059-06-22T00:00:00Z', '2069-06-09T00:00:00Z', '2079-05-28T00:00:00Z', '2089-05-15T00:00:00Z', '2099-05-03T00:00:00Z', '2109-04-21T00:00:00Z', '2119-04-09T00:00:00Z', '2129-03-27T00:00:00Z', '2139-03-15T00:00:00Z', '2149-03-02T00:00:00Z', '2159-02-18T00:00:00Z', '2169-02-05T00:00:00Z', '2179-01-24T00:00:00Z', '2189-01-11T00:00:00Z', '2198-12-30T00:00:00Z']],
+];
+
+const LONG: Array<[string, string, string, string, number, string[], string[]]> = [
+  ['no COUNT or UNTIL stops at 1000 occurrences', '2026-01-01T06:00:00', 'Europe/Oslo', 'FREQ=DAILY', 1000, ['2026-01-01T05:00:00Z', '2026-01-02T05:00:00Z', '2026-01-03T05:00:00Z'], ['2028-09-24T04:00:00Z', '2028-09-25T04:00:00Z', '2028-09-26T04:00:00Z']],
+  ['COUNT above the cap stops at 1000', '2026-01-05T06:00:00', 'America/New_York', 'FREQ=WEEKLY;BYDAY=MO,TH;COUNT=5000', 1000, ['2026-01-05T11:00:00Z', '2026-01-08T11:00:00Z', '2026-01-12T11:00:00Z'], ['2035-07-26T10:00:00Z', '2035-07-30T10:00:00Z', '2035-08-02T10:00:00Z']],
+];
+
+describe('expansion', () => {
+  for (const [name, dtstart, tzid, rrule, expected] of CASES) {
+    test(name, () => expect(expand({ dtstart, tzid, rrule })).toEqual(expected));
+  }
+});
+
+describe('caps', () => {
+  for (const [name, dtstart, tzid, rrule, length, head, tail] of LONG) {
+    test(name, () => {
+      const out = expand({ dtstart, tzid, rrule });
+      expect(out.length).toBe(length);
+      expect(out.slice(0, head.length)).toEqual(head);
+      expect(out.slice(-tail.length)).toEqual(tail);
+      for (let i = 1; i < out.length; i++) expect(out[i]! > out[i - 1]!).toBe(true);
+    });
+  }
+});
+
+describe('the input is not modified', () => {
+  test('frozen input', () => {
+    const input = Object.freeze({ dtstart: '2026-01-31T10:00:00', tzid: 'UTC', rrule: 'FREQ=MONTHLY;COUNT=2' });
+    expect(expand(input)).toEqual(['2026-01-31T10:00:00Z', '2026-03-31T10:00:00Z']);
+  });
+});
+
+describe('RRuleError', () => {
+  const OK_START = '2026-01-01T09:00:00';
+  const rules = [
+    '',
+    'COUNT=3',
+    'FREQ=YEARLY',
+    'FREQ=HOURLY',
+    'freq=DAILY',
+    'FREQ=daily',
+    'RRULE:FREQ=DAILY',
+    'FREQ=DAILY;',
+    'FREQ=DAILY;;COUNT=2',
+    'FREQ=DAILY;FREQ=WEEKLY',
+    'FREQ=DAILY;BYHOUR=9',
+    'FREQ=DAILY;INTERVAL=0',
+    'FREQ=DAILY;INTERVAL=-1',
+    'FREQ=DAILY;INTERVAL=1.5',
+    'FREQ=DAILY;INTERVAL=02',
+    'FREQ=DAILY;INTERVAL=',
+    'FREQ=DAILY;COUNT=0',
+    'FREQ=DAILY;COUNT=+3',
+    'FREQ=DAILY;COUNT=2;UNTIL=20260105T000000Z',
+    'FREQ=DAILY;UNTIL=20260105',
+    'FREQ=DAILY;UNTIL=20260105T000000',
+    'FREQ=DAILY;UNTIL=20260230T000000Z',
+    'FREQ=DAILY;UNTIL=20260105T240000Z',
+    'FREQ=WEEKLY;BYDAY=1MO',
+    'FREQ=DAILY;BYDAY=-1FR',
+    'FREQ=MONTHLY;BYDAY=6MO',
+    'FREQ=MONTHLY;BYDAY=0MO',
+    'FREQ=MONTHLY;BYDAY=+MO',
+    'FREQ=MONTHLY;BYDAY=MO,',
+    'FREQ=MONTHLY;BYDAY=MON',
+    'FREQ=MONTHLY;BYDAY=mo',
+    'FREQ=MONTHLY;BYMONTHDAY=0',
+    'FREQ=MONTHLY;BYMONTHDAY=32',
+    'FREQ=MONTHLY;BYMONTHDAY=-32',
+    'FREQ=MONTHLY;BYMONTHDAY=1,,2',
+    'FREQ=WEEKLY;BYMONTHDAY=1',
+    'FREQ=WEEKLY;WKST=XX',
+    'FREQ=WEEKLY;WKST=mo',
+  ];
+  for (const rrule of rules) {
+    test(`rrule ${JSON.stringify(rrule)}`, () => expect(() => expand({ dtstart: OK_START, tzid: 'UTC', rrule })).toThrow(RRuleError));
+  }
+  const starts = [
+    '2026-02-29T09:00:00',
+    '2026-1-01T09:00:00',
+    '2026-01-01 09:00:00',
+    '2026-01-01T24:00:00',
+    '2026-01-01T09:60:00',
+    '2026-01-01T09:00',
+    '2026-01-01T09:00:00Z',
+    '1899-12-31T23:59:59',
+    '2201-01-01T00:00:00',
+  ];
+  for (const dtstart of starts) {
+    test(`dtstart ${JSON.stringify(dtstart)}`, () => expect(() => expand({ dtstart, tzid: 'UTC', rrule: 'FREQ=DAILY;COUNT=1' })).toThrow(RRuleError));
+  }
+  for (const tzid of ['', 'Europe/Osloo', 'Mars/Olympus_Mons']) {
+    test(`tzid ${JSON.stringify(tzid)}`, () => expect(() => expand({ dtstart: OK_START, tzid, rrule: 'FREQ=DAILY;COUNT=1' })).toThrow(RRuleError));
+  }
+  test('the bounds of the DTSTART range are allowed', () => {
+    expect(expand({ dtstart: '1900-01-01T00:00:00', tzid: 'UTC', rrule: 'FREQ=DAILY;COUNT=1' })).toEqual(['1900-01-01T00:00:00Z']);
+    expect(expand({ dtstart: '2200-12-31T23:59:59', tzid: 'UTC', rrule: 'FREQ=DAILY' })).toEqual(['2200-12-31T23:59:59Z']);
+  });
+});
