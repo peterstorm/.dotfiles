@@ -15,7 +15,7 @@ import type { ArtexMode, ArtexSync } from "./artex.js";
 export const PRIMARY_PROVIDER = "desktop-vllm";
 
 /** The primaries switch-primary.sh can report (it owns which served id each has). */
-export const PRIMARIES = ["glm", "uncensored", "warmind", "deepseek"] as const;
+export const PRIMARIES = ["glm", "uncensored", "warmind", "deepseek", "trellis"] as const;
 export type Primary = (typeof PRIMARIES)[number];
 
 /** The script's vocabulary (`switch-primary.sh [toggle|PRIMARY|status]`). */
@@ -25,11 +25,12 @@ export type SwitchRequest = (typeof SWITCH_REQUESTS)[number];
 const isPrimary = (word: string): word is Primary => (PRIMARIES as readonly string[]).includes(word);
 
 const REQUEST_HELP: Readonly<Record<SwitchRequest, string>> = {
-	toggle: "stock <-> uncensored on the engine that serves: GLM <-> uncensored, DeepSeek <-> WARMIND",
+	toggle: "stock <-> uncensored on the engine that serves: GLM <-> uncensored, DeepSeek <-> WARMIND (none on Flare)",
 	glm: "GLM-5.3 Flash v18 on Hyperflare (upstream v0.7.2, pipelined prefill, NVFP4 MTP draft)",
 	uncensored: "GLM-5.3 Flash uncensored v18 on Hyperflare (dealignai's UNCENSORED build in v16's storage)",
 	warmind: "WARMIND on ds4-native",
 	deepseek: "stock DeepSeek-V4.1-Flash on ds4-native",
+	trellis: "DeepSeek-V4.1-Flash TrellisMX 2.35 bpw on Flare (8 slots, 400K context cap)",
 	status: "what serves now, what toggle would do, and whether ARTEX matches",
 };
 

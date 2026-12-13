@@ -1,6 +1,10 @@
-# DeepSeek-V4.1-Flash TrellisMX 2.35 bpw on Flare (gb202-tp2) — 2026-12-13 (test profile)
+# DeepSeek-V4.1-Flash TrellisMX 2.35 bpw on Flare (gb202-tp2) — 2026-12-13 (the `trellis` primary)
 
 ## Status
+
+**The `trellis` primary since 2026-12-13** (`switch-primary.sh trellis`, Pi's `/switch
+trellis`): 8 slots, 6,975,872 KV tokens, Pi's context capped at 400K of the engine's
+1,048,576 (see "As a primary"). The Flare HTTP 500 below is its known risk.
 
 **Prepared on homelab on 2026-12-13 while desktop was off; run on desktop's GPUs the
 same afternoon.** It ran end to end (see "Desktop log" and "Measured on
@@ -26,12 +30,12 @@ What is left:
 1. **Native's reps 1–2 on the hard set** (about 4.5 h on the `deepseek` primary), to
    pair TrellisMX's other 16 hard episodes (open question 2).
 2. **The Flare HTTP 500 on a repeated tool-argument name** (5 of 48 TrellisMX
-   episodes): report it upstream or find a Flare option that tolerates it, before
-   using the profile with Pi.
-3. Open questions 4–6: the identity line online, relaxed ordering, promotion.
+   episodes): report it upstream or find a Flare option that tolerates it. The owner
+   promoted the profile with it open; in Pi it ends a turn with a server error.
+3. Open questions 4–5: the identity line online, relaxed ordering.
 
-The package (359.84 GiB, verified) and the image stay on desktop; "Desktop procedure"
-steps 4–5 start it again.
+The package (359.84 GiB, verified) and the image stay on desktop; `switch-primary.sh
+trellis` starts it.
 
 ## What it is
 
@@ -182,6 +186,35 @@ calibration pilot), TrellisMX three:
   a session-ending server error about once an hour of agentic work: the main obstacle
   to using this profile with Pi, not speed or quality.
 
+### As a primary (2026-12-13)
+
+The owner made it the `trellis` primary after these results ("add it please"), with
+two changes to the launch measured first.
+
+**8 slots, not 16.** `MAX_CONCURRENCY` (default 8, 1 to the core's 16) replaced the
+card's `--max-concurrency 16`, on the theory that fewer slots leave more KV. They leave
+little: the KV pool went from 6,908,160 to **6,975,872 tokens (+1.0%)**, 11.6 GiB either
+way. The weights take 88.5 GiB of each GPU, the 8-slot graph set (144 graphs) costs
+nearly what the 16-slot set (168) did, and the per-GPU cache budget moved only from
+5.82 to 5.85 GiB. 8 slots still hold about 870K tokens each. Larger KV would need:
+- `--kv-cache-extend` (host RAM): only about 32 GiB is free while serving, and it
+  competes with the Engram row cache;
+- `--prefix-cache-disk` (a disk tier for kept conversations): on `/models` (rpool), not
+  `/models/nvme2`, so it does not contend with the Engram reads.
+
+Neither is applied.
+
+**Long context holds.** A needle probe (9 facts at depths 0.1, 0.5 and 0.9, reasoning
+effort low) found 9 of 9 at 202,397, 405,723 and 771,723 prompt tokens, answering in
+8.9 s, 18.6 s and 38–39 s (about 20–22k tok/s of prefill). The run near 1M ended in a
+tool error, so it has no result.
+
+**Pi caps it at 400K anyway** (owner's choice, "set the kv cap at 400k instead of 1m"):
+`pi/models.json` declares `contextWindow` 400000, so Pi compacts there, as for GLM, and
+ARTEX gets 400K. Retrieval at 772K is not agentic quality at 772K, and nothing measured
+the latter. Flare has no per-request context limit, and `--kv-cache-limit 400000` would
+shrink the pool all 8 slots share, so the cap lives in the client.
+
 ## Files
 
 | file | role |
@@ -214,14 +247,19 @@ What the core declares (`flare inspect`):
 - speculation widths 1–8;
 - sampling fixed at temperature 1.0 and top-p 1.0.
 
-The run passes the card's serving arguments (`TRELLISMX_CARD_ARGS`): 16 concurrent, MTP 7
-drafts with adaptive verification (budget 64, alpha 1.0), and `--kv-cache-limit memory`.
+The run passes the card's serving arguments (`TRELLISMX_CARD_ARGS`): MTP 7 drafts with
+adaptive verification (budget 64, alpha 1.0) and `--kv-cache-limit memory`. The slot
+count is the run script's `MAX_CONCURRENCY`, not a card pin.
 
 ## Launch choices
 
-`run-ds41-trellismx.sh` has five knobs. Each is a container label, so `--identity` changes
-when any of them changes and the switch relaunches.
+`run-ds41-trellismx.sh` has six knobs. Each is a container label, so `--identity` changes
+when any of them changes and the switch relaunches. The `trellis` primary always starts
+at the defaults: `switch-primary.sh` clears every knob and sets only `PCIE_PERF_CHECK=bypass`.
 
+- **`MAX_CONCURRENCY`**: `8` by default, 1 to the core's 16 (`TRELLISMX_CORE_SLOTS`): the
+  requests decoded at once. 8 matches GLM v18's slots and leaves 1% more KV than 16 (see
+  "As a primary").
 - **`EMBEDDING_TABLES`**: `disk` (the default) or `ram`.
   - With `disk`, flare reads the Engram tables from the package through io_uring, hence
     `seccomp=unconfined`.
@@ -328,9 +366,8 @@ is safe while a primary serves, until step 5.
      `TRELLISMX_HOST_BASE_GIB` from the measurement.
 7. **Smoke.**
    - A tool call, a multi-turn chat with reasoning, and one image (an `image_url` data URL).
-   - Pi: `pi --model desktop-vllm/deepseek-v4.1-flash-trellismx-tp2` works only once a
-     catalog entry exists. Until then use curl, with the key from
-     `~/.config/ds4-flash/api-key`.
+   - Pi: `pi --model desktop-vllm/deepseek-v4.1-flash-trellismx-tp2` (catalogued since
+     2026-12-13), or curl with the key from `~/.config/ds4-flash/api-key`.
 8. **Throughput.**
    - Stop reclaw's traffic first; see the v17 runbook, step 6.
    - Then run:
@@ -360,16 +397,15 @@ is safe while a primary serves, until step 5.
      calls. If one server needs a request field to think, add it with `--extra-body` on
      both arms, under new arm names.
    - Copy the report into this runbook.
-10. **Back to a primary:** `switch-ds41-trellismx.sh stop && switch-primary.sh deepseek`
-    (or whichever primary was running). `switch-primary.sh` refuses while this profile
-    holds the GPUs.
+10. **Another primary:** `switch-primary.sh <primary>`. Since the promotion it stops this
+    profile itself; before it, `switch-primary.sh` refused while this profile held the GPUs.
 
 ## Open questions (answer on desktop)
 
 Answered on 2026-12-13: 1 (no: 266 tok/s at C=1, 96% of the card, with disk Engram and
 the 32G row cache), 2 (cost yes, 0.21× time and 0.78× tokens; outcome not separable at
-this task difficulty) and 3 (the gate passes on 0.7.4). Open: 2's quality half (harder
-tasks), 4, 5 and 6.
+this task difficulty), 3 (the gate passes on 0.7.4) and 6 (promoted: "As a primary").
+Open: 2's quality half (native's hard reps 1–2), 4 and 5.
 
 1. **Disk Engram speed.** Is decode bound by Engram row reads from the chipset-attached
    NVMe (~6.5–7 GB/s)?
@@ -391,6 +427,8 @@ tasks), 4, 5 and 6.
 5. **Relaxed ordering.** The card's `RO=1` is an A/B on its own, as for GLM v17.
 6. **Promotion.** If it wins on time per task without losing tasks, make it a primary in a
    separate change: `switch-primary.sh`, `pi/models.json` and the INDEX primaries table.
+   **Done 2026-12-13** as `trellis`, with Pi's `/switch` and ARTEX (Flare engine, 8 Lanes:
+   3 workers a task, 2 tasks at once).
 
 ## Desktop log (2026-12-13)
 

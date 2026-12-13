@@ -2,8 +2,8 @@
 # shellcheck disable=SC2034 # the values are read by the scripts that source this
 # Pins for the DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw Flare package (gb202, TP2):
 # Local Inference Lab's prepared, signed Flare core, served on desktop's two RTX PRO
-# 6000 Blackwell cards by their published Flare runtime, as a test profile against the
-# `deepseek` primary. Every value is pinned once here. The download, image, run and
+# 6000 Blackwell cards by their published Flare runtime: the `trellis` primary since
+# 2026-12-13 (scripts/inference/switch-primary.sh). Every value is pinned once here. The download, image, run and
 # switch scripts and tests/ds41-trellismx-contract.sh read it from here, and
 # tests/ds41-trellismx-unit.sh tests the pure functions. Source it: it defines values
 # and pure functions only.
@@ -69,11 +69,14 @@ TRELLISMX_SERVED="deepseek-v4.1-flash-trellismx-tp2"
 # trust store) live here. The Engram tables are read from it while serving, so it
 # must be local NVMe.
 TRELLISMX_DEFAULT_ROOT="/models/nvme2/ds41-trellismx"
+# The slots the core prepared captured graphs for: flare refuses a --max-concurrency
+# above it. The run script's MAX_CONCURRENCY chooses how many of them serve.
+TRELLISMX_CORE_SLOTS=16
 # The card's serving settings for gb202-tp2, fixed here rather than offered as knobs:
-# the core's 16 slots, DSpark MTP drafting 7 with adaptive verification inside 64
-# rows, and a KV cache sized from free memory.
+# DSpark MTP drafting 7 with adaptive verification inside 64 rows, and a KV cache
+# sized from the GPU memory left once the weights and the serving slots' graphs and
+# workspace are placed (so fewer slots leave more KV).
 TRELLISMX_CARD_ARGS=(
-  --max-concurrency 16
   --mtp-draft-tokens 7
   --mtp-adaptive-verification
   --mtp-max-verification-token-budget 64
@@ -164,6 +167,15 @@ trellismx_resolve_gib() {
     echo "error: $1 must be whole gibibytes, e.g. 16G (0G disables it)" >&2; return 2
   }
   echo "$2"
+}
+
+# trellismx_resolve_concurrency N: N when it is a whole number of slots from 1 to the
+# core's TRELLISMX_CORE_SLOTS, else status 2 on stderr.
+trellismx_resolve_concurrency() {
+  [[ "$1" =~ ^[1-9][0-9]*$ ]] && (($1 <= TRELLISMX_CORE_SLOTS)) || {
+    echo "error: MAX_CONCURRENCY must be a whole number from 1 to the core's $TRELLISMX_CORE_SLOTS slots" >&2; return 2
+  }
+  echo "$1"
 }
 
 # trellismx_host_memory_shortfall MEM_AVAILABLE_KIB PREFIX_CACHE ROW_CACHE: the GiB the

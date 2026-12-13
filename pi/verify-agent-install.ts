@@ -138,15 +138,17 @@ if (resolve(dirname(routingLink), readlinkSync(routingLink)) !== expectedRouting
 
 const loadedRouting = loadModelRoutingPolicy(agentDir);
 if (!loadedRouting.ok) fail(`invalid model routing policy: ${loadedRouting.error.message}`);
-// The local catalog is exactly the four primaries' served ids: WARMIND and
+// The local catalog is exactly the five primaries' served ids: WARMIND and
 // stock DeepSeek-V4.1-Flash-1017 on ds4-native, GLM-5.3-Flash v18 and its
-// uncensored build (dealignai's UNCENSORED in v16's storage, variant uncensored) on Hyperflare v18.
+// uncensored build (dealignai's UNCENSORED in v16's storage, variant uncensored) on Hyperflare v18,
+// and DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw on Flare (a primary since 2026-12-13).
 // (GLM-5.3 full on ds4-native, with its three Backbones, was retired on 2026-12-08.)
 const primaryModels = [
   "warmind-1017-native",
   "deepseek-v4.1-flash-native",
   "glm-5.3-flash-hyperflare-tp2-v18",
   "glm-5.3-flash-hyperflare-tp2-v18-uncensored",
+  "deepseek-v4.1-flash-trellismx-tp2",
 ] as const;
 const warmindModel = parseModelReference("desktop-vllm/warmind-1017-native");
 const glmModel = parseModelReference("desktop-vllm/glm-5.3-flash-hyperflare-tp2-v18");
@@ -250,7 +252,7 @@ const localIds = localModels.map((model) => model.id ?? "").sort();
 if (JSON.stringify(localIds) !== JSON.stringify([...primaryModels].sort())) {
   fail(`desktop-vllm must list exactly the primaries ${primaryModels.join(", ")}; found ${localIds.join(", ")}`);
 }
-// Both engines answer any model id with whatever is loaded, so a pinned id keeps
+// Every engine answers any model id with whatever is loaded, so a pinned id keeps
 // working across a primary switch; the entries differ only in context and input.
 const expectedContext: Readonly<Record<(typeof primaryModels)[number], number>> = {
   "warmind-1017-native": 262_144,
@@ -259,6 +261,10 @@ const expectedContext: Readonly<Record<(typeof primaryModels)[number], number>> 
   // degenerate reasoning, so Pi must compact well before that.
   "glm-5.3-flash-hyperflare-tp2-v18": 400_000,
   "glm-5.3-flash-hyperflare-tp2-v18-uncensored": 400_000,
+  // Flare serves 1,048,576 and found a needle at every depth up to 771,723 prompt tokens
+  // (2026-12-13), but Pi compacts at the same 400K as GLM (owner's choice, 2026-12-13): agentic
+  // quality at longer contexts is unmeasured for the 2.35 bpw package.
+  "deepseek-v4.1-flash-trellismx-tp2": 400_000,
 };
 for (const id of primaryModels) {
   const model = localModels.find((entry) => entry.id === id);
@@ -271,7 +277,7 @@ for (const id of primaryModels) {
     if (model.thinkingLevelMap[level] !== null) fail(`${id} does not hide unsupported ${level} reasoning`);
   }
   if (model.supportsDeveloperRole !== false || model.thinkingFormat !== "deepseek") {
-    fail(`${id} does not use the system-role reasoning_content contract both engines serve`);
+    fail(`${id} does not use the system-role reasoning_content contract every engine serves`);
   }
   if (model.contextWindow !== expectedContext[id]) {
     fail(`${id} declares ${model.contextWindow} context, expected ${expectedContext[id]}`);
@@ -753,7 +759,7 @@ if (designer) {
 }
 
 process.stdout.write(
-  `Pi install verified: primary local catalog (WARMIND, DeepSeek-V4.1 native, GLM v18, GLM v18 uncensored) and local-aware routing, ` +
+  `Pi install verified: primary local catalog (WARMIND, DeepSeek-V4.1 native, GLM v18, GLM v18 uncensored, TrellisMX) and local-aware routing, ` +
     `Obsidian skill, ${discovered.length} agents, ` +
     `${packageAgentDirs.length} package agent dir(s), ${renderedAgents.size} current Loom render(s), ` +
     `panel roster available.\n`,

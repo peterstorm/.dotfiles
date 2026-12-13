@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Safely start/stop the DeepSeek-V4.1-Flash TrellisMX Flare TP2 test profile. The
+# Safely start/stop the DeepSeek-V4.1-Flash TrellisMX Flare TP2 profile. The
 # transaction is the GLM Hyperflare profiles' (glm53/hyperflare-switch.sh): preflight,
 # idle-gate and stop whatever serves, launch at restart=no, accept only a boot that
 # is healthy, authenticated, serves exactly deepseek-v4.1-flash-trellismx-tp2,
@@ -11,8 +11,12 @@
 #   SCHEDULER=throughput PREFIX_CACHE=24G … start             another launch: --identity
 #                                                             differs, so it relaunches
 #
-# switch-primary.sh refuses to switch while this holds the GPUs. Return to a primary:
-#   switch-ds41-trellismx.sh stop && switch-primary.sh <primary>
+# It is the `trellis` primary since 2026-12-13: switch-primary.sh trellis runs `start`
+# here at the defaults with PCIE_PERF_CHECK=bypass, and switching to another primary
+# runs `stop`. switch-primary.sh knows the primary by its container, so a launch with
+# other knobs set here still counts as `trellis` (switch-primary.sh trellis is then a
+# no-op); return to the primary's launch with `PCIE_PERF_CHECK=bypass … start` here and
+# no other knob set.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

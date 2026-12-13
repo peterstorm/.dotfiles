@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Unit test for the pure functions in scripts/inference/deepseek/ds41-trellismx/pins.sh:
-# the image-label check, the closure predicate, the embedding-table, cache-size and PCIe
-# resolvers, the host-memory and disk-space shortfalls, and the manifest census. Examples
+# the image-label check, the closure predicate, the embedding-table, cache-size, slot and
+# PCIe resolvers, the host-memory and disk-space shortfalls, and the manifest census. Examples
 # pin the boundaries; seeded generators check properties that do not restate the code (a
 # shortfall is the least top-up that fits, resolution is idempotent and monotone, the
 # census ignores record order, the closure holds exactly the manifest's files and is
@@ -117,6 +117,24 @@ for knob in ROW_CACHE PREFIX_CACHE; do
   done
   err="$(trellismx_resolve_gib "$knob" 32GiB 2>&1 >/dev/null)" && status=0 || status=$?
   check "the $knob refusal is status 2 and names the knob" '[ "$status" = 2 ] && [[ "$err" == "error: $knob must be whole gibibytes"* ]]'
+done
+
+# --- serving slots (MAX_CONCURRENCY) ---------------------------------------------
+for n in 1 8 "$TRELLISMX_CORE_SLOTS"; do
+  check "MAX_CONCURRENCY $n parses to itself" '[ "$(trellismx_resolve_concurrency "$n")" = "$n" ]'
+done
+for n in "" 0 08 -1 1.5 "8 " x $((TRELLISMX_CORE_SLOTS + 1)) 99999999999999999999; do
+  check "MAX_CONCURRENCY '$n' is refused" '! trellismx_resolve_concurrency "$n" 2>/dev/null'
+done
+err="$(trellismx_resolve_concurrency 17 2>&1 >/dev/null)" && status=0 || status=$?
+check "the slot refusal is status 2 and names the core'\''s slots" '[ "$status" = 2 ] && [[ "$err" == *"from 1 to the core'\''s 16 slots" ]]'
+for _ in $(seq 100); do
+  draw n 40
+  if got="$(trellismx_resolve_concurrency "$n" 2>/dev/null)"; then
+    check "an accepted slot count ($n) lies within the core and resolves to itself"       '((n >= 1 && n <= TRELLISMX_CORE_SLOTS)) && [ "$(trellismx_resolve_concurrency "$got")" = "$n" ]'
+  else
+    check "a refused slot count ($n) lies outside the core" '((n < 1 || n > TRELLISMX_CORE_SLOTS))'
+  fi
 done
 
 # --- PCIe performance check ------------------------------------------------------

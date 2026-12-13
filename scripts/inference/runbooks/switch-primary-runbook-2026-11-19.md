@@ -1,13 +1,13 @@
 # switch-primary runbook — the desktop's primary-model switcher (2026-11-19)
 
-`switch-primary.sh` decides and sequences which of the four primaries serves :8000. It holds no
+`switch-primary.sh` decides and sequences which of the five primaries serves :8000. It holds no
 engine logic: a pure decision (`primary_decide`), the shared idle gate, and each engine's own
 launcher with its gates, acceptance and rollback. Run from any machine — off desktop it re-runs
 itself there over ssh.
 
 ```bash
 ~/.dotfiles/scripts/inference/switch-primary.sh [toggle|PRIMARY|status]
-# PRIMARY: glm, uncensored, warmind or deepseek
+# PRIMARY: glm, uncensored, warmind, deepseek or trellis
 ```
 
 ## The primaries
@@ -17,24 +17,32 @@ see [ds41-1017-native runbook](ds41-1017-native-runbook-2026-11-19.md) for the d
 the [v18 runbook](glm53-flash-hyperflare-tp2-v18-runbook-2026-12-08.md) for Hyperflare). Since
 2026-12-08 they run on v18 (`switch-glm53-hyperflare-tp2-v18.sh`; v17 before, now the rollback), which `switch-primary.sh` always
 starts with `PREFILL=pipelined PCIE_PERF_CHECK=bypass`, fixed in the script like `VARIANT`. `warmind` and `deepseek` are the ds4-native launcher's two
-WEIGHTS. GLM-5.3 full (753B) on ds4-native's GLM engine, once three more primaries (`glm-native`,
+WEIGHTS. `trellis` (since 2026-12-13) is DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw on
+Local Inference Lab's Flare 0.7.4 (`deepseek/ds41-trellismx/switch-ds41-trellismx.sh`, the
+[TrellisMX runbook](ds41-trellismx-flare-runbook-2026-12-13.md)), always started at the run
+script's defaults (8 slots, disk Engram tables, 32G row cache, 16G prefix cache, balanced) with
+`PCIE_PERF_CHECK=bypass`: `switch-primary.sh` clears every knob the run script reads.
+GLM-5.3 full (753B) on ds4-native's GLM engine, once three more primaries (`glm-native`,
 `uncensored-native`, `cyber-native`), was retired on 2026-12-08 together with its model stores.
 Served ids:
 
-| primary | served id |
-|---|---|
-| glm | `glm-5.3-flash-hyperflare-tp2-v18` |
-| uncensored | `glm-5.3-flash-hyperflare-tp2-v18-uncensored` |
-| warmind | `warmind-1017-native` |
-| deepseek | `deepseek-v4.1-flash-native` |
+| primary | served id | engine |
+|---|---|---|
+| glm | `glm-5.3-flash-hyperflare-tp2-v18` | Hyperflare v0.7.2 |
+| uncensored | `glm-5.3-flash-hyperflare-tp2-v18-uncensored` | Hyperflare v0.7.2 |
+| warmind | `warmind-1017-native` | ds4-native |
+| deepseek | `deepseek-v4.1-flash-native` | ds4-native |
+| trellis | `deepseek-v4.1-flash-trellismx-tp2` | Flare 0.7.4 |
 
 ## The decision (`primary_decide`, pure, unit-tested)
 
 - `toggle` **stays on the engine that serves and flips stock ↔ uncensored** (`counterpart_of`;
-  operator choice, 2026-11-19). The pairs are an involution, so two toggles return where they began,
-  and every primary has a counterpart:
+  operator choice, 2026-11-19). The pairs are an involution, so two toggles return where they began;
+  a primary has a counterpart exactly when its engine serves both builds:
   - glm ↔ **uncensored** (Hyperflare; the GLM switcher swaps the variant)
   - deepseek ↔ **warmind** (ds4-native; stop, wait for the GPUs, relaunch with the other WEIGHTS)
+  - trellis has **none** (Flare serves only the stock TrellisMX package): a toggle while it serves
+    is an error that names the primaries, never a guess
   - crossing engines is always a named request (`… glm`, `… warmind`, …)
   - nothing active → bring back whichever primary stopped **last** (from the containers'
     `FinishedAt`, a ds4-native stop counting as the weights its served-model label names, else
@@ -46,17 +54,18 @@ Served ids:
 ## The sequence
 
 1. **Read active** from the containers themselves (labels, not memory).
-2. Hyperflare targets: the GLM switcher does everything itself (its own idle gate, quiesce,
-   acceptance, rollback). `VARIANT` is always passed explicitly so an inherited value cannot pick
-   the wrong profile.
+2. Hyperflare and Flare targets (glm, uncensored, trellis): their switcher does everything itself
+   (its own idle gate, quiesce, acceptance, rollback); the two share `glm53/hyperflare-switch.sh`.
+   `VARIANT` is always passed explicitly to the GLM switcher, and every TrellisMX knob is cleared,
+   so an inherited value cannot pick the wrong profile or launch.
 3. ds4-native targets (warmind, deepseek): require the **idle endpoint** first (only when something is running), stop the
-   active primary, then wait for both GPUs ≤1024 MiB (`GPU_FREE_TIMEOUT_SECONDS`, 90 s default,
+   active primary (the GLM or TrellisMX switcher's `stop` when one of those serves), then wait for both GPUs ≤1024 MiB (`GPU_FREE_TIMEOUT_SECONDS`, 90 s default,
    numeric `nvidia-smi` readings only — a failed reading keeps polling rather than comparing
    empty as 0), then launch.
 4. **Rollback:** if the GPU wait or the start fails, the previous primary is restored with its own
    launcher; if that fails too, nothing serves and the error says so.
 5. **Report:** `PRIMARY: <p> (<served id> on :8000)` + the matching `pi --model desktop-vllm/<id>`
-   line — pi's `/switch` parses exactly this. Both engines answer any model id, so a session
+   line — pi's `/switch` parses exactly this. Every engine answers any model id, so a session
    pinned to the previous id keeps working with that entry's limits until its next turn.
 
 ## Operations
@@ -106,3 +115,9 @@ Served ids:
   catalog, its three catalog ids and the Pi `glm-native-compaction` extension. The unit test keeps
   the retired names in its request, active and last loops, so they stay provably unrequestable,
   never resumed and never dispatched.
+- 2026-12-13: fifth primary `trellis`, DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw on Flare 0.7.4
+  (container `ds41-flash-trellismx-tp2`, a third engine). No toggle counterpart, so toggling from
+  it is an error; it starts through its own switcher with every run-script knob cleared and
+  `PCIE_PERF_CHECK=bypass`. 8 slots (`MAX_CONCURRENCY`, of the core's 16), 6,975,872 KV tokens,
+  and Pi's catalog caps the context at 400K of the engine's 1,048,576 (operator choices: "add it
+  please", "8 conc", "set the kv cap at 400k instead of 1m").

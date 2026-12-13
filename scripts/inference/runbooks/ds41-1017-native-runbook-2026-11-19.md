@@ -1,7 +1,7 @@
 # ds41-1017-native runbook — DeepSeek-V4.1-Flash-1017 and WARMIND-1017 on ds4-native (2026-11-19)
 
 Native-precision serving of DeepSeek-V4.1-Flash-1017 (and jcartu's abliterated WARMIND-1017
-derivative) on the desktop's two RTX PRO 6000 Blackwell GPUs. This is one of the four primaries;
+derivative) on the desktop's two RTX PRO 6000 Blackwell GPUs. These are two of the five primaries;
 switching is `switch-primary.sh warmind|deepseek`
 ([switch-primary runbook](switch-primary-runbook-2026-11-19.md)).
 

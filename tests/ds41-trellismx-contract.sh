@@ -10,7 +10,8 @@
 # deployment, keeps mDNS off, and fails closed on image, package, workstation, endpoint
 # and host memory before it reserves the GPUs, passing the key as a read-only file;
 # that the switch reuses the Hyperflare transaction; and that the profile is catalogued
-# but is neither a primary nor in Pi's catalog.
+# and is the `trellis` primary (since 2026-12-13): switch-primary.sh starts it through its
+# switcher at the launcher's defaults, and Pi's catalog offers it capped at 400K.
 # shellcheck disable=SC2016
 set -euo pipefail
 
@@ -94,7 +95,9 @@ key_escapes="$(sed 's/../\\x&/g' <<<"$TRELLISMX_SIGNING_PUBLIC_KEY")"
 [[ "$TRELLISMX_FLARE_REVISION" =~ ^[0-9a-f]{40}$ ]] || fail "the runtime revision must be a full commit"
 [[ "$TRELLISMX_DEFAULT_ROOT" == /models/nvme2/* ]] || fail "the package must default to the NVMe (Engram tables are read while serving)"
 card=" ${TRELLISMX_CARD_ARGS[*]} "
-for arg in '--max-concurrency 16' '--mtp-draft-tokens 7' '--mtp-adaptive-verification ' \
+[ "$TRELLISMX_CORE_SLOTS" = 16 ] || fail "the gb202-tp2 core prepares 16 slots"
+[[ "$card" != *" --max-concurrency "* ]] || fail "the slot count is the run script's MAX_CONCURRENCY, not a card pin"
+for arg in '--mtp-draft-tokens 7' '--mtp-adaptive-verification ' \
   '--mtp-max-verification-token-budget 64' '--kv-cache-limit memory'; do
   [[ "$card" == *" $arg"* ]] || fail "TRELLISMX_CARD_ARGS lacks the card's $arg"
 done
@@ -140,6 +143,8 @@ contains "$RUN" 'run /models/model.safetensors'
 contains "$RUN" '--deployment "$TRELLISMX_DEPLOYMENT"'
 contains "$RUN" '--no-advertise'
 contains "$RUN" '"${TRELLISMX_CARD_ARGS[@]}"'
+contains "$RUN" 'MAX_CONCURRENCY="$(trellismx_resolve_concurrency "${MAX_CONCURRENCY:-8}")" || exit 2'
+contains "$RUN" '--max-concurrency "$MAX_CONCURRENCY"'
 contains "$RUN" '--embedding-table-cache-size "$ROW_CACHE"'
 contains "$RUN" '--prefix-cache-memory "$PREFIX_CACHE"'
 contains "$RUN" '--dangerously-approve-key "$TRELLISMX_SIGNING_KEY_FINGERPRINT"'
@@ -158,7 +163,7 @@ contains "$RUN" 'trellismx_host_memory_shortfall "$(awk '"'"'/^MemAvailable:/ {p
 absent "$RUN" '--embedding-table-storage ram'
 absent "$RUN" '-e VLLM_API_KEY'
 absent "$RUN" 'restart unless-stopped'
-for label in package deployment served-model embedding-tables row-cache prefix-cache scheduler pcie-perf-check; do
+for label in package deployment served-model embedding-tables row-cache prefix-cache max-concurrency scheduler pcie-perf-check; do
   contains "$RUN" "ai.peterstorm.inference.$label="
 done
 contains "$RUN" '"$TRELLISMX_LABEL_FLARE_IMAGE=$TRELLISMX_FLARE_IMAGE"'
@@ -178,11 +183,27 @@ contains "$SWITCH" 'hyperflare_switch_main'
 contains "$SWITCH_LIB" 'deepseek/ds41-trellismx/switch-ds41-trellismx.sh'
 contains "$WORKSTATION" 'deepseek/ds41-trellismx/run-ds41-trellismx.sh'
 
-# --- catalogued, but a test profile ----------------------------------------------
+# --- catalogued, and the trellis primary (since 2026-12-13) ----------------------
 [ "$(grep -cx "  $CONTAINER" "$CATALOG")" = 1 ] || fail "the catalog must list $CONTAINER exactly once"
-absent "$SWITCH_PRIMARY" "$CONTAINER"
-absent "$SWITCH_PRIMARY" "$SERVED"
-absent "$PI_MODELS" "$SERVED"
+contains "$SWITCH_PRIMARY" "TRELLISMX_CONTAINER=\"$CONTAINER\""
+contains "$SWITCH_PRIMARY" "trellis) echo $SERVED ;;"
+contains "$SWITCH_PRIMARY" 'TRELLISMX_SWITCH="$SCRIPT_DIR/deepseek/ds41-trellismx/switch-ds41-trellismx.sh"'
+# The primary serves the launcher's defaults with the PCIe check bypassed: every knob the
+# run script reads is cleared, so nothing inherited can change what serves.
+for knob in MAX_CONCURRENCY EMBEDDING_TABLES ROW_CACHE PREFIX_CACHE SCHEDULER TRELLISMX_ROOT; do
+  contains "$RUN" "\${$knob:-"
+  grep -Eq "^TRELLISMX_ENV=\\(.*-u $knob( |\$)" "$SWITCH_PRIMARY" || fail "switch-primary.sh does not clear $knob for the trellis primary"
+done
+contains "$SWITCH_PRIMARY" '"PCIE_PERF_CHECK=$HYPERFLARE_PCIE_PERF_CHECK")'
+bash "$ROOT/tests/switch-primary-unit.sh" >/dev/null || fail "switch-primary decision core failed its unit tests"
+# Pi's catalog: text only, max thinking, and a 400K cap of the engine's 1,048,576 (owner's
+# choice, 2026-12-13; the runbook's long-context probe).
+jq -e --arg id "$SERVED" '
+  .providers["desktop-vllm"].models
+  | map(select(.id == $id))
+  | length == 1 and .[0].contextWindow == 400000 and .[0].input == ["text"]
+    and .[0].defaultThinkingLevel == "max" and .[0].compat.thinkingFormat == "deepseek"
+' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry $SERVED with its 400K cap, text input and max thinking"
 
 # --- documentation ---------------------------------------------------------------
 [ -f "$RUNBOOK" ] || fail "runbook missing: ${RUNBOOK#"$ROOT"/}"

@@ -104,6 +104,38 @@
           }
         },
         {
+          "id": "deepseek-v4.1-flash-trellismx-tp2",
+          "name": "DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw on Flare 0.7.4 (Local Inference Lab's signed gb202-tp2 core, all weights resident, Engram tables from NVMe, DSpark MTP7, 8 slots, 7M KV, 400K ctx cap of the engine's 1M)",
+          "reasoning": true,
+          "defaultThinkingLevel": "max",
+          "thinkingLevelMap": {
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          },
+          "input": [
+            "text"
+          ],
+          "contextWindow": 400000,
+          "maxTokens": 262144,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "compat": {
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens",
+            "requiresReasoningContentOnAssistantMessages": true,
+            "thinkingFormat": "deepseek"
+          }
+        },
+        {
           "id": "warmind-1017-native",
           "name": "WARMIND-1017 (jcartu's abliterated DeepSeek-V4.1-Flash-1017: 132 dense tensors re-written, Experts and Engram DeepSeek's) on ds4-native (TP2, Experts streamed from NVMe, DSpark, 256K ctx, conversations kept as KV checkpoints) behind Project Maya's server",
           "reasoning": true,

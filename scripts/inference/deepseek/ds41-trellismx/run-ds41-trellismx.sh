@@ -2,19 +2,23 @@
 # DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw on Flare, TP2 across desktop's two RTX
 # PRO 6000 Blackwell cards: Local Inference Lab's signed gb202 core, deployment
 # gb202-tp2 (all weights resident, 84 captured graphs a rank), served by their
-# published Flare runtime (0.7.4), unmodified. A test profile: switch-ds41-trellismx.sh
-# starts it, Pi's catalog does not offer it, and switch-primary.sh refuses to switch
-# while it holds the GPUs.
+# published Flare runtime (0.7.4), unmodified. The `trellis` primary since 2026-12-13:
+# switch-primary.sh starts it through switch-ds41-trellismx.sh at these defaults (every
+# knob below cleared) with PCIE_PERF_CHECK=bypass, and Pi's catalog offers it capped at
+# a 400K context of the engine's 1,048,576.
 #
 #   run-ds41-trellismx.sh --preflight   everything but the GPUs; prints the launch
 #   run-ds41-trellismx.sh --identity    the labels a launch would set now
 #   run-ds41-trellismx.sh [--launch]    start it at restart=no (the switch promotes it)
 #
-# What the core fixes (`flare inspect`, the runbook's Pins): 16 slots, a 1,048,576-token
+# What the core fixes (`flare inspect`, the runbook's Pins): up to 16 slots, a 1,048,576-token
 # context, 8,192-token prefill chunks, 88.28 GiB per rank, temperature and top-p 1.
 # The card's serving settings are fixed in pins.sh
 # (TRELLISMX_CARD_ARGS: DSpark MTP7, adaptive verification within 64 rows). What this
 # script chooses:
+#   MAX_CONCURRENCY   8 (default), 1 to the core's 16: requests decoded at once. The
+#                     KV cache is what GPU memory the serving slots leave, so 8 slots
+#                     hold more KV than 16 (runbook: Measured on desktop).
 #   EMBEDDING_TABLES  disk (default): the 188.8 GiB Engram tables are read from the
 #                     package on NVMe through io_uring. ram needs 320 GiB of host
 #                     RAM and is refused on desktop's 96 GB.
@@ -59,6 +63,7 @@ EMBEDDING_TABLES="$(trellismx_resolve_embedding_tables "${EMBEDDING_TABLES:-disk
   "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)")" || exit 2
 ROW_CACHE="$(trellismx_resolve_gib ROW_CACHE "${ROW_CACHE:-32G}")" || exit 2
 PREFIX_CACHE="$(trellismx_resolve_gib PREFIX_CACHE "${PREFIX_CACHE:-16G}")" || exit 2
+MAX_CONCURRENCY="$(trellismx_resolve_concurrency "${MAX_CONCURRENCY:-8}")" || exit 2
 SCHEDULER="${SCHEDULER:-balanced}"
 case "$SCHEDULER" in
   balanced | throughput) ;;
@@ -107,6 +112,7 @@ IDENTITY_LABELS=(
   "ai.peterstorm.inference.embedding-tables=$EMBEDDING_TABLES"
   "ai.peterstorm.inference.row-cache=$ROW_CACHE"
   "ai.peterstorm.inference.prefix-cache=$PREFIX_CACHE"
+  "ai.peterstorm.inference.max-concurrency=$MAX_CONCURRENCY"
   "ai.peterstorm.inference.scheduler=$SCHEDULER"
   "ai.peterstorm.inference.pcie-perf-check=$PCIE_PERF_CHECK"
 )
@@ -122,6 +128,7 @@ FLARE_ARGS=(
   --gpus 0,1 --host 0.0.0.0 --port 8000 --no-advertise
   --served-model-name "$TRELLISMX_SERVED"
   --api-key-file /run/inference/api-key
+  --max-concurrency "$MAX_CONCURRENCY"
   "${TRELLISMX_CARD_ARGS[@]}"
   --embedding-table-storage "$EMBEDDING_TABLES"
   --embedding-table-cache-size "$ROW_CACHE"
@@ -182,8 +189,8 @@ docker run -d --init \
   "$TRELLISMX_IMAGE" \
   "${FLARE_ARGS[@]}"
 
-printf "Started DeepSeek-V4.1-Flash TrellisMX Flare TP2 profile '%s' (%s tables, row cache %s, prefix cache %s). Follow: docker logs -f %s\n" \
-  "$TRELLISMX_CONTAINER" "$EMBEDDING_TABLES" "$ROW_CACHE" "$PREFIX_CACHE" "$TRELLISMX_CONTAINER"
+printf "Started DeepSeek-V4.1-Flash TrellisMX Flare TP2 profile '%s' (%s slots, %s tables, row cache %s, prefix cache %s). Follow: docker logs -f %s\n" \
+  "$TRELLISMX_CONTAINER" "$MAX_CONCURRENCY" "$EMBEDDING_TABLES" "$ROW_CACHE" "$PREFIX_CACHE" "$TRELLISMX_CONTAINER"
 printf "API key: %s (send as 'Authorization: Bearer <key>')\n" "$KEYFILE"
 printf '%s\n' "Served model id: $TRELLISMX_SERVED."
 printf '%s\n' 'Metrics: :8000/metrics (raw flare_*) and the model-labelled bridge on :8011.'
