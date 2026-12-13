@@ -1,6 +1,6 @@
 The checkout code is in `src/` (`money.ts`, `cart.ts`, `promotions.ts`, `checkout.ts`). Read it before changing it. Two tickets:
 
-**SHOP-112 (bug).** Totals are sometimes off by a cent, and finance saw `19.990000000000002` in an export. Money must be computed in whole cents (integers) end to end; `formatMoney` must print exactly two decimals. Percentage discounts round half away from zero to the cent *per line*, as finance specifies (a 15% discount on 3.33 is 0.50, on 0.10 is 0.02, on 0.30 is 0.05).
+**SHOP-112 (bug).** Totals are sometimes off by a cent, and finance saw `19.990000000000002` in an export. `Money` stays in currency units (e.g. `19.99`) everywhere it is passed in or returned (`unitPrice`, promotion amounts and minimums, receipt fields, `formatMoney`'s argument), but every calculation must be done in whole cents (integers), so every amount returned is exact to the cent; `formatMoney` must print exactly two decimals. Percentage discounts round half away from zero to the cent *per line*, as finance specifies (a 15% discount on 3.33 is 0.50, on 0.10 is 0.02, on 0.30 is 0.05).
 
 **SHOP-118 (feature).** Add a `buy-x-get-y` promotion: `{ kind: 'buy-x-get-y', sku, buy, free }`. For every complete group of `buy + free` units of that SKU in the cart, `free` units are free (the units are identical, so the free ones are the same price). It shows on the receipt as its own discount line labelled `Buy {buy} get {free} free: {sku}` with the negative amount, like the existing promotions. A promotion that gives nothing adds no line.
 

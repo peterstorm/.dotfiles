@@ -45,14 +45,26 @@ settings.
 - **Resumable and idempotent.** `run` appends one record per finished episode and
   skips every (task, rep) the results file already holds for that arm. An
   interrupted run resumes with the same command. A lock file refuses a second
-  concurrent writer.
+  concurrent writer. On SIGINT or SIGTERM, `run` removes the open sandbox (its
+  container and temp directory) and the lock, then exits 130 or 143; the episode in
+  flight is not recorded. A second signal during that cleanup kills it outright, and
+  only then can a `ptb-*` container or a stale `.lock` be left behind.
 - **One arm, one configuration.** An arm name is bound to its model, temperature,
   top-p and extra body on its first record. Running it again with other settings is
   refused; use a new arm name.
 - **Tasks are versioned by content.** Every record carries the sha256 of the task's
   `task.json`, `prompt.md`, `fixture/` and `hidden/`. A pair whose two runs saw
   different versions of a task is refused, and so is resuming an arm after its task
-  changed. The reference `solution/` is outside the digest.
+  changed. The reference `solution/` is outside the digest. To fix a task partway
+  through an arm, move that task's records out of the results file (keep them aside,
+  e.g. in `results/pilot/`) and run again: the other tasks' records are still valid.
+- **A prompt must determine every hidden assertion.** The arms differ only in the
+  model, so a task may fail a model for not doing what `prompt.md` and the fixture say,
+  never for choosing one of two reasonable readings. On 2026-12-13 the first native
+  episodes failed `lru-ttl-cache` and `json-pointer` on exactly that, and an audit of
+  every assertion against its prompt tightened five prompts (`cart-discounts`,
+  `csv-quoted-fields`, `duration-parse`, `json-pointer`, `lru-ttl-cache`). Repeat
+  that audit for any new task.
 - **An unreachable endpoint is not a model failure.** A refused connection stops the
   arm with exit code 2 and records nothing for the episode, so a re-run attempts it
   again. An HTTP error or an unparsable reply is recorded as a `model-error` ending,

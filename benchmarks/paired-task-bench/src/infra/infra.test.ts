@@ -2,7 +2,8 @@
 // the whole CLI against a scripted OpenAI-compatible server. Needs Docker and the pinned
 // sandbox image (`docker pull` it once); no GPU, no model, no network inside the sandbox.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { appendFile, cp, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { $ } from 'bun';
+import { appendFile, cp, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SandboxPath } from '../domain/sandbox-path.ts';
@@ -13,6 +14,10 @@ import { taskDigest } from './task-store.ts';
 const PACKAGE = resolve(import.meta.dir, '../..');
 const TASK = join(PACKAGE, 'tasks', 'duration-parse');
 const p = (s: string) => s as SandboxPath;
+const exists = (path: string): Promise<boolean> => stat(path).then(
+  () => true,
+  () => false,
+);
 // What the scripted solver runs after writing its code: the result is in the transcript.
 const PROBE = `bun -e "import { parseDuration } from './src/duration.ts'; console.log(JSON.stringify(parseDuration('1h30m')))"`;
 
@@ -138,6 +143,8 @@ describe('the CLI end to end against a scripted model', () => {
         const body = (await req.json()) as { model: string; messages: Array<{ role: string }> };
         requests.push(body as never);
         authHeaders.push(req.headers.get('authorization'));
+        // "sleeper" never answers in time: the episode is in flight when the test signals.
+        if (body.model === 'sleeper') await Bun.sleep(60_000);
         const assistantTurns = body.messages.filter((m) => m.role === 'assistant').length;
         const call = (name: string, args: unknown) => ({ id: `c${assistantTurns}`, type: 'function', function: { name, arguments: JSON.stringify(args) } });
         // "solver" writes the reference solution, probes it, then stops; "quitter" stops at once.
@@ -209,6 +216,32 @@ describe('the CLI end to end against a scripted model', () => {
     expect(down.code).toBe(2);
     expect(down.err).toContain('endpoint-down');
     expect(await Bun.file(results).exists()).toBe(false);
+  }, 60_000);
+
+  test('SIGTERM mid-episode removes the sandbox and the lock and records nothing', async () => {
+    const results = join(dir, 'killed.jsonl');
+    const args = ['run', '--arm', 'sleeper', '--model', 'sleeper', '--no-api-key', '--base-url', `http://127.0.0.1:${server.port}/v1`];
+    const child = Bun.spawn(['bun', join(PACKAGE, 'src', 'cli.ts'), ...args, '--only', 'duration-parse', '--reps', '1', '--results', results], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const ours = async () =>
+      (await $`docker ps -a --filter name=ptb- --format {{.Names}}`.text()).split('\n').filter((n) => n.endsWith(`-${child.pid}`));
+    for (let i = 0; i < 300 && !requests.some((r) => r.model === 'sleeper'); i += 1) await Bun.sleep(100);
+    const [sandbox] = await ours();
+    expect(sandbox).toBeDefined();
+    const root = (await $`docker inspect -f ${'{{range .Mounts}}{{.Source}}{{end}}'} ${sandbox ?? ''}`.text()).trim();
+    expect(await exists(root)).toBe(true);
+    expect(await exists(`${results}.lock`)).toBe(true);
+
+    child.kill('SIGTERM');
+    const [errText, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+    expect(code).toBe(143);
+    expect(errText).toContain('SIGTERM: cleaning up');
+    expect(await ours()).toEqual([]);
+    expect(await exists(root)).toBe(false);
+    expect(await exists(`${results}.lock`)).toBe(false);
+    expect(await exists(results)).toBe(false);
   }, 60_000);
 
   test('bad arguments are usage errors, not crashes', async () => {

@@ -8,7 +8,7 @@ Implement the `LruCache` class in `src/cache.ts`. The constructor and method sig
 - `size` is the number of live (unexpired) entries.
 - `keys()` returns the live keys from the most to the least recently used.
 - An entry is expired when `now() >= setTime + ttlMs`.
-- An `onEvict(key, value, reason)` callback, if given to the constructor, is called once for each entry removed by capacity (`'capacity'`) or found expired (`'expired'`). It is not called for `delete` or for replacing a key with `set`.
+- An `onEvict(key, value, reason)` callback, if given to the constructor, is called once for each entry evicted by capacity (`'capacity'`), and once for each expired entry when an operation finds it and removes it (`'expired'`), whichever operation that is (`get`, `has`, `delete`, `size`, `keys()` or `set` making room). So `delete` of an expired entry returns `false` and reports it `'expired'`. It is not called when `delete` removes a live entry, or when `set` replaces an existing key (live or expired).
 
 `get`, `set`, `has` and `delete` must stay fast: a long run of operations on a full cache whose entries never expire must not scan the whole cache on every call.
 

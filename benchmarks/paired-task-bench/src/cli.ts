@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
+import { ok } from '../../shared/result.ts';
 import { compare, describeCompareError } from './domain/compare.ts';
 import { type ArmName, type ArmSettings, armSettingsSchema, parseArmName, type Task } from './domain/model.ts';
 import { type Episode, pendingEpisodes } from './domain/plan.ts';
@@ -164,6 +165,49 @@ const pendingFor = async (options: RunOptions, tasks: readonly LoadedTask[]): Pr
   );
 };
 
+// What an interrupted run must still undo: the open sandbox (a container and a temp
+// directory) and the results lock. On SIGINT or SIGTERM these run and the process exits
+// 128 + the signal's number; a second signal while they run kills it outright. The
+// interrupted episode is not recorded, so the same command resumes.
+type SignalCleanups = Readonly<{ add: (cleanup: () => Promise<void>) => () => void; uninstall: () => void }>;
+
+const SIGNALS = { SIGINT: 2, SIGTERM: 15 } as const;
+
+const cleanupOnSignal = (): SignalCleanups => {
+  const cleanups = new Set<() => Promise<void>>();
+  const uninstalls = Object.entries(SIGNALS).map(([name, number]) => {
+    const handler = (): void => {
+      process.stderr.write(`${name}: cleaning up; the interrupted episode was not recorded, run the same command to resume\n`);
+      void Promise.allSettled([...cleanups].map((cleanup) => cleanup())).then(() => process.exit(128 + number));
+    };
+    process.once(name, handler);
+    return () => process.off(name, handler);
+  });
+  return {
+    add: (cleanup) => {
+      cleanups.add(cleanup);
+      return () => cleanups.delete(cleanup);
+    },
+    uninstall: () => {
+      for (const uninstall of uninstalls) uninstall();
+    },
+  };
+};
+
+// tracked: a sandbox whose dispose a signal runs until the arm disposes of it itself.
+const tracked = async (signals: SignalCleanups, opening: ReturnType<typeof openWorkspace>): ReturnType<typeof openWorkspace> => {
+  const opened = await opening;
+  if (!opened.ok) return opened;
+  const forget = signals.add(opened.value.dispose);
+  return ok({
+    ...opened.value,
+    dispose: async () => {
+      forget();
+      await opened.value.dispose();
+    },
+  });
+};
+
 const run = async (argv: string[]): Promise<number> => {
   const options = parseRunOptions(argv);
   const apiKey = options.apiKeyFile === null ? null : (await readFile(options.apiKeyFile, 'utf8')).trim();
@@ -171,6 +215,8 @@ const run = async (argv: string[]): Promise<number> => {
   const { arm, settings, resultsPath } = options;
   const lock = await lockResults(resultsPath);
   if (!lock.ok) return fail(`${lock.error.lockPath} is held by pid ${lock.error.holder}; remove it if that process is gone`);
+  const signals = cleanupOnSignal();
+  signals.add(lock.value);
   try {
     const pending = await pendingFor(options, tasks);
     say(`arm ${arm}: ${pending.length} episodes pending (${tasks.length} tasks × ${options.reps} reps)`);
@@ -180,7 +226,7 @@ const run = async (argv: string[]): Promise<number> => {
       chat: openAiChat({ baseUrl: options.baseUrl, apiKey }, settings),
       clock: () => performance.now(),
       now: () => new Date(),
-      openWorkspace: (task) => openWorkspace(dirOf(tasks, task), task.check, null),
+      openWorkspace: (task) => tracked(signals, openWorkspace(dirOf(tasks, task), task.check, null)),
       record: (record) => appendRecord(resultsPath, record),
       keepTranscript: (record, transcript) =>
         writeFile(join(transcripts, `${record.task}-${record.rep}.json`), `${JSON.stringify({ record, transcript }, null, 2)}\n`),
@@ -196,6 +242,7 @@ const run = async (argv: string[]): Promise<number> => {
     say(`recorded ${result.value.recorded} episodes, ${result.value.passed} passed → ${resultsPath}`);
     return 0;
   } finally {
+    signals.uninstall();
     await lock.value();
   }
 };

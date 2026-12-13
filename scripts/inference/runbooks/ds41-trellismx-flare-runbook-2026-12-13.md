@@ -329,6 +329,13 @@ steps below ran from there.
   broken tool calls; ds4-native does not report reasoning tokens separately
   (`reasoningTokens: null`). No `--extra-body` is needed. The full arm then ran with the
   runbook's command.
+- **Task fixes after 7 native episodes.** `lru-ttl-cache` and `json-pointer` failed on
+  points their prompts left open (the model's reading was defensible), so the arm was
+  stopped. An audit of every hidden assertion against its prompt tightened five prompts.
+  The five changed tasks' records went to `results/pilot/` (local); the two unchanged
+  tasks' records stayed valid, and the arm resumed with 22 episodes pending. Stopping it
+  had left its sandbox and lock behind, so `run` now cleans both up on SIGINT/SIGTERM
+  (bench README).
 
 ## Offline verification (2026-12-13, laptop)
 
