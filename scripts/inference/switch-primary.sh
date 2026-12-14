@@ -9,8 +9,9 @@
 #
 # The GLM pair moved from v16 (the AzallazA fork) to v17 (upstream Hyperflare v0.5.0, pipelined
 # prefill) on 2026-12-01, and to v18 (Hyperflare v0.7.2, every core exported with the NVFP4 MTP
-# draft quantization) on 2026-12-08. v16's and v17's switchers still launch their containers,
-# now plain catalog profiles. The GLM-5.3 full primaries on ds4-native (glm-native,
+# draft quantization) on 2026-12-08. v16's and v17's switchers remain as catalog profiles, but
+# their exported cores were deleted on 2026-12-14, so they start again only after a new export
+# (INDEX.md). The GLM-5.3 full primaries on ds4-native (glm-native,
 # uncensored-native, cyber-native) were retired on 2026-12-08 with their model stores.
 # TrellisMX joined on 2026-12-13 after the paired task bench found no quality gap to
 # `deepseek` at 0.21x its wall-clock per task (its runbook, ds41-trellismx-flare-runbook).
