@@ -13,3 +13,7 @@ configMapGenerator:
   - name: artex-pg-hba
     files:
       - pg_hba.conf
+  # The sandbox-images init container's script; an edit rolls the pod.
+  - name: artex-sandbox-images
+    files:
+      - sandbox-images.mjs

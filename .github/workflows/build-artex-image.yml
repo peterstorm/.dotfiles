@@ -1,14 +1,16 @@
 name: build-artex-image
 
-# Build the ARTEX pentest-harness image from the audited upstream checkout
-# (BaaRai/ARTEX) and publish it to GHCR. WHAT is built is pinned by the
-# checked-in build script (audited tag + full sha + clean worktree = the
-# planted-code/backdoor audit bond; the identity lives ONLY in that script,
-# which hands it to the publish steps via GITHUB_ENV). Beyond running it,
+# Build the four ARTEX images (panel, runner, worker, egress proxy) from the
+# audited upstream checkout (BaaRai/ARTEX) and publish them to GHCR. WHAT is
+# built is pinned by the checked-in build script (audited tag + full sha +
+# clean worktree = the planted-code/backdoor audit bond; the identity lives
+# ONLY in that script, which hands the four verified image names to the
+# publish steps via GITHUB_ENV). Beyond running it,
 # this workflow adds: the runner's Docker data-root move onto /mnt, the GHCR
 # login (GITHUB_TOKEN, packages: write), an OPTIONAL Docker Hub login
 # (DOCKERHUB_USERNAME + DOCKERHUB_TOKEN — base-image pull rate limits), the
-# tag/publish step and the provenance run summary.
+# tag/publish step and the provenance run summary (every published digest:
+# the deployment pins all four by digest).
 #
 # No GPU, no CUDA: standard runner is plenty (npm ci + go build + pinned tool
 # downloads), so unlike the dflash2 workflows there is no swapfile step and no
@@ -84,22 +86,30 @@ jobs:
       - name: Tag + push to GHCR
         if: ${{ inputs.push }}
         run: |
-          GHCR_IMAGE="$GHCR_REPO/${ARTX_LOCAL_IMAGE#*/}"
-          echo "GHCR_IMAGE=$GHCR_IMAGE" >> "$GITHUB_ENV"
-          docker tag "$ARTX_LOCAL_IMAGE" "$GHCR_IMAGE"
-          docker push "$GHCR_IMAGE"
-          echo "Published: $GHCR_IMAGE"
-          docker inspect --format 'RepoDigests: {{json .RepoDigests}}' "$GHCR_IMAGE"
+          set -euo pipefail
+          # Every image the script verified, under the same name in GHCR; the
+          # receipt line is the digest the registry answered for THIS repo,
+          # picked by repo name (an image can carry several RepoDigests).
+          : > published.txt
+          for local in $ARTX_LOCAL_IMAGES; do
+            remote="$GHCR_REPO/${local#*/}"
+            docker tag "$local" "$remote"
+            docker push "$remote"
+            digest="$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$remote" | grep -F "${remote%:*}@sha256:" | head -1 || true)"
+            [ -n "$digest" ] || { echo "FAIL: no registry digest for $remote after push" >&2; exit 1; }
+            echo "$digest" >> published.txt
+            echo "Published: $remote -> $digest"
+          done
 
       - name: Summary
         if: ${{ inputs.push }}
         run: |
           {
-            echo "## ARTEX image published"
+            echo "## ARTEX images published"
             echo ""
             echo '```'
-            echo "$GHCR_IMAGE"
             echo "provenance: BaaRai/ARTEX @ $ARTX_TAG ($ARTX_SHA)"
-            docker inspect --format 'digest: {{index .RepoDigests 0}}' "$GHCR_IMAGE" 2>/dev/null || echo "digest: unavailable (inspect failed — the receipt must say so)"
+            echo "sandbox base: $ARTX_BASE_PIN"
+            cat published.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
