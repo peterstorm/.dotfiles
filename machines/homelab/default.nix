@@ -1,6 +1,6 @@
 { pkgs, lib, config, ...}:
 {
-  imports = [ ./network.nix ];
+  imports = [ ./network.nix ./docker.nix ];
 
 
   fileSystems."/" =
