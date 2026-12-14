@@ -16,13 +16,20 @@ spec:
       labels:
         app: artex
     spec:
+      # Nothing in this pod talks to the k8s API, and the panel runs agent
+      # shells: a mounted token would hand them an API credential.
+      automountServiceAccountToken: false
       imagePullSecrets:
         - name: ghcr-pull-secret
       containers:
         # Co-tenant in ONE pod (transmission sidecar spirit): the DSN targets
         # 127.0.0.1, so there is no cross-namespace DNS and no second service.
+        # That shared loopback is why client auth comes from our pg_hba.conf
+        # (password on every TCP connection), not initdb's 127.0.0.1 trust.
+        # A leading "-c" makes the image entrypoint run `postgres -c …`.
         - name: postgres
           image: postgres:16-alpine
+          args: ["-c", "hba_file=/etc/postgresql/hba/pg_hba.conf"]
           env:
             - name: POSTGRES_USER
               value: artex
@@ -36,6 +43,9 @@ spec:
           volumeMounts:
             - name: pgdata
               mountPath: /var/lib/postgresql/data
+            - name: pg-hba
+              mountPath: /etc/postgresql/hba
+              readOnly: true
         - name: artex
           # Digest pin, not the mutable tag: what runs IS the audited v0.7.0
           # build (tag sha-22ae88af, built by run 45460789269 from the audited
@@ -105,6 +115,9 @@ spec:
         - name: pgdata
           persistentVolumeClaim:
             claimName: artex-pgdata
+        - name: pg-hba
+          configMap:
+            name: artex-pg-hba
         - name: data
           persistentVolumeClaim:
             claimName: artex-data

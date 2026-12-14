@@ -7,3 +7,9 @@ resources:
   - pvc.yaml
 generators:
   - secret-generator.yaml
+# Hash-suffixed name: an edit to pg_hba.conf rolls the pod, and postgres only
+# reads hba_file at start (or on reload).
+configMapGenerator:
+  - name: artex-pg-hba
+    files:
+      - pg_hba.conf
