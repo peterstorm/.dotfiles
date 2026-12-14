@@ -6,7 +6,9 @@
 # docker, git, mountpoint, df and bun; the docker stub logs the container runs a script would start.
 # No image, GPU, network or desktop is needed. The test proves:
 #   - pins: the prune deletes exactly shards 1-43 (299,290,505,560 bytes) and keeps 44-48 and every
-#     file that is not a shard; a step's shortfall keeps the margin;
+#     file that is not a shard; a step's shortfall keeps the margin; the download hands the hub
+#     client the 64 files within its 50 GB limit and fetch-ranges.py the two Engram shards
+#     (tests/test_ds41_1214_fetch_ranges.py tests the fetch itself);
 #   - build: nothing runs without the verified Checkpoint; the store is marked built only when its
 #     verification covered all 15,360 Experts; a step refuses without room; the prune refuses before
 #     the store is verified and deletes only the Experts' shards; the Backbone must name the
@@ -49,6 +51,18 @@ margin="$DS41_1214_FREE_MARGIN_BYTES"
 [ "$(ds41_1214_step_shortfall $((99 + margin)) 100)" = 1 ] || fail "a byte short is a byte short"
 [ "$(ds41_1214_step_shortfall 0 100)" = $((100 + margin)) ] || fail "the shortfall from nothing"
 [ "$DS41_1214_EXPERTS" = $((40 * 384)) ] || fail "the store holds 384 Experts in each of 40 layers"
+# The download: the hub client takes every file within its 50 GB limit, range requests the two
+# Engram shards over it; together exactly the manifest.
+hub="$(ds41_1214_hub_files <<<"$manifest")"
+ranged="$(ds41_1214_ranged_files <<<"$manifest")"
+[ "$(wc -l <<<"$hub")" = 64 ] || fail "the hub client's files: $hub"
+[ "$ranged" = "101535150936 model-00047-of-00048.safetensors
+101537926640 model-00048-of-00048.safetensors" ] || fail "the ranged files: $ranged"
+[ "$( { cat <<<"$hub"; awk '{ print $2 }' <<<"$ranged"; } | sort)" = "$(awk 'NF { print $3 }' <<<"$manifest" | sort)" ] ||
+  fail "the hub and ranged files are not the manifest"
+grep -Fq 'python -I /fetch-ranges.py "https://huggingface.co/$DS41_1214_REPO/resolve/$DS41_1214_REVISION" /hf$RANGED' "$DIR/download-ds41-1214.sh" ||
+  fail "the download does not fetch the ranged files"
+grep -Fq -- '-v "$SCRIPT_DIR/fetch-ranges.py:/fetch-ranges.py:ro"' "$DIR/download-ds41-1214.sh" || fail "the download does not mount fetch-ranges.py"
 
 # --- a Checkpoint, a model directory and stubs -----------------------------------------------------
 tmp="$(mktemp -d)"
