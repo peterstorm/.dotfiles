@@ -36,6 +36,7 @@ INFERENCE_PROFILE_CONTAINERS=(
   qwen38-27b-blackfrost-abliterated-bf16-vllm
   ds41-1017-maya-exl35
   ds41-1017-native
+  ds41-1214-native
   ds41-flash-trellismx-tp2
 )
 
