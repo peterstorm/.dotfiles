@@ -28,10 +28,24 @@ Engine code lives in its own repos, pinned by commit: `~/dev/ds4-native` (the en
 Flare is the publisher's image, pinned by digest.
 The dotfiles own deployment: launchers, pins, runbooks, contracts, systemd bridges.
 
+## In preparation (catalogued, not yet a primary)
+
+A profile here has its launcher, contract and runbook, but no switch-primary entry or Pi model:
+it joins the primaries once it has served and been checked.
+
+| profile | served id | engine | launcher | runbook | contract / unit tests | key pins |
+|---|---|---|---|---|---|---|
+| DeepSeek-V4.1-Flash-1214 (`ds41-1214-native`): built from 2026-12-14, served from its own released Checkpoint (no GGUF) | `deepseek-v4.1-flash-1214-native` | ds4-native + Maya | `deepseek/ds41-1214-native/run-ds41-1214-native.sh`; `download-ds41-1214.sh`, `build-ds41-1214-native.sh` (layout, store, backbone, prune, engram) | [ds41-1214-native runbook](runbooks/ds41-1214-native-runbook-2026-12-14.md) | `ds41-1214-native-contract.sh`, ds4-native repo tests | `deepseek/ds41-1214-native/pins.sh`: `deepseek-ai/DeepSeek-V4.1-Flash-1214@8108c1f4` (`checkpoint.manifest`, 66 files, 510.3 GB), engine `0162e12` (peterstorm/ds4-native#3), Maya `b3fa99ec`; store and Backbone under `/models/ds41/native-1214`, Checkpoint and Engram copy under `/models/nvme2/ds41-1214` |
+
 ## Rollback profiles (catalogued, never primaries)
 
 Started and stopped only by their own switcher; `switch-primary.sh` refuses while one holds the
 GPUs, so returning to a primary is `… stop` then `switch-primary.sh PRIMARY`.
+
+**v16 and v17 no longer start:** their exported cores were deleted on 2026-12-14 to make room for
+DeepSeek-V4.1-Flash-1214 (`/models/nvme2/glm53-hyperflare-v17`, and v16's packages under
+`/models/glm53-hyperflare`). Their scripts stay because v18 builds on v16's (the image, the export,
+the uncensored conversion). Rolling back now means exporting a core again (their runbooks).
 
 | profile | served id | engine | launcher | runbook | contract / unit tests | key pins |
 |---|---|---|---|---|---|---|
@@ -42,7 +56,7 @@ GPUs, so returning to a primary is `… stop` then `switch-primary.sh PRIMARY`.
 
 | family | runbook |
 |---|---|
-| ds4-native | `ds41-1017-native-runbook-2026-11-19.md` (warmind + deepseek, the native engine) |
+| ds4-native | `ds41-1017-native-runbook-2026-11-19.md` (warmind + deepseek, the native engine), `ds41-1214-native-runbook-2026-12-14.md` (DeepSeek-V4.1-Flash-1214 from its own Checkpoint: download, build, serve; in preparation) |
 | glm53 | `glm53-flash-hyperflare-tp2-v18-runbook-2026-12-08.md` (the `glm`/`uncensored` primaries since 2026-12-08: Hyperflare v0.7.2, NVFP4 MTP draft; the measured bench), `glm53-flash-hyperflare-tp2-v17-runbook-2026-11-27.md` (v17, their rollback since 2026-12-08; row-sharded prefill A/B), `glm53-flash-hyperflare-tp2-v16-runbook-2026-11-13.md` (v16 + uncensored variant, their rollback; v14/v15 rollback sections inside), `glm53-flash-spark-tp2-v14-runbook-2026-09-19.md`, `glm53-flash-qad2-tp2-v15-runbook-2026-10-16.md`, `glm53-flash-exl3-k4-vllm-sm120-v10-runbook-2026-08-31.md` (exl3 rollback pin) |
 | qwen38 | `qwen38-27b-runbook-2026-08-18.md`, dflash2 (runbook, official, vllm-official, tp1-bf16kv-v3), flash-next fp8 v1/v2, blackfrost bf16 |
 | deepseek | `ds4-infernal-invocation-r18-runbook-2026-08-22.md` (r18 rollback), `ds4-flash-vision-r21-v1-runbook-2026-09-01.md`, `ds4-flash-vision-karmic-kraken-v1-runbook-2026-09-21.md`, `ds41-1017-maya-exl35-runbook-2026-10-21.md` (EXL3 predecessor), `ds41-trellismx-flare-runbook-2026-12-13.md` (TrellisMX 2.35 Flare package, the `trellis` primary since 2026-12-13; the paired bench against `deepseek`) |
