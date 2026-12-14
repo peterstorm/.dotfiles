@@ -16,7 +16,10 @@
 # Runs as the TrellisMX download does, for the same reasons: a throwaway digest-pinned python
 # container with a pinned huggingface_hub (the host has no python on purpose), xet off (it
 # reassembles in RAM on a 96 GB host that may be serving), memory-capped so a misbehaving
-# downloader OOM-kills itself and resumes, never the engine. Resumable: re-run to continue. Only
+# downloader OOM-kills itself and resumes, never the engine. With xet off, the hub client refuses a
+# file over 50 GB, so the two Engram shards (101.5 GB each) come by HTTP range requests instead, in
+# the same container (fetch-ranges.py: 8 ranges a file, progress flushed to disk, resumed on
+# restart). Resumable: re-run to continue. Only
 # --verify writes $HF/.download-complete (REPO@REV); nothing is built from a checkpoint without it.
 set -euo pipefail
 
@@ -123,7 +126,9 @@ else
     echo "note: no HF token at $TOKEN_FILE - downloading unauthenticated (public repo)" >&2
   fi
   # The manifest's paths, named one by one: exactly its files, nothing the revision also carries.
-  FILES="$(awk 'NF { printf " %s", $3 }' <<<"$MANIFEST")"
+  # The hub client takes those within its limit; fetch-ranges.py the Engram shards over it (pins.sh).
+  FILES="$(ds41_1214_hub_files <<<"$MANIFEST" | awk '{ printf " %s", $1 }')"
+  RANGED="$(ds41_1214_ranged_files <<<"$MANIFEST" | awk '{ printf " %s %s", $1, $2 }')"
   # The body lives beside the checkpoint (not in /tmp) so --restart on-failure can re-read it
   # after this script exits.
   DL_SCRIPT="$ROOT/.download-checkpoint.sh"
@@ -135,6 +140,7 @@ if [ -r /run/hf-token ]; then cp /run/hf-token "\$HF_HOME/token"; fi
 python -m pip install --quiet --no-cache-dir --user '$HF_HUB_PIN'
 export PATH="\$HOME/.local/bin:\$PATH" HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_PROGRESS_BARS=1
 hf download "$DS41_1214_REPO"$FILES --revision "$DS41_1214_REVISION" --local-dir /hf
+python -I /fetch-ranges.py "https://huggingface.co/$DS41_1214_REPO/resolve/$DS41_1214_REVISION" /hf$RANGED
 echo DOWNLOAD_COMPLETE
 EOF
   chmod 644 "$DL_SCRIPT"
@@ -144,6 +150,7 @@ EOF
     --user "$(id -u):$(id -g)" \
     -v "$HF:/hf" \
     -v "$DL_SCRIPT:/dl.sh:ro" \
+    -v "$SCRIPT_DIR/fetch-ranges.py:/fetch-ranges.py:ro" \
     ${EXTRA_VOLS[@]+"${EXTRA_VOLS[@]}"} \
     --entrypoint bash "$IMAGE" /dl.sh >/dev/null
   echo "Downloading $EXPECTED in container '$NAME' into $HF"

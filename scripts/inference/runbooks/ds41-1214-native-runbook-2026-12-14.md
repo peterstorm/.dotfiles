@@ -139,22 +139,33 @@ replica (`STORE_REPLICAS` empty). A replica needs another 290 G on a drive other
 
 ### The pipeline on the desktop (2026-12-14, one-off)
 
-- **What runs:** `~/.local/share/ds41-1214-stage/pipeline.sh`, a staged copy of this branch's
-  `scripts/inference`, until the branch merges and the desktop's `~/.dotfiles` pulls it.
+- **What runs:** `~/.local/share/ds41-1214-stage/pipeline.sh`, which calls the scripts in the
+  desktop's `~/.dotfiles`.
 - **How it was started:**
   `sudo systemd-run --unit ds41-1214-build --uid=… --property=SupplementaryGroups=docker …`.
-  It survives logout.
+  It survives logout, but not a reboot: after one, start it again the same way. Re-running it is
+  safe (see each step).
 - **What it does:**
-  1. waits for the download container `ds41-1214-dl` to exit 0;
-  2. `download-ds41-1214.sh --verify`;
-  3. `run-ds41-1214-native.sh --install`;
-  4. `build-ds41-1214-native.sh --all`;
-  5. `run-ds41-1214-native.sh --preflight`.
+  1. unless the Checkpoint is already verified, `download-ds41-1214.sh --detach` (which starts the
+     download, resumes it, or attaches to it), then waits for the container `ds41-1214-dl` to exit
+     0, then `download-ds41-1214.sh --verify`. A verified Checkpoint is never downloaded again: the
+     prune step deletes shards on purpose;
+  2. `run-ds41-1214-native.sh --install`;
+  3. `build-ds41-1214-native.sh --all`;
+  4. `run-ds41-1214-native.sh --preflight`.
 - **Log:** `~/.local/state/ds41/ds41-1214-build.log` (`PIPELINE DONE` at the end).
 - **Status:** `systemctl status ds41-1214-build`.
 - **If it fails:** a failed step can be re-run by hand from where it stopped.
 
 ## Gotchas
+
+- **The Engram shards are too large for the hub client.** Shards 47 and 48 are 101.5 GB each.
+  With xet off, `huggingface_hub` refuses any file over 50 GB ("too large to be downloaded using
+  the regular download method"). On 2026-12-14 the first download stopped there, with the other 64
+  files complete, after five restarts. `download-ds41-1214.sh` now fetches those two with
+  `fetch-ranges.py` (HTTP range requests through huggingface.co's redirect to its CDN). It runs 8
+  ranges per file, flushes progress to disk every 256 MiB per range, and resumes after a restart.
+  `--verify` checks their sha256 like every other file's.
 
 - **One Checkpoint per model.** If `ds4n-serve` refuses with "the Expert store X was built from A,
   the Engram layout P derived from B", a store or layout file from another revision is in place.
