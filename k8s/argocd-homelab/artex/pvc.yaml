@@ -9,15 +9,6 @@ spec:
   resources:
     requests:
       storage: 5Gi
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: artex-data
-spec:
-  accessModes:
-    - ReadWriteOnce
-  storageClassName: local-path
-  resources:
-    requests:
-      storage: 2Gi
+# The app data (keys, tasks, sessions, transcripts) is no longer a PVC: since
+# v0.7.1 it is the fixed host directory /var/lib/artex/data (deployment.yaml),
+# because the sandbox runner hands host paths under it to the Docker daemon.
