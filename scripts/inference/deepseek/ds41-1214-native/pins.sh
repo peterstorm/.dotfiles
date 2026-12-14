@@ -100,6 +100,24 @@ ds41_1214_step_shortfall() {
   if (($1 >= need)); then echo 0; else echo $((need - $1)); fi
 }
 
+# The largest file huggingface_hub fetches without xet (its MAX_HTTP_DOWNLOAD_SIZE, 50 GB; the
+# download keeps xet off). The Engram shards 47-48, 101.5 GB each, are over it: the hub client
+# refuses them ("too large to be downloaded using the regular download method"), so
+# fetch-ranges.py fetches them by HTTP range requests instead (found 2026-12-14, when the first
+# download stopped there with the other 64 files complete).
+# shellcheck disable=SC2034
+DS41_1214_HUB_HTTP_LIMIT=50000000000
+
+# ds41_1214_hub_files < MANIFEST: the paths the hub client fetches, one a line.
+ds41_1214_hub_files() {
+  awk -v limit="$DS41_1214_HUB_HTTP_LIMIT" 'NF && $2 <= limit { print $3 }'
+}
+
+# ds41_1214_ranged_files < MANIFEST: "<size> <path>" of each file fetched by range requests.
+ds41_1214_ranged_files() {
+  awk -v limit="$DS41_1214_HUB_HTTP_LIMIT" 'NF && $2 > limit { print $2, $3 }'
+}
+
 # ds41_1214_manifest_census < MANIFEST: "<files> <bytes>".
 ds41_1214_manifest_census() {
   awk 'NF { files++; bytes += $2 } END { printf "%d %d\n", files, bytes }'
