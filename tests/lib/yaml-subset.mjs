@@ -120,7 +120,7 @@ function parseSequence(lines, i, indent) {
       const [value, next] = nestedValue(lines, i + 1, indent, false);
       items.push(value);
       i = next;
-    } else if (KEY.test(rest) && !rest.startsWith('"') && !rest.startsWith("'")) {
+    } else if (KEY.test(rest)) {
       // `- key: value`: a mapping whose first entry shares the dash's line,
       // its other entries aligned under that first key.
       const itemIndent = indent + (line.content.length - rest.length);
