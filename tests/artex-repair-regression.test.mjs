@@ -231,11 +231,10 @@ test("the audited identity lives only in the build script, not in the workflow",
   assert.match(workflow, /bash scripts\/artex\/build-artex-image\.sh/);
 });
 
-test("ARTEX_SECRET_KEY comes from the sops secret, not the artex-data volume", () => {
-  const text = readFileSync(DEPLOYMENT, "utf8");
-  assert.match(
-    text,
-    /- name: ARTEX_SECRET_KEY\n\s+valueFrom:\n\s+secretKeyRef:\n\s+name: artex-secrets\n\s+key: secret-key\n/,
+test("ARTEX_SECRET_KEY comes from the sops secret, not the data volume", () => {
+  assert.deepEqual(
+    envOf(containerOf(loadPodSpec(), "artex")).get("ARTEX_SECRET_KEY"),
+    { secret: "artex-secrets/secret-key" },
     "ARTEX_SECRET_KEY must be wired from artex-secrets/secret-key",
   );
   // The encrypted file names its keys in clear: the key must exist there.
@@ -313,18 +312,10 @@ function loadPgHbaRules() {
   return parsed.value;
 }
 
-/** The text of one container entry of the deployment, by name. */
-function containerBlock(deployment, name) {
-  const block = deployment.match(new RegExp(`\\n {8}- name: ${name}\\n[\\s\\S]*?(?=\\n {8}- name: |\\n {6}volumes:)`));
-  assert.ok(block, `the deployment must have a ${name} container`);
-  return block[0];
-}
-
 test("the panel's loopback session to postgres must authenticate with scram-sha-256", () => {
-  const deployment = readFileSync(DEPLOYMENT, "utf8");
-  const user = deployment.match(/- name: POSTGRES_USER\n\s+value: (\S+)/)?.[1];
-  const database = deployment.match(/- name: POSTGRES_DB\n\s+value: (\S+)/)?.[1];
-  assert.ok(user && database, "the deployment must name POSTGRES_USER and POSTGRES_DB");
+  const postgres = containerOf(loadPodSpec(), "postgres");
+  const user = envValue(postgres, "POSTGRES_USER");
+  const database = envValue(postgres, "POSTGRES_DB");
   const rules = loadPgHbaRules();
   for (const address of ["127.0.0.1", "::1"]) {
     const rule = firstTcpRule(rules, { database, user, address });
@@ -344,25 +335,17 @@ test("postgres loads the repo's pg_hba from the generated ConfigMap, not initdb'
     /configMapGenerator:\n\s+- name: artex-pg-hba\n\s+files:\n\s+- pg_hba\.conf\n/,
     "kustomize must generate ConfigMap artex-pg-hba from pg_hba.conf",
   );
-  const deployment = readFileSync(DEPLOYMENT, "utf8");
-  const postgres = containerBlock(deployment, "postgres");
-  const hbaFile = postgres.match(/args: \["-c", "hba_file=(\/\S+)\/pg_hba\.conf"\]/)?.[1];
-  assert.ok(hbaFile, "the postgres container must start with -c hba_file=<dir>/pg_hba.conf");
-  const mount = postgres.match(new RegExp(`- name: (\\S+)\\n\\s+mountPath: ${hbaFile}\\n\\s+readOnly: true(?:\\n|$)`));
-  assert.ok(mount, `${hbaFile} must be a read-only volume mount in the postgres container`);
-  assert.match(
-    deployment,
-    new RegExp(`\\n {8}- name: ${mount[1]}\\n\\s+configMap:\\n\\s+name: artex-pg-hba\\n`),
-    `volume ${mount[1]} must be ConfigMap artex-pg-hba`,
-  );
+  const pod = loadPodSpec();
+  const postgres = containerOf(pod, "postgres");
+  const hbaDir = (postgres.args ?? [])[1]?.match(/^hba_file=(\/\S+)\/pg_hba\.conf$/)?.[1];
+  assert.ok(postgres.args?.length === 2 && postgres.args[0] === "-c" && hbaDir, "the postgres container must start with -c hba_file=<dir>/pg_hba.conf");
+  const mount = (postgres.volumeMounts ?? []).find((m) => m.mountPath === hbaDir);
+  assert.equal(mount?.readOnly, true, `${hbaDir} must be a read-only volume mount in the postgres container`);
+  assert.equal(volumeOf(pod, mount.name).configMap?.name, "artex-pg-hba", `volume ${mount.name} must be ConfigMap artex-pg-hba`);
 });
 
 test("the artex pod mounts no service-account token", () => {
-  assert.match(
-    readFileSync(DEPLOYMENT, "utf8"),
-    /\n {4}spec:\n(?: {6}.*\n|\s*\n)*? {6}automountServiceAccountToken: false\n/,
-    "the pod spec must set automountServiceAccountToken: false",
-  );
+  assert.equal(loadPodSpec().automountServiceAccountToken, false, "the pod spec must set automountServiceAccountToken: false");
 });
 
 // --- group.artex-sandbox-base-pin ---------------------------------------------

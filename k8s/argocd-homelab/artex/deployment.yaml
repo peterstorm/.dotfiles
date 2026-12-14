@@ -31,7 +31,7 @@ spec:
       #
       # All four ghcr.io digests below are ONE run of
       # scripts/artex/build-artex-image.sh over the audited v0.7.1 checkout
-      # (run PENDING-CI). A GHCR re-push of a tag cannot replace them; every
+      # (run 49281683366). A GHCR re-push of a tag cannot replace them; every
       # bump is the brief Recreate outage. Previous: v0.7.0 panel
       # sha256:a7e1c18e… (rollback needs the pre-v0.7.1 pg_dump: migrations
       # 0023/0024 are one-way).
@@ -42,13 +42,13 @@ spec:
         #    an image cannot be had. Both refs MUST equal the runner's
         #    ARTEX_WORKER_IMAGE / ARTEX_EGRESS_PROXY_IMAGE.
         - name: sandbox-images
-          image: ghcr.io/peterstorm/artex@sha256:PENDING-CI
+          image: ghcr.io/peterstorm/artex@sha256:8e57899e24c07435fc576699b007a86dfc9e0e336d3e0bb4a914e5d50f2ebcc0
           command: ["node", "/opt/sandbox-images/sandbox-images.mjs"]
           env:
             - name: ARTEX_WORKER_IMAGE
-              value: ghcr.io/peterstorm/artex-worker@sha256:PENDING-CI
+              value: ghcr.io/peterstorm/artex-worker@sha256:c14c17e6d89554b6157f24d7cd41dc36c939a58f21fa333ecaf7b36eab52c00b
             - name: ARTEX_EGRESS_PROXY_IMAGE
-              value: ghcr.io/peterstorm/artex-egress-proxy@sha256:PENDING-CI
+              value: ghcr.io/peterstorm/artex-egress-proxy@sha256:e6decee01f594ffbb89d9a83a762ec33aff7bb662781159389bef390db2c8a5d
             - name: GHCR_DOCKER_CONFIG
               value: /ghcr/config.json
           volumeMounts:
@@ -65,7 +65,7 @@ spec:
         #    on its own. Loopback only: the pod IP never exposes the runner
         #    API, so no other pod reaches it, token or not.
         - name: runner
-          image: ghcr.io/peterstorm/artex-runner@sha256:PENDING-CI
+          image: ghcr.io/peterstorm/artex-runner@sha256:4e8aab0586cf8596b88d0874d1c2b63938c5e12b1bb8dac86443681812b29f5d
           restartPolicy: Always
           env:
             - name: ARTEX_RUNNER_ADDR
@@ -76,9 +76,9 @@ spec:
                   name: artex-secrets
                   key: runner-token
             - name: ARTEX_WORKER_IMAGE
-              value: ghcr.io/peterstorm/artex-worker@sha256:PENDING-CI
+              value: ghcr.io/peterstorm/artex-worker@sha256:c14c17e6d89554b6157f24d7cd41dc36c939a58f21fa333ecaf7b36eab52c00b
             - name: ARTEX_EGRESS_PROXY_IMAGE
-              value: ghcr.io/peterstorm/artex-egress-proxy@sha256:PENDING-CI
+              value: ghcr.io/peterstorm/artex-egress-proxy@sha256:e6decee01f594ffbb89d9a83a762ec33aff7bb662781159389bef390db2c8a5d
             # One task directory under three names: the runner's own mount
             # (it creates and chowns it), the host path the daemon binds into
             # the worker and proxy, and the panel's /app/data view. All three
@@ -140,7 +140,7 @@ spec:
               mountPath: /etc/postgresql/hba
               readOnly: true
         - name: artex
-          image: ghcr.io/peterstorm/artex@sha256:PENDING-CI
+          image: ghcr.io/peterstorm/artex@sha256:8e57899e24c07435fc576699b007a86dfc9e0e336d3e0bb4a914e5d50f2ebcc0
           ports:
             - containerPort: 8787
           env:
