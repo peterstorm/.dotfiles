@@ -214,10 +214,9 @@ in
     # and the homelab do not install Steam or its services.
     imports = [ ../../roles/gaming ];
 
-    # Idle-quiet fan curves, graphical profile only: the daemon drops to a
-    # gentler PECI curve while no GPU is busy. The headless inference profile
-    # leaves this unset and keeps the fixed load-tuned curves.
-    systemd.services.asus-fan-control.environment.FAN_AUTO = "1";
+    # Names the active specialisation for system-apply.sh, whose `switch` would
+    # otherwise activate the headless base from inside this profile.
+    environment.etc."nixos-specialisation".text = "graphical\n";
 
     # Specialisations inherit the base definitions, including their mkForce
     # priority (50). Priority 40 is intentionally stronger so this opt-in profile
@@ -332,10 +331,17 @@ in
     ethtool
   ];
 
-  # Always-on workstation with no battery to protect, and a CPU that has to keep
-  # up with host-side rejection sampling and input prep on the decode path —
-  # those stages are eager, not captured in the CUDA graphs.
-  powerManagement.cpuFreqGovernor = "performance";
+  # The CPU keeps up with host-side rejection sampling and input prep on the
+  # decode path (eager, not in the CUDA graphs), which is why this was
+  # `performance`. Measured 2026-12-15 on DS4.1-1214 (ds4-native, 700-token
+  # replies): performance 112.2 / 114.5 tok/s, powersave + EPP
+  # balance_performance 114.0 / 114.9 — no cost, since amd-pstate-epp still
+  # boosts at once under load — while idle PECI fell 56 -> 43 °C within 30 s.
+  # The heat it saves is what lets the fan curves below stay low.
+  powerManagement.cpuFreqGovernor = "powersave";
+  systemd.tmpfiles.rules = [
+    "w /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference - - - - balance_performance"
+  ];
 
   # /var/lib/docker is a ZFS dataset (see disks.nix), and dockerd's driver
   # auto-detection cannot land on overlay2 there: moby's overlay2 init refuses
@@ -494,11 +500,13 @@ in
   # ceiling the case fans ramp to ~2080 RPM under load; the caps hold a
   # flat, quiet speed through the entire realistic load band (PECI 52-85 °C,
   # Tctl up to Tjmax — sustained-load probe held PECI 83-84 °C for 75 s+
-  # with the cap flat). A thermal guardrail with hysteresis releases the
-  # caps only in genuine extremes: released at PECI >= 82 °C (Tctl ~93.5,
-  # just before throttle — 85 °C fires past Tjmax), re-clamped below 76 °C;
-  # the 76-82 band holds the current state so the load's temp bouncing
-  # cannot flap the fans.
+  # with the cap flat). Above the caps a proportional guardrail (2026-12-15)
+  # raises each fan from its cap toward 255 between PECI 78 and 84 °C (Tctl
+  # ~89.5-95.5), so full speed is reached only at the CPU's own throttle
+  # point. It replaced a binary release-to-255 at PECI >= 82 (hysteresis to
+  # 76), which jumped the fans to full tilt. Heat is kept off that path at the
+  # source: the CPU's balance_performance EPP (idle PECI ~43 °C) and the GPUs'
+  # 400 W limit.
   #
   # 2026-09-14 hardware change, ear-verified A/B: the air cooler was swapped
   # for an Arctic AIO whose pump + rad fans ride one unified cable plugged
@@ -518,6 +526,12 @@ in
   # 4/5/7 (no tach) stay on BIOS/EC defaults; the remaining case fans share
   # fan6's tach or are wired without tach feedback.
   systemd.services.asus-fan-control = {
+    # Idle-quiet curves in both profiles (headless too since 2026-12-15): the
+    # daemon runs the gentler curves while no GPU is busy and switches to the
+    # load-tuned ones as soon as either GPU passes 15 % for a sample, holding
+    # them ~60 s after. A burst can start on quiet curves for up to one 20 s
+    # loop, harmless here: the cooler's speed costs <1 °C (110 vs 255 duty).
+    environment.FAN_AUTO = "1";
     description = "PECI-driven fan duty controller for the NCT6799D (ProArt X870E-CREATOR)";
     wantedBy = [ "multi-user.target" ];
     after = [ "systemd-modules-load.service" ];
@@ -556,16 +570,19 @@ in
             echo $(( p0 + (p1 - p0) * (t - t0) / (t1 - t0) ))
           }
 
-          # Thermal guardrail state shared by the cooler and case-fan caps
-          # (hysteresis): released at PECI >= 82 °C, re-clamped below 76 °C.
-          # The Arctic's PECI→Tctl offset is ~11.5 °C (PECI 79 ↔ Tctl 90.6),
-          # so the old 85 °C trigger fired at Tctl ~96.5 — past Tjmax; 82 °C
-          # fires at Tctl ~93.5, just before throttle. The 76-82 band holds
-          # the current state so the load's temp bouncing cannot flap the
-          # fans. Starts clamped at boot (cold).
-          released=0
+          # Thermal guardrail, proportional (2026-12-15; replaces the binary
+          # release-to-255 at PECI >= 82 with 76 °C hysteresis): above PECI
+          # 78 °C (Tctl ~89.5) each fan rises from its cap toward 255,
+          # reaching it only at PECI 84 °C (Tctl ~95.5). The Arctic's
+          # PECI→Tctl offset is ~11.5 °C, so 84 is the CPU's own throttle
+          # point: full speed is reached only when the CPU is already holding
+          # itself back. A continuous ramp cannot flap, so no hysteresis
+          # state is kept.
+          guard() {
+            interp "$peci" 78000 "$1" 84000 255
+          }
 
-          # Auto mode (FAN_AUTO=1, graphical specialisation only): while no
+          # Auto mode (FAN_AUTO=1, set for both profiles): while no
           # GPU has been busy (>= 15 % util) for ~60 s, run quiet curves
           # instead of the load-tuned ones below. Quiet curves ramp to the
           # normal values by PECI 70 °C, and the 82/76 °C guardrail is shared,
@@ -578,15 +595,6 @@ in
           # chip/EC flipping pwm*_enable back within one cycle.
           while true; do
             peci=$(cat "$h/temp8_input")
-
-            # Shared thermal guardrail: released at PECI >= 82 °C (Tctl
-            # ~93.5, throttle approach), re-clamped below 76 °C (Tctl ~87.5);
-            # the 76-82 band holds the current state.
-            if [ "$peci" -ge 82000 ]; then
-              released=1
-            elif [ "$peci" -lt 76000 ]; then
-              released=0
-            fi
 
             # GPU activity (auto mode only). Hold "busy" for 3 loops after the
             # last busy sample so bursty inference does not flap the curves.
@@ -608,47 +616,40 @@ in
               fi
             fi
 
-            # Cooler (fan2/CPU_OPT): Arctic AIO pump + rad fans on one cable,
-            # flat duty 130 (~1750 RPM) — live-verified: Tctl 90.6 °C at 110
-            # vs 90.0 °C at 150/255 under full GPU load; the extra airflow
-            # keeps PECI under the release trigger so the emergency valve
-            # does the rest, rarely. Quiet: duty 90 (~1300 RPM) up to 45 °C,
-            # ramping to 130 at 70 °C.
+            # Curves flattened 2026-12-15: each fan holds its floor until the
+            # CPU is actually working (PECI 50 °C load / 55 °C quiet; idle
+            # sits ~43 °C on the balance_performance EPP), ramps to its cap by
+            # 70 / 75 °C, and only the guard above the cap passes 78 °C.
+
+            # Cooler (fan2/CPU_OPT): Arctic AIO pump + rad fans on one cable.
+            # Load: flat duty 130 (~1750 RPM) — live-verified Tctl 90.6 °C at
+            # 110 vs 90.0 at 150/255 under full GPU load, so speed here is
+            # mostly a noise knob. Quiet: 90 (~1300 RPM) to 55 °C, 130 by 72.
             d2=130
             if [ "$quiet" -eq 1 ]; then
-              d2=$(interp "$peci" 45000 90 70000 130)
+              d2=$(interp "$peci" 55000 90 72000 130)
             fi
-            if [ "$released" -eq 1 ]; then
-              d2=255
-            fi
+            if [ "$peci" -gt 78000 ]; then d2=$(guard 130); fi
             ed pwm2_enable 1
             ed pwm2 "$d2"
 
-            # Case fan (fan6): 115 (45 %) @ 25 °C, hard-ceilinged at duty
-            # 190 (~1560 RPM); guardrail releases at PECI >= 82 °C.
-            d6=$(interp "$peci" 25000 115 65000 255)
-            if [ "$released" -eq 1 ]; then
-              d6=255
-            elif [ "$d6" -gt 190 ]; then
-              d6=190
+            # Case fan (fan6): cap 190 (~1560 RPM). Load: 115 (45 %) to
+            # 50 °C, 190 by 70. Quiet: 85 to 55 °C, 190 by 75.
+            d6=$(interp "$peci" 50000 115 70000 190)
+            if [ "$quiet" -eq 1 ]; then
+              d6=$(interp "$peci" 55000 85 75000 190)
             fi
-            if [ "$quiet" -eq 1 ] && [ "$released" -eq 0 ]; then
-              d6=$(interp "$peci" 35000 85 70000 190)
-            fi
+            if [ "$peci" -gt 78000 ]; then d6=$(guard 190); fi
             ed pwm6_enable 1
             ed pwm6 "$d6"
 
-            # Case fan (fan3/CHA_FAN1): user-rewired during the swap, same
-            # curve, hard-ceilinged at duty 235 (~1440 RPM live-verified).
-            d3=$(interp "$peci" 25000 115 65000 255)
-            if [ "$released" -eq 1 ]; then
-              d3=255
-            elif [ "$d3" -gt 235 ]; then
-              d3=235
+            # Case fan (fan3/CHA_FAN1): user-rewired during the swap, cap 235
+            # (~1440 RPM live-verified), the same shape as fan6.
+            d3=$(interp "$peci" 50000 115 70000 235)
+            if [ "$quiet" -eq 1 ]; then
+              d3=$(interp "$peci" 55000 85 75000 235)
             fi
-            if [ "$quiet" -eq 1 ] && [ "$released" -eq 0 ]; then
-              d3=$(interp "$peci" 35000 85 70000 235)
-            fi
+            if [ "$peci" -gt 78000 ]; then d3=$(guard 235); fi
             ed pwm3_enable 1
             ed pwm3 "$d3"
 
