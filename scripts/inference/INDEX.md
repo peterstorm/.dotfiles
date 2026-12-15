@@ -22,6 +22,7 @@ One engine on both GPUs at a time; switch with
 | `warmind` | `warmind-1017-native` | ds4-native + Maya | `deepseek/ds41-1017-native/run-ds41-1017-native.sh` (WEIGHTS=warmind) | [ds41-1017-native runbook](runbooks/ds41-1017-native-runbook-2026-11-19.md) | `switch-primary-unit.sh`, `inference-store-replicas-unit.sh`, `ds41-1017-native-engram-contract.sh`, ds4-native repo tests | engine `DS4N_COMMIT=0023a8f` (3583e5a Store replicas + the Engram copy), Maya `b3fa99ec`, WARMIND v1.1 `@a6382f22`; while `/models/nvme2` is mounted, the Store replica and the Engram copy `engram.ds4n` (fresh 60K prefill +70 %) |
 | `deepseek` | `deepseek-v4.1-flash-native` | ds4-native + Maya, same launcher (WEIGHTS=deepseek) | same launcher | same runbook | same | DeepSeek `@1bae0e10` |
 | `trellis` | `deepseek-v4.1-flash-trellismx-tp2` | Local Inference Lab's unmodified Flare 0.7.4 (`hyperflare-inference` `1204b6d1`), TP2, DSpark MTP7, disk Engram with a 32G row cache, 8 slots, 6.98M KV; Pi caps the context at 400K of 1M (since 2026-12-13; no toggle counterpart) | `deepseek/ds41-trellismx/switch-ds41-trellismx.sh` → `run-ds41-trellismx.sh` (switch-primary clears every knob, fixes PCIE_PERF_CHECK=bypass); `download-ds41-trellismx.sh`, `build-ds41-trellismx-image.sh` | [ds41-trellismx runbook](runbooks/ds41-trellismx-flare-runbook-2026-12-13.md) | `ds41-trellismx-contract.sh`, `ds41-trellismx-unit.sh`, `switch-primary-unit.sh` | `deepseek/ds41-trellismx/pins.sh`: `local-inference-lab/DeepSeek-V4.1-Flash-1017-TrellisMX-2.35bpw-FLARE@72268d7d` (TP2 closure: 145 files, 359.84 GiB, `package.manifest`), Flare image `sha256:4a43375c…`, signing key `937c0143…`, image `peterstorm/flare-ds41-trellismx:flare-0.7.4-4a43375c7258`; package under `/models/nvme2/ds41-trellismx` |
+| `deepseek-1214` | `deepseek-v4.1-flash-1214-native` | ds4-native + Maya, its own container `ds41-1214-native`, served from 1214's own released Checkpoint (no GGUF), 4 Lanes, 262K (since 2026-12-15; no toggle counterpart: WARMIND is a 1017 derivative) | `deepseek/ds41-1214-native/run-ds41-1214-native.sh` (no WEIGHTS: DeepSeek's release only); `download-ds41-1214.sh`, `build-ds41-1214-native.sh` (layout, store, backbone, prune, engram) | [ds41-1214-native runbook](runbooks/ds41-1214-native-runbook-2026-12-14.md) | `ds41-1214-native-contract.sh`, `switch-primary-unit.sh`, ds4-native repo tests | `deepseek/ds41-1214-native/pins.sh`: `deepseek-ai/DeepSeek-V4.1-Flash-1214@8108c1f4` (`checkpoint.manifest`, 66 files, 510.3 GB), engine `0162e12` (peterstorm/ds4-native#3), Maya `b3fa99ec`; store and Backbone under `/models/ds41/native-1214`, Checkpoint and Engram copy under `/models/nvme2/ds41-1214` |
 
 Engine code lives in its own repos, pinned by commit: `~/dev/ds4-native` (the engine; GitHub
 `peterstorm/ds4-native`) and Project Maya (donor server, vendored checkout under `/models/ds41/`).
@@ -31,11 +32,8 @@ The dotfiles own deployment: launchers, pins, runbooks, contracts, systemd bridg
 ## In preparation (catalogued, not yet a primary)
 
 A profile here has its launcher, contract and runbook, but no switch-primary entry or Pi model:
-it joins the primaries once it has served and been checked.
-
-| profile | served id | engine | launcher | runbook | contract / unit tests | key pins |
-|---|---|---|---|---|---|---|
-| DeepSeek-V4.1-Flash-1214 (`ds41-1214-native`): built from 2026-12-14, served from its own released Checkpoint (no GGUF) | `deepseek-v4.1-flash-1214-native` | ds4-native + Maya | `deepseek/ds41-1214-native/run-ds41-1214-native.sh`; `download-ds41-1214.sh`, `build-ds41-1214-native.sh` (layout, store, backbone, prune, engram) | [ds41-1214-native runbook](runbooks/ds41-1214-native-runbook-2026-12-14.md) | `ds41-1214-native-contract.sh`, ds4-native repo tests | `deepseek/ds41-1214-native/pins.sh`: `deepseek-ai/DeepSeek-V4.1-Flash-1214@8108c1f4` (`checkpoint.manifest`, 66 files, 510.3 GB), engine `0162e12` (peterstorm/ds4-native#3), Maya `b3fa99ec`; store and Backbone under `/models/ds41/native-1214`, Checkpoint and Engram copy under `/models/nvme2/ds41-1214` |
+it joins the primaries once it has served and been checked. None at present
+(DeepSeek-V4.1-Flash-1214 joined the primaries as `deepseek-1214` on 2026-12-15).
 
 ## Rollback profiles (catalogued, never primaries)
 

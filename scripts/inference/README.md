@@ -6,7 +6,7 @@ in `runbooks/` are the source of truth for rationale; the contract tests in
 `tests/` are the source of truth for the pins. [INDEX.md](INDEX.md) maps primaries,
 launchers, runbooks and contracts; retired runbooks live in `runbooks/archive/`.
 
-**Primaries (since 2026-11-14).** Pi offers exactly five local models: `warmind-1017-native`
+**Primaries (since 2026-11-14).** Pi offers exactly six local models: `warmind-1017-native`
 and `deepseek-v4.1-flash-native` (ds4-native, `deepseek/ds41-1017-native/`),
 `glm-5.3-flash-hyperflare-tp2-v18` plus `glm-5.3-flash-hyperflare-tp2-v18-uncensored`,
 dealignai's UNCENSORED build converted into v16's storage (upstream Hyperflare v18 since
@@ -15,7 +15,9 @@ v17's build of the same two, and v16's fork build before it, stay catalogued as 
 their cores deleted on 2026-12-14 so they need a new export first),
 and since 2026-12-13 `deepseek-v4.1-flash-trellismx-tp2`, DeepSeek-V4.1-Flash TrellisMX
 2.35 bpw on Local Inference Lab's Flare 0.7.4 (`deepseek/ds41-trellismx/`, 8 slots, Pi's
-context capped at 400K). GLM-5.3 full (753B) on ds4-native's GLM engine, offered from 2026-11-21 with three Backbones,
+context capped at 400K), and since 2026-12-15 `deepseek-v4.1-flash-1214-native`,
+DeepSeek-V4.1-Flash-1214 on ds4-native in its own container, built from its own released
+Checkpoint (`deepseek/ds41-1214-native/`, the `deepseek-1214` primary). GLM-5.3 full (753B) on ds4-native's GLM engine, offered from 2026-11-21 with three Backbones,
 was retired on 2026-12-08 together with its model stores.
 Switch between them with `switch-primary.sh [toggle|PRIMARY|status]`
 from any machine: a pure decision (`primary_decide`, `tests/switch-primary-unit.sh`)
@@ -38,8 +40,9 @@ deepseek/  DeepSeek-V4-Flash-0731 r18 rollback plus the source-guarded
            DeepSeek-V4-Flash-Vision-Exp r21 overlay, downloader, launcher,
            transactional switcher, and target/fixed-K6 qualification probes;
            ds41-1017-native/ (the warmind and deepseek primaries);
-           ds41-1214-native/, DeepSeek-V4.1-Flash-1214 on ds4-native built from its
-           own released Checkpoint (downloader, build, launcher; in preparation); and
+           ds41-1214-native/, the deepseek-1214 primary: DeepSeek-V4.1-Flash-1214 on
+           ds4-native built from its own released Checkpoint (downloader, build,
+           launcher); and
            ds41-trellismx/, the trellis primary, serving Local Inference Lab's signed
            DeepSeek-V4.1-Flash TrellisMX 2.35 bpw Flare package (gb202-tp2, disk
            Engram) on their pinned Flare 0.7.4 image through the Hyperflare switch.
