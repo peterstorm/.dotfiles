@@ -131,6 +131,7 @@ in
     ./comfyui.nix
     ./blender-previz.nix
     ./shelly-plug.nix
+    ./cloudflared-tunnel.nix
     ./boot-default.nix
   ];
 
