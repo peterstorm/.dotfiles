@@ -68,6 +68,15 @@ in
     };
   };
 
+  # Every WARP connection reaches sshd from ${vip} itself (cloudflared dials it
+  # locally), so OpenSSH's per-source penalties treat all WARP clients as one
+  # source: one client's failed or idle-timed-out attempts (ShadowTerm opens
+  # spare parallel connections that time out) blocked the next login for
+  # everyone (2026-12-15: "drop connection ... penalty: exceeded
+  # LoginGraceTime"). Exempt it. Only Zero Trust-enrolled devices reach the
+  # tunnel and passwords are off; every other source keeps the penalties.
+  services.openssh.settings.PerSourcePenaltyExemptList = vip;
+
   # The stable address WARP clients use. Not managed by NetworkManager, never
   # announced by avahi (server.allow-interfaces lists the real NICs only).
   networking.networkmanager.unmanaged = [ "desktop-vip" ];
