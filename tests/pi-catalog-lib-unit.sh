@@ -38,9 +38,10 @@ run_case "a non-list models field fails" '{"providers":{"desktop-vllm":{"models"
   "has no desktop-vllm model list" qwen3.8-27b
 run_case "unreadable JSON fails" '{not json' 1 "cannot read" qwen3.8-27b
 
-# The real catalog: the primaries are present, a retired id is absent.
-run_case "the installed catalog lacks retired ids" "$(cat "$ROOT/pi/models.json")" 0 "" qwen3.8-27b
-run_case "the installed catalog offers WARMIND" "$(cat "$ROOT/pi/models.json")" 1 "offers warmind-1017-native" \
-  warmind-1017-native
+# The real catalog: the primaries are present, retired ids (the 1017 ones since 2026-12-16) absent.
+run_case "the installed catalog lacks retired ids" "$(cat "$ROOT/pi/models.json")" 0 "" qwen3.8-27b \
+  warmind-1017-native deepseek-v4.1-flash-native deepseek-v4.1-flash-trellismx-tp2
+run_case "the installed catalog offers the deepseek primary" "$(cat "$ROOT/pi/models.json")" 1 \
+  "offers deepseek-v4.1-flash-1214-trellismx-tp2" deepseek-v4.1-flash-1214-trellismx-tp2
 
 printf 'PASS: pi-catalog assertions (%d cases)\n' "$checks"

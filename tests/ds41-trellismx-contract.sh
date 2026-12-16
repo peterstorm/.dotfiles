@@ -9,9 +9,9 @@
 # 1000's home mapped and nothing copied in; that the run script selects the TP2
 # deployment, keeps mDNS off, and fails closed on image, package, workstation, endpoint
 # and host memory before it reserves the GPUs, passing the key as a read-only file;
-# that the switch reuses the Hyperflare transaction; and that the profile is catalogued
-# and is the `trellis` primary (since 2026-12-13): switch-primary.sh starts it through its
-# switcher at the launcher's defaults, and Pi's catalog offers it capped at 400K.
+# that the switch reuses the Hyperflare transaction; and that the profile is catalogued but
+# no longer a primary: it was `trellis` from 2026-12-13 until 2026-12-16, when every 1017
+# primary retired and 1214's package (served by these same scripts) became `deepseek`.
 # shellcheck disable=SC2016
 set -euo pipefail
 
@@ -183,37 +183,42 @@ contains "$SWITCH" 'hyperflare_switch_main'
 contains "$SWITCH_LIB" 'deepseek/ds41-trellismx/switch-ds41-trellismx.sh'
 contains "$WORKSTATION" 'deepseek/ds41-trellismx/run-ds41-trellismx.sh'
 
-# --- catalogued, and the trellis primary (since 2026-12-13) ----------------------
+# --- catalogued, retired as a primary (2026-12-16) --------------------------------
+# Still a catalog profile (its scripts serve 1214 too, and every switcher quiesces it), but
+# switch-primary.sh no longer names its container, its served id or its switch.
 [ "$(grep -cx "  $CONTAINER" "$CATALOG")" = 1 ] || fail "the catalog must list $CONTAINER exactly once"
-contains "$SWITCH_PRIMARY" "TRELLISMX_CONTAINER=\"$CONTAINER\""
-contains "$SWITCH_PRIMARY" "trellis) echo $SERVED ;;"
-contains "$SWITCH_PRIMARY" 'TRELLISMX_SWITCH="$SCRIPT_DIR/deepseek/ds41-trellismx/switch-ds41-trellismx.sh"'
-# The primary serves the launcher's defaults with the PCIe check bypassed: every knob the
-# run script reads is cleared, so nothing inherited can change what serves.
+absent "$SWITCH_PRIMARY" "\"$CONTAINER\""
+absent "$SWITCH_PRIMARY" "$SERVED"
+absent "$SWITCH_PRIMARY" 'deepseek/ds41-trellismx/switch-ds41-trellismx.sh'
+# The deepseek primary runs this run script (through the 1214 wrapper) at its defaults with the
+# PCIe check bypassed: every knob it reads is cleared, so nothing inherited changes what serves.
 for knob in MAX_CONCURRENCY EMBEDDING_TABLES ROW_CACHE PREFIX_CACHE SCHEDULER TRELLISMX_ROOT; do
   contains "$RUN" "\${$knob:-"
-  grep -Eq "^TRELLISMX_ENV=\\(.*-u $knob( |\$)" "$SWITCH_PRIMARY" || fail "switch-primary.sh does not clear $knob for the trellis primary"
+  grep -Eq "^TRELLISMX_ENV=\\(.*-u $knob( |\$)" "$SWITCH_PRIMARY" || fail "switch-primary.sh does not clear $knob for the deepseek primary"
 done
 contains "$SWITCH_PRIMARY" '"PCIE_PERF_CHECK=$HYPERFLARE_PCIE_PERF_CHECK")'
-# The package is chosen from a fixed list, never a path, and the `trellis` primary clears the
-# choice: an inherited TRELLISMX_PROFILE=1214 must not serve the 1214 package as `trellis`.
+# The package is chosen from a fixed list, never a path, and the deepseek primary clears any
+# inherited choice (its wrapper then sets 1214).
 contains "$RUN" 'source "$SCRIPT_DIR/select-pins.sh"'
 contains "$SWITCH" 'source "$SCRIPT_DIR/select-pins.sh"'
 absent "$RUN" 'source "$SCRIPT_DIR/pins.sh"'
 absent "$SWITCH" 'source "$SCRIPT_DIR/pins.sh"'
-grep -Eq '^  -u TRELLISMX_PROFILE "PCIE_PERF_CHECK=' "$SWITCH_PRIMARY" || fail "switch-primary.sh does not clear TRELLISMX_PROFILE for the trellis primary"
+grep -Eq '^  -u TRELLISMX_PROFILE "PCIE_PERF_CHECK=' "$SWITCH_PRIMARY" || fail "switch-primary.sh does not clear TRELLISMX_PROFILE for the deepseek primary"
 [ "$(env -u TRELLISMX_PROFILE bash -c "source '$DIR/select-pins.sh' && echo \$TRELLISMX_CONTAINER")" = "$CONTAINER" ] \
   || fail "select-pins.sh without TRELLISMX_PROFILE must serve the 1017 package"
 ! (TRELLISMX_PROFILE=../../etc bash -c "source '$DIR/select-pins.sh'" 2>/dev/null) || fail "select-pins.sh accepted a profile outside its list"
 bash "$ROOT/tests/switch-primary-unit.sh" >/dev/null || fail "switch-primary decision core failed its unit tests"
-# Pi's catalog: text only, max thinking, and a 400K cap of the engine's 1,048,576 (owner's
-# choice, 2026-12-13; the runbook's long-context probe).
-jq -e --arg id "$SERVED" '
+# Pi no longer offers the 1017 package's id; the deepseek primary's entry (1214) carries the
+# 400K cap, text input and max thinking this one had (owner's choice, 2026-12-13).
+# shellcheck source=tests/lib/pi-catalog.sh
+source "$ROOT/tests/lib/pi-catalog.sh"
+assert_not_in_pi_catalog "$SERVED"
+jq -e '
   .providers["desktop-vllm"].models
-  | map(select(.id == $id))
+  | map(select(.id == "deepseek-v4.1-flash-1214-trellismx-tp2"))
   | length == 1 and .[0].contextWindow == 400000 and .[0].input == ["text"]
     and .[0].defaultThinkingLevel == "max" and .[0].compat.thinkingFormat == "deepseek"
-' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry $SERVED with its 400K cap, text input and max thinking"
+' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry the deepseek primary with its 400K cap, text input and max thinking"
 
 # --- documentation ---------------------------------------------------------------
 [ -f "$RUNBOOK" ] || fail "runbook missing: ${RUNBOOK#"$ROOT"/}"

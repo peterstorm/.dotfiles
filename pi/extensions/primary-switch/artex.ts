@@ -21,9 +21,7 @@ export type Engine = "hyperflare" | "ds4-native" | "flare";
 export const ENGINE_OF: Readonly<Record<Primary, Engine>> = Object.freeze({
 	glm: "hyperflare",
 	uncensored: "hyperflare",
-	warmind: "ds4-native",
-	deepseek: "ds4-native",
-	trellis: "flare",
+	deepseek: "flare",
 	"deepseek-1214": "ds4-native",
 });
 

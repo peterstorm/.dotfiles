@@ -301,8 +301,9 @@ contains "$SWITCH_PRIMARY" 'HYPERFLARE_PCIE_PERF_CHECK=bypass'
 contains "$SWITCH_PRIMARY" 'PREFILL="$HYPERFLARE_PREFILL" PCIE_PERF_CHECK="$HYPERFLARE_PCIE_PERF_CHECK"'
 bash "$ROOT/tests/switch-primary-unit.sh" >/dev/null || fail "switch-primary decision core failed its unit tests"
 # Pi's catalog: both ids, the 400K cap (the GLM builds spiral into degenerate reasoning
-# toward the engine's 1M) and image input; exactly the six primaries: v16's ids and
-# GLM-5.3 full's three ds4-native ids (retired 2026-12-08) are gone.
+# toward the engine's 1M) and image input; exactly the four primaries: v16's ids, GLM-5.3
+# full's three ds4-native ids (retired 2026-12-08) and the three 1017 ids (retired
+# 2026-12-16) are gone.
 for id in "$SERVED_MODEL" "$UNCENSORED_SERVED_MODEL"; do
   jq -e --arg id "$id" '
     .providers["desktop-vllm"].models
@@ -311,8 +312,8 @@ for id in "$SERVED_MODEL" "$UNCENSORED_SERVED_MODEL"; do
       and .[0].defaultThinkingLevel == "max"
   ' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry $id with its 400K context cap, image input and max thinking"
 done
-jq -e '[.providers["desktop-vllm"].models[].id] | sort == ["deepseek-v4.1-flash-1214-native","deepseek-v4.1-flash-native","deepseek-v4.1-flash-trellismx-tp2","glm-5.3-flash-hyperflare-tp2-v18","glm-5.3-flash-hyperflare-tp2-v18-uncensored","warmind-1017-native"]' \
-  "$PI_MODELS" >/dev/null || fail "pi/models.json must list exactly the six primaries"
+jq -e '[.providers["desktop-vllm"].models[].id] | sort == ["deepseek-v4.1-flash-1214-native","deepseek-v4.1-flash-1214-trellismx-tp2","glm-5.3-flash-hyperflare-tp2-v18","glm-5.3-flash-hyperflare-tp2-v18-uncensored"]' \
+  "$PI_MODELS" >/dev/null || fail "pi/models.json must list exactly the four primaries"
 # The ARTEX bootstrap model follows the glm primary (Pi's /switch keeps its profile in step after).
 contains "$ROOT/k8s/argocd-homelab/artex/deployment.yaml" "value: $SERVED_MODEL"
 

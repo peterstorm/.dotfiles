@@ -144,12 +144,12 @@ describe("syncing over HTTP", () => {
 	});
 
 	it("follows the primary to another engine: same profile, the new engine's shape", async () => {
-		const wiring = { registry: registry({ "deepseek-v4.1-flash-native": { baseUrl: BASE, contextWindow: 262_144 } }), credentialsPath: goodCredentials() };
+		const wiring = { registry: registry({ "deepseek-v4.1-flash-1214-native": { baseUrl: BASE, contextWindow: 262_144 } }), credentialsPath: goodCredentials() };
 		await syncArtexToPrimary("uncensored", "glm-5.3-flash-hyperflare-tp2-v18-uncensored", "apply", { ...wiring, registry: registry() });
-		const sync = await syncArtexToPrimary("deepseek", "deepseek-v4.1-flash-native", "apply", wiring);
+		const sync = await syncArtexToPrimary("deepseek-1214", "deepseek-v4.1-flash-1214-native", "apply", wiring);
 		expect(sync).toMatchObject({ kind: "synced", target: { contextWindowK: 262, shape: { workers: 3, tasks: 1 } } });
 		expect(fake.rows().filter((row) => row.name === MANAGED_PROFILE)).toHaveLength(1);
-		expect(fake.rows().find((row) => row.name === MANAGED_PROFILE)?.model).toBe("deepseek-v4.1-flash-native");
+		expect(fake.rows().find((row) => row.name === MANAGED_PROFILE)?.model).toBe("deepseek-v4.1-flash-1214-native");
 		expect(fake.settings()).toMatchObject({ workers: 3, task_concurrency_limit: 1 });
 	});
 

@@ -54,9 +54,7 @@ function catalogWindows(): ReadonlyMap<string, number> {
 const SERVED: Readonly<Record<Primary, string>> = {
 	glm: "glm-5.3-flash-hyperflare-tp2-v18",
 	uncensored: "glm-5.3-flash-hyperflare-tp2-v18-uncensored",
-	warmind: "warmind-1017-native",
-	deepseek: "deepseek-v4.1-flash-native",
-	trellis: "deepseek-v4.1-flash-trellismx-tp2",
+	deepseek: "deepseek-v4.1-flash-1214-trellismx-tp2",
 	"deepseek-1214": "deepseek-v4.1-flash-1214-native",
 };
 
@@ -73,8 +71,7 @@ describe("the engines, against their launchers", () => {
 		const body = /^start_primary\(\) \{\n([\s\S]*?)\n\}/m.exec(script)?.[1] ?? "";
 		const launchers: Readonly<Record<string, Engine>> = {
 			GLM_SWITCH: "hyperflare",
-			DS41_RUN: "ds4-native",
-			TRELLISMX_SWITCH: "flare",
+			DEEPSEEK_SWITCH: "flare",
 			DS41_1214_RUN: "ds4-native",
 		};
 		const fromScript = new Map<string, Engine>();
@@ -86,9 +83,7 @@ describe("the engines, against their launchers", () => {
 	});
 
 	it("gives each engine the Lanes its launcher configures", () => {
-		const ds41 = read("scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh");
-		expect(Number(/^LANES="\$\{LANES:-(\d+)\}"$/m.exec(ds41)?.[1])).toBe(ENGINE_LANES["ds4-native"]);
-		// 1214's launcher is a second ds4-native one: it must run the same Lanes.
+		// The one ds4-native primary is 1214's (the 1017 launcher retired with its primaries).
 		const ds41of1214 = read("scripts/inference/deepseek/ds41-1214-native/run-ds41-1214-native.sh");
 		expect(Number(/^LANES="\$\{LANES:-(\d+)\}"$/m.exec(ds41of1214)?.[1])).toBe(ENGINE_LANES["ds4-native"]);
 		// Hyperflare's slots are the core's: the prefill mode switch-primary.sh serves, looked up in
@@ -98,8 +93,8 @@ describe("the engines, against their launchers", () => {
 		const capacity = read("scripts/inference/glm53/glm53-v18-hyperflare/pins.sh");
 		const slots = new RegExp(`^\\s+(?:[a-z]+ \\| )*${mode}(?: \\| [a-z]+)*\\) echo "[01] (\\d+)" ;;$`, "m").exec(capacity)?.[1];
 		expect(Number(slots)).toBe(ENGINE_LANES.hyperflare);
-		// Flare's slots are TrellisMX's launcher default, which switch-primary.sh keeps by clearing
-		// MAX_CONCURRENCY from the environment it starts the switcher with.
+		// Flare's slots are TrellisMX's launcher default (the 1214 wrapper runs this shared launcher),
+		// which switch-primary.sh keeps by clearing MAX_CONCURRENCY from the switcher's environment.
 		const trellis = read("scripts/inference/deepseek/ds41-trellismx/run-ds41-trellismx.sh");
 		const flareSlots = /^MAX_CONCURRENCY="\$\(trellismx_resolve_concurrency "\$\{MAX_CONCURRENCY:-(\d+)\}"\)"/m.exec(trellis)?.[1];
 		expect(Number(flareSlots)).toBe(ENGINE_LANES.flare);
@@ -163,9 +158,9 @@ describe("the agent shape an engine allows", () => {
 		});
 	});
 
-	it("hands ARTEX TrellisMX's 400K catalog cap, not Flare's 1M engine context", () => {
-		expect(targetFor("trellis")).toEqual({
-			model: "deepseek-v4.1-flash-trellismx-tp2",
+	it("hands ARTEX deepseek's (1214 TrellisMX) 400K catalog cap, not Flare's 1M engine context", () => {
+		expect(targetFor("deepseek")).toEqual({
+			model: "deepseek-v4.1-flash-1214-trellismx-tp2",
 			baseUrl: BASE,
 			contextWindowK: 400,
 			shape: { workers: 3, tasks: 2 },
@@ -384,7 +379,8 @@ describe("syncing ARTEX when calls misbehave", () => {
 	it("fails as unsettled when ARTEX accepts a write it does not apply", async () => {
 		const fake = fresh();
 		const sync = await syncArtex(targetFor("deepseek"), fakeArtexPort(fake, { faults: [{ call: "write settings", how: "ignore" }] }), "apply");
-		expect(sync).toEqual({ kind: "failed", error: { kind: "unsettled", drift: ["tasks at once unlimited → 1"] } });
+		// deepseek is Flare (8 slots): 3 workers a task, 2 tasks at once.
+		expect(sync).toEqual({ kind: "failed", error: { kind: "unsettled", drift: ["tasks at once unlimited → 2"] } });
 	});
 
 	it("fails on an unreadable ARTEX before writing anything", async () => {

@@ -231,13 +231,11 @@ MUTATIONS
 
 # Only arms whose model is still offered by Pi can run (pi/models.json lists the
 # primaries since 2026-11-14); retired arms keep their recorded runs, and
-# verify-harness.sh checks a run's arms through BENCH_ARMS.
-jq -e '
-  any(.providers["desktop-vllm"].models[];
-    .id == "deepseek-v4.1-flash-native" and
-    .contextWindow == 262144 and
-    .thinkingLevelMap.max == "max")
-' "$PI_MODELS" >/dev/null || fail "Pi lacks the ds41-native benchmark model"
+# verify-harness.sh checks a run's arms through BENCH_ARMS. ds41-native retired with
+# every 1017 primary on 2026-12-16: Pi must no longer offer its model.
+if jq -e 'any(.providers["desktop-vllm"].models[]; .id == "deepseek-v4.1-flash-native")' "$PI_MODELS" >/dev/null; then
+  fail "Pi still offers the retired ds41-native benchmark model"
+fi
 
 # Pi package entries may be objects ({source, extensions}); the memory guard
 # must read their source rather than crash, and must fail closed either way.
