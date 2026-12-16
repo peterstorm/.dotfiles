@@ -247,20 +247,22 @@ listens on loopback. Nothing it does requires privilege.
 vllm-forward            # or `vllm-forward 9000` for a different local port
 ```
 
-Then, in another shell, any OpenAI-compatible client works with no flags —
-`OPENAI_API_KEY` and `OPENAI_BASE_URL` are exported from sops by the darwin role:
+Then, in another shell, run an OpenAI-compatible client under the `vllm` secret
+set: `with-secrets` loads `OPENAI_API_KEY` and `OPENAI_BASE_URL` from sops into
+that one process only. Quote anything that expands them, so the child expands
+them rather than your shell:
 
 ```sh
-curl -H "Authorization: Bearer $OPENAI_API_KEY" http://localhost:8000/v1/models
+with-secrets vllm -- sh -c 'curl -H "Authorization: Bearer $OPENAI_API_KEY" "$OPENAI_BASE_URL/models"'
 ```
 
 `vllm-forward` is defined in `roles/home-manager/core-apps/darwin/default.nix`.
 It reads the Access service token from a sops template rather than the
 environment, so the credential never reaches shell history or scrollback.
 
-Note that `OPENAI_BASE_URL` is exported in *every* shell, not only while the
-forward is running. Any OpenAI SDK will honour it, so a tool expecting real
-OpenAI will get connection-refused when `vllm-forward` is down.
+Neither variable is exported into interactive shells (secrets in a shell's
+environment are inherited by every process it starts, coding agents included),
+so an OpenAI SDK only sees the local endpoint when run under `with-secrets vllm`.
 
 ### Two layers of auth, and why both
 

@@ -59,15 +59,13 @@ in
       KEYCLOAK_ADMIN_PASSWORD_ONR = "keycloak-admin-password-onr";
       KEYCLOAK_ADMIN_PASSWORD_OPR = "keycloak-admin-password-opr";
     })
-    # Named as alert-bridge reads them (application.yml app.uptrends.*), so one
-    # `source` serves both sealing the OpenShift secret and a local run. Not
-    # sourced into every shell: only the commands that need it load it.
+    # Loaded per command: `with-secrets uptrends -- <cmd>`.
     (util.sops.envTemplate "uptrends-env" {
       UPTRENDS_API_USERNAME = "uptrends-api-username";
       UPTRENDS_API_PASSWORD = "uptrends-api-password";
     })
-    # Not sourced into every shell either: `source` it where a call needs it, and
-    # pass it as a header (Authorization: Bearer $JIRA_PAT), never in a URL.
+    # Loaded per command: `with-secrets jira -- <cmd>`. Pass it as a header
+    # (Authorization: Bearer $JIRA_PAT), never in a URL.
     (util.sops.envTemplate "jira-env" {
       JIRA_PAT = "jira-pat";
     })
@@ -75,8 +73,8 @@ in
       CF_ACCESS_CLIENT_ID = "cf-access-vllm-id";
       CF_ACCESS_CLIENT_SECRET = "cf-access-vllm-secret";
     })
-    # OpenAI-compatible client env: with `vllm-forward` running, any client
-    # (claude, curl, ...) works with zero flags.
+    # OpenAI-compatible client env, loaded per command: with `vllm-forward`
+    # running, `with-secrets vllm -- <client>` needs no further flags.
     (util.sops.configTemplate "vllm-env" ''
       export OPENAI_API_KEY='${config.sops.placeholder."vllm-api-key"}'
       export OPENAI_BASE_URL='http://localhost:8000/v1'
@@ -118,39 +116,10 @@ in
     };
     secretSetNames = lib.concatStringsSep ", " (lib.attrNames secretSets);
 
-    # Loads the named sets into ONE process and execs it, e.g.
-    #   with-secrets db -- mvn spring-boot:run
-    # A real executable, not a shell function, so it behaves the same from a
-    # terminal, an agent's Bash tool or a Loom check. An unknown set is refused,
-    # never defaulted, and the command must follow `--`.
-    withSecrets = pkgs.writeShellApplication {
-      name = "with-secrets";
-      text = ''
-        usage() {
-          echo "usage: with-secrets <set>... -- <command> [args...]   (sets: ${secretSetNames})" >&2
-          exit 2
-        }
-        sets=()
-        while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
-          sets+=("$1")
-          shift
-        done
-        [ "''${1:-}" = "--" ] || usage
-        shift
-        [ "''${#sets[@]}" -gt 0 ] && [ "$#" -gt 0 ] || usage
-        for set in "''${sets[@]}"; do
-          case "$set" in
-          ${lib.concatStrings (lib.mapAttrsToList (set: template: ''
-            ${set}) env_file=${config.sops.templates.${template}.path} ;;
-          '') secretSets)}
-            *) echo "with-secrets: unknown set '$set' (known: ${secretSetNames})" >&2; exit 2 ;;
-          esac
-          # shellcheck source=/dev/null
-          source "$env_file"
-        done
-        exec "$@"
-      '';
-    };
+    # e.g. `with-secrets db -- mvn spring-boot:run`; contract and refusals in
+    # lib/with-secrets.nix, exercised by tests/with-secrets.nix.
+    withSecrets = import ../../../../lib/with-secrets.nix { inherit pkgs lib; }
+      (lib.mapAttrs (_: template: config.sops.templates.${template}.path) secretSets);
 
     # ssh ProxyCommand for the hosts behind the Access-gated tunnel:
     # `cf-access-ssh-proxy <host>` speaks ssh over stdin/stdout through

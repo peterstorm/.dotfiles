@@ -56,6 +56,8 @@
 
       in {
 
+        checks.with-secrets = import ./tests/with-secrets.nix { inherit pkgs lib; };
+
         legacyPackages.homeManagerConfigurations = {
 
           # Standalone home-manager outputs are for NON-NixOS hosts only (the

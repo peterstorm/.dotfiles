@@ -10,7 +10,8 @@ creation_rules:
     - age:
       - *peterstorm
       - *hansen142
-  # Company credentials the homelab never needs.
+  # Company credentials the homelab never needs (uptrends, jira, maven; see
+  # secrets/README.md).
   - path_regex: secrets/users/hansen142/(uptrends|jira|maven)\.yaml$
     key_groups:
     - age:
