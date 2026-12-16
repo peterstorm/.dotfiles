@@ -151,6 +151,20 @@ in
     # Fix: sops-nix launchd agent needs /usr/bin in PATH for getconf
     launchd.agents.sops-nix.config.EnvironmentVariables.PATH = lib.mkForce "/usr/bin:/bin:/usr/sbin:/sbin";
 
+    # ~/.m2/settings.xml holds the GitHub Packages token for every Maven caller
+    # (see the zsh initContent note). It is written outside this repo, and
+    # Maven/IDE tooling creates it 0644, readable by every local user. Clamp it
+    # to owner-only on each apply; a no-op when the file is absent or already
+    # 0600, so re-running is safe.
+    home.activation.mavenSettingsPermissions =
+      lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        for f in "$HOME/.m2/settings.xml" "$HOME/.m2/settings.xml.bak"; do
+          if [ -f "$f" ]; then
+            $DRY_RUN_CMD chmod 600 "$f"
+          fi
+        done
+      '';
+
     home.packages = with pkgs;[
       wget
       openshift
@@ -223,26 +237,16 @@ in
         source ${config.sops.templates."db-env".path}
         source ${config.sops.templates."vllm-env".path}
 
-        # GitHub credentials for Maven/GitHub Packages authentication, scoped to
-        # the Maven process only. Project .mvn/settings.xml files read
-        # GITHUB_ACTOR and GITHUB_TOKEN as a pair (Loom's Maven runner refuses
-        # to start when only one is set), so both are passed together.
-        #
-        # Deliberately NOT exported shell-wide: every process started from an
-        # interactive shell, coding agents included, would inherit the gh token.
-        # Agent-config worms (e.g. AI-Hulud, Dec 2026) harvest exactly such
-        # env tokens to push poisoned CLAUDE.md/AGENTS.md files to more repos.
-        # The token stays in the macOS keychain until a Maven command needs it.
-        _with_gh_maven_creds() {
-          local token
-          token=$(gh auth token 2>/dev/null) || {
-            echo "gh auth token failed; run 'gh auth login'" >&2
-            return 1
-          }
-          GITHUB_ACTOR=peterstorm-oi-flex GITHUB_TOKEN="$token" "$@"
-        }
-        mvn() { _with_gh_maven_creds command mvn "$@"; }
-        mvnw() { _with_gh_maven_creds ./mvnw "$@"; }
+        # No GITHUB_TOKEN/GITHUB_ACTOR here, deliberately. Exporting them
+        # shell-wide hands the gh token to every process started from a shell,
+        # coding agents included; agent-config worms (e.g. AI-Hulud, Dec 2026)
+        # harvest exactly such env tokens to push poisoned CLAUDE.md/AGENTS.md
+        # files to more repos. Maven gets its GitHub Packages credentials from
+        # ~/.m2/settings.xml (server id "github") instead: plain mvn, ./mvnw,
+        # IDEs and Loom checks all read it, and a project runner such as
+        # alert-bridge's scripts/loom-maven-tests.ts falls back to it when
+        # neither variable is set (it refuses only a half-set pair). That file
+        # is kept owner-only by home.activation.mavenSettingsPermissions.
 
         seal() {
           kubeseal --controller-namespace=sealed-secrets --format=yaml -o yaml < "$1" > "$2"
