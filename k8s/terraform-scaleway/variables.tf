@@ -1,12 +1,5 @@
-variable "project_id" {
-  description = "UUID of the Scaleway project the API key in secrets/hosts/scaleway/scw.yaml is scoped to (console: Project settings)."
-  type        = string
-
-  validation {
-    condition     = can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.project_id))
-    error_message = "project_id must be the project's UUID."
-  }
-}
+# The project is not a variable: it is sealed with the API key in secrets/hosts/scaleway/scw.yaml
+# (project_id), checked against it by scripts/seal-scaleway-key.sh.
 
 # Amsterdam: the closest Scaleway region to the Copenhagen tenants, and inside the EU.
 variable "region" {

@@ -18,8 +18,8 @@ provider "sops" {}
 
 # Every secret here is read ephemerally, so it reaches a provider's configuration or a write-only
 # attribute and nothing else: not the plan, not the state (tests/terraform-secrets-contract.sh,
-# TF_DIR=k8s/terraform-scaleway). scw.yaml is the project-scoped API key sealed by
-# scripts/seal-scaleway-key.sh.
+# TF_DIR=k8s/terraform-scaleway). scw.yaml is the project-scoped API key and the project it was
+# checked against, sealed together by scripts/seal-scaleway-key.sh.
 ephemeral "sops_file" "scw" {
   source_file = "../../secrets/hosts/scaleway/scw.yaml"
 }
@@ -37,7 +37,7 @@ ephemeral "sops_file" "postgres" {
 provider "scaleway" {
   access_key = ephemeral.sops_file.scw.data["access_key"]
   secret_key = ephemeral.sops_file.scw.data["secret_key"]
-  project_id = var.project_id
+  project_id = ephemeral.sops_file.scw.data["project_id"]
   region     = var.region
   zone       = var.zone
 }

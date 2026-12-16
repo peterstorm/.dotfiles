@@ -30,8 +30,9 @@ key (`&scaleway`), whose private half is `age-key.yaml`.
 ### The API key
 
 An IAM application with one policy: **AllProductsFullAccess** scoped to the chatbot's project (not
-the organisation). It cannot read IAM, so it cannot look up its own project: pass `project_id`.
-Seal it, checked against the API first:
+the organisation). It cannot read IAM, so it cannot look up its own project: the seal script stores
+the project ID beside the key (`project_id` in `scw.yaml`), after checking the key can see it, and
+the provider reads all three from there. Seal it:
 
 ```zsh
 read -r 'P?Project ID: ' && read -r 'A?Access key: ' && read -rs 'S?Secret key: ' && echo \
@@ -46,11 +47,9 @@ Terraform 1.11+ (write-only attributes). State is local and untracked, like the 
 ```zsh
 cd k8s/terraform-scaleway
 terraform init
-terraform plan  -var project_id=<uuid>
-terraform apply -var project_id=<uuid>
+terraform plan
+terraform apply
 ```
-
-Put the UUID in an untracked `terraform.tfvars` (`project_id = "..."`) to drop the flag.
 
 The instance boots a stock Ubuntu image with your `authorized_keys.txt` for root (cloud-init). Then,
 from the repo root, with `machines/scaleway` committed (nix reads the committed tree):

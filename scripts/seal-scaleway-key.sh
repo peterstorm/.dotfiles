@@ -8,7 +8,9 @@
 #   unset A S P
 #
 # stdin is two lines: the access key (SCW…, an identifier used for S3 signing) and the secret
-# key (the credential). SCW_PROJECT_ID names the project the key's IAM policy is scoped to.
+# key (the credential). SCW_PROJECT_ID names the project the key's IAM policy is scoped to; it is
+# sealed with the key (project_id), so the key and the project it was checked against travel
+# together and Terraform reads all three from this one file.
 #
 # The check is behavioural and changes nothing:
 #   - GET /instance/v1/zones/<zone>/servers?project=<id>  must answer 200 (the secret key
@@ -81,7 +83,8 @@ esac
 
 mkdir -p "$(dirname "$sealed")"
 new="$sealed.new"
-if ! SCW_A="$ACCESS" SCW_S="$SECRET" jq -n '{access_key: env.SCW_A, secret_key: env.SCW_S}' \
+if ! SCW_A="$ACCESS" SCW_S="$SECRET" SCW_P="$project" \
+  jq -n '{access_key: env.SCW_A, secret_key: env.SCW_S, project_id: env.SCW_P}' \
   | sops --encrypt --input-type json --output-type yaml --filename-override "$sealed" /dev/stdin >"$new"; then
   rm -f "$new"
   echo "not sealed: sops failed; the previous sealed file, if any, is untouched" >&2

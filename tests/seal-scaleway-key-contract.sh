@@ -63,6 +63,7 @@ f=$(sealed_of "$tmp/ok")
 [ ! -e "$f.new" ] || fail "a .new file was left behind"
 [ "$(cd "$tmp/ok" && sops -d --extract '["secret_key"]' secrets/hosts/scaleway/scw.yaml)" = "$SECRET" ] || fail "secret_key does not decrypt to the secret"
 [ "$(cd "$tmp/ok" && sops -d --extract '["access_key"]' secrets/hosts/scaleway/scw.yaml)" = "$ACCESS" ] || fail "access_key does not decrypt to the access key"
+[ "$(cd "$tmp/ok" && sops -d --extract '["project_id"]' secrets/hosts/scaleway/scw.yaml)" = "$PROJECT" ] || fail "project_id does not decrypt to the checked project"
 if grep -qF "$SECRET" "$f"; then fail "the secret key is in the sealed file in plaintext"; fi
 case "$OUT" in *"$SECRET"*) fail "the secret key was printed" ;; esac
 if grep -qF "$SECRET" "$tmp/argv"; then fail "the secret key reached curl's argv"; fi
