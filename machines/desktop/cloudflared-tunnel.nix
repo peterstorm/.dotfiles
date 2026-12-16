@@ -13,10 +13,16 @@
 #   - The desktop holds 192.168.0.80/32 on a dummy interface (desktop-vip), so
 #     cloudflared's dial to 192.168.0.80:22 lands on the local sshd (via lo,
 #     which the firewall trusts) even when the LAN address is 192.168.1.x.
-#   - Back on the home LAN, DHCP also puts 192.168.0.80/24 on the NIC. Same host,
-#     two interfaces, no conflict: the dummy is attached to no link, so it
-#     answers no ARP probe and NetworkManager's duplicate-address check never
-#     sees it. Nothing has to be switched off when the desktop moves back.
+#   - Back on the home LAN (FreeBritney), the router's reservation for the
+#     Wi-Fi card's MAC puts 192.168.0.80/24 on wlp10s0 too. Same host, two
+#     interfaces, no conflict: each address gets its own local route, and a
+#     DHCP release or link-down removes only the NIC's (checked 2026-12-16 in
+#     a netns), so the tunnel's target never goes away. NetworkManager's
+#     duplicate-address probe leaves through the NIC and the host never
+#     receives its own probe. Nothing has to be switched off when it moves back.
+#   - cloudflared is bound to desktop-vip (bindsTo): without the dummy, a dial
+#     to 192.168.0.80 off the home LAN would leave through the default route
+#     to whatever host owns that address on the foreign network.
 #
 # NOT in terraform yet: the tunnel and the 192.168.0.80/32 route were created
 # with `cloudflared tunnel create desktop` / `cloudflared tunnel route ip add`
@@ -95,5 +101,11 @@ in
       ip link set desktop-vip up
     '';
     preStop = "ip link del desktop-vip || true";
+  };
+  # No tunnel without the dummy: a stop or restart of desktop-vip takes the
+  # tunnel down (and back up) with it, and a failed one keeps it down.
+  systemd.services."cloudflared-tunnel-${tunnelId}" = {
+    bindsTo = [ "desktop-vip.service" ];
+    after = [ "desktop-vip.service" ];
   };
 }

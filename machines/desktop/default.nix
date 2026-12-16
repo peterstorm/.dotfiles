@@ -584,9 +584,10 @@ in
 
           # Auto mode (FAN_AUTO=1, set for both profiles): while no
           # GPU has been busy (>= 15 % util) for ~60 s, run quiet curves
-          # instead of the load-tuned ones below. Quiet curves ramp to the
-          # normal values by PECI 70 °C, and the 82/76 °C guardrail is shared,
-          # so CPU-only load (compiles, Steam) still gets full cooling.
+          # instead of the load-tuned ones below. Quiet curves reach the same
+          # caps by PECI 72-75 °C, and the proportional 78-84 °C guard above
+          # is shared, so CPU-only load (compiles, Steam) still gets full
+          # cooling.
           auto=''${FAN_AUTO:-0}
           busy_hold=0
           mode=""
