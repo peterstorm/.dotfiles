@@ -20,7 +20,7 @@ secrets/
 │       └── example.yaml
 └── users/{username}/ # User-specific secrets (home-manager)
     ├── hansen142/
-    │   ├── jira.yaml             # personal access token (pat) for the company Jira/Confluence, to read the second-brands Confluence spaces; company-only, not sealed to homelab. Exposed as the `jira-env` template (JIRA_PAT)
+    │   ├── jira.yaml             # pat; company-only, not sealed to homelab. Exposed as the `jira-env` template (JIRA_PAT), loaded with `with-secrets jira -- <cmd>`
     │   ├── maven.yaml            # classic PAT of peterstorm-oi-flex with ONLY read:packages (github_packages_token), for oister-flexii GitHub Packages; company-only, not sealed to homelab. Rendered as the `maven-settings` template, linked to ~/.m2/settings.xml. Add/rotate it with a hidden prompt, never in argv: `printf '"%s"' "$TOKEN" | sops set --value-stdin secrets/users/hansen142/maven.yaml '["github_packages_token"]'`
     │   └── uptrends.yaml         # alert-bridge's Uptrends API account (api_username, api_password); company-only, not sealed to homelab. Exposed as the `uptrends-env` template (UPTRENDS_API_USERNAME/PASSWORD), the source for the OpenShift SealedSecret
     └── peterstorm/
