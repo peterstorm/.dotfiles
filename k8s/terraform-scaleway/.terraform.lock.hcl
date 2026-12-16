@@ -1,0 +1,40 @@
+# This file is maintained automatically by "terraform init".
+# Manual edits may be lost in future updates.
+
+provider "registry.terraform.io/carlpett/sops" {
+  version     = "1.4.1"
+  constraints = ">= 1.3.0"
+  hashes = [
+    "h1:HyIxpskyTiLdJhGFJYzCk45IsG7zMe3K+y7em3k23BE=",
+    "h1:nTX8t1aP800EVoUFK9p7/IfSihRN3CAgTiawINe2CLY=",
+    "zh:4df8dea170a4cd926ca6ef0b9fa6fd1d8c1fa9bc9e78333d544a74c24e269cf9",
+    "zh:5cf661333ec5d5cce3b7c0fc399052cf8f8c50f6cb0a50f5aec2f91d83685e1e",
+    "zh:680616383404bc836a2d740a0dfae4691c18c8616f346e8fa795a1d790a2d888",
+    "zh:8ef127e590bd676718bc82afc0f1cad8d0a93d82e935ec21b22d6ae2fc2bff9f",
+    "zh:d030531c7b61922d4f4150c45a87c48ed5c6743348dbbfe70d34191cd13f2649",
+    "zh:d8c138c2c0d7c7d4e72a4ab667772e8f96ec17e13ffe0c6fbe21457e82c140f0",
+    "zh:fd3903e0f2040b67550bbce3b58e4e615a738993bc787f71adbc41afe38df518",
+  ]
+}
+
+provider "registry.terraform.io/scaleway/scaleway" {
+  version     = "2.95.0"
+  constraints = ">= 2.95.0"
+  hashes = [
+    "h1:oz3YMocVClag5qtp5oIrmYE4mfVQQbMPIlqgBXj+wkY=",
+    "h1:w5ReEj/v2KGHB1puOcGXVpdDE641Y4e5VBsxMmlP+uY=",
+    "zh:07fa5e4c2bc0975f1b27226103eab4814f445cad34321a7be5e820fcd1ebcc71",
+    "zh:0fa031cadcdf80c1410dcbb7ca4e9e5079cc89167a2afbf4a851c280ddebaefc",
+    "zh:1be83fa690d71700025b0a71feb64acdb424ac034813d81979e38b69bf611f42",
+    "zh:1eb0c2616d6170f0009dc02cdeb8b13b7a9946389d1c91dc133d9d0e2d451ea8",
+    "zh:2264e0bdddf912c45675770cabfb81a7aac0ba5b9052ff082b2bddc95c1ec984",
+    "zh:5c8aba7eb8a7d89572bf15ca72f726aa0b31d0acb46e95dd4f638289a1842a1d",
+    "zh:7b3b3e51f3d42f04fa2b8da7fd5288f143775905ce8e9cd309d5b72d27289da5",
+    "zh:858aa4873716accecf8530a4af3d08e9ae4b3ad85b9ed033a6ce873a39a2fed9",
+    "zh:864a72cbeae0f13b219b7419318e04dc2c2e9fdc107d1332244c18544522f291",
+    "zh:99b815c6ae4164a7719b5afed093772bc57f23381c70c16d4da1c3667649da0f",
+    "zh:cc8dea87a6b1e05b40549cd44bffafe051404e16b4092ec9cdea8dfd7a24e5c5",
+    "zh:d8e12a631473835c213f45e74d1a8f5718a6fc8dae297451de0bedeade4ade50",
+    "zh:fcea3a208ab5f2208351b36585008bec55371048cea373ff0110aba96beb04d3",
+  ]
+}

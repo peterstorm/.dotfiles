@@ -16,6 +16,11 @@ secrets/
 │   │   ├── cloudflare-ids.yaml   # zone and account ids (identifiers; Terraform may keep these in state)
 │   │   ├── router.yaml           # Zyxel router admin login (zyxel_user, zyxel_admin_password), for the OPAL API ops script
 │   │   └── shelly.yaml           # Shelly Plug (ai-workstation, 192.168.0.58) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
+│   ├── scaleway/                 # the chatbot's node (machines/scaleway, k8s/terraform-scaleway)
+│   │   ├── scw.yaml              # Terraform's project-scoped API key (access_key, secret_key); operator only, read ephemerally. Sealed by scripts/seal-scaleway-key.sh
+│   │   ├── age-key.yaml          # the node's own age identity (age_key), placed at /var/lib/sops-nix/keys.txt by scripts/install-scaleway-node.sh; operator only. Its public half is &scaleway in .sops.yaml
+│   │   ├── postgres-admin.yaml   # managed PostgreSQL admin password (admin_password); operator only, sent as write-only password_wo
+│   │   └── postgres.yaml         # the chatbot's database password (chatbot_password); sealed to the node too (sops-nix: /run/secrets/chatbot_postgres_password), sent as write-only password_wo
 │   └── laptop-xps/
 │       └── example.yaml
 └── users/{username}/ # User-specific secrets (home-manager)
