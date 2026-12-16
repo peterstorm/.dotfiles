@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Switch desktop's primary model. The primaries are six served models on three
+# Switch desktop's primary model. The primaries are four served models on three
 # engines, one engine on both GPUs at a time:
 #   glm                glm-5.3-flash-hyperflare-tp2-v18             NVIDIA Hyperflare v18  (glm53/switch-glm53-hyperflare-tp2-v18.sh, VARIANT=v16: nvidia's FP4-Local)
 #   uncensored         glm-5.3-flash-hyperflare-tp2-v18-uncensored  NVIDIA Hyperflare v18  (same switcher, VARIANT=uncensored: dealignai's UNCENSORED build in v16's storage)
-#   warmind            warmind-1017-native                          ds4-native + Maya  (deepseek/ds41-1017-native/run-ds41-1017-native.sh)
-#   deepseek           deepseek-v4.1-flash-native                   ds4-native + Maya  (same launcher, WEIGHTS=deepseek)
-#   trellis            deepseek-v4.1-flash-trellismx-tp2            Flare 0.7.4  (deepseek/ds41-trellismx/switch-ds41-trellismx.sh: the 2.35 bpw TrellisMX package)
+#   deepseek           deepseek-v4.1-flash-1214-trellismx-tp2       Flare 0.7.4  (deepseek/ds41-1214-trellismx/switch-ds41-1214-trellismx.sh: 1214's 2.35 bpw TrellisMX package)
 #   deepseek-1214      deepseek-v4.1-flash-1214-native              ds4-native + Maya  (deepseek/ds41-1214-native/run-ds41-1214-native.sh: built from 1214's own Checkpoint)
 #
 # The GLM pair moved from v16 (the AzallazA fork) to v17 (upstream Hyperflare v0.5.0, pipelined
@@ -17,15 +15,17 @@
 # TrellisMX joined on 2026-12-13 after the paired task bench found no quality gap to
 # `deepseek` at 0.21x its wall-clock per task (its runbook, ds41-trellismx-flare-runbook).
 # DeepSeek-V4.1-Flash-1214 joined on 2026-12-15 as deepseek-1214, in its own container on
-# ds4-native (ds41-1214-native-runbook); WARMIND is a 1017 derivative, so it has no counterpart.
+# ds4-native (ds41-1214-native-runbook). On 2026-12-16 every 1017 primary retired (warmind, the
+# 1017 native deepseek, the 1017 TrellisMX trellis): `deepseek` is now 1214's TrellisMX package
+# on Flare (ds41-1214-trellismx-flare-runbook). Their launchers stay as catalog profiles: one
+# that holds the GPUs is refused like any other, so stop it by hand before switching.
 #
 # Usage: switch-primary.sh [toggle|PRIMARY|status]   (default: toggle)
-#   toggle    stock <-> uncensored on the engine that serves: GLM <-> uncensored (Hyperflare),
-#             DeepSeek <-> WARMIND (ds4-native); refused on Flare and on deepseek-1214, which
-#             have no uncensored build; with nothing running, bring back whichever primary
-#             stopped last
-#   PRIMARY   glm, uncensored, warmind, deepseek, trellis or deepseek-1214: make that one the
-#             primary (no-op if it already is)
+#   toggle    stock <-> uncensored on the engine that serves: GLM <-> uncensored (Hyperflare);
+#             refused on the DeepSeek primaries, which have no uncensored build; with nothing
+#             running, bring back whichever primary stopped last
+#   PRIMARY   glm, uncensored, deepseek or deepseek-1214: make that one the primary (no-op if it
+#             already is)
 #   status    what serves now, and what toggle would do
 #
 # Run anywhere: off desktop it re-runs itself there over ssh. Each engine keeps
@@ -40,15 +40,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GLM_CONTAINER="glm53-flash-hyperflare-tp2-v18"
 UNCENSORED_CONTAINER="glm53-flash-hyperflare-tp2-v18-uncensored"
-DS41_CONTAINER="ds41-1017-native"
-TRELLISMX_CONTAINER="ds41-flash-trellismx-tp2"
+DEEPSEEK_CONTAINER="ds41-1214-flash-trellismx-tp2"
 DS41_1214_CONTAINER="ds41-1214-native"
 # Every container that can be a primary; the catalog's other profiles are foreign to the switcher.
-PRIMARY_CONTAINERS=("$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DS41_CONTAINER" "$TRELLISMX_CONTAINER" "$DS41_1214_CONTAINER")
+PRIMARY_CONTAINERS=("$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DEEPSEEK_CONTAINER" "$DS41_1214_CONTAINER")
 # The Hyperflare primaries share one switcher; it serves the variant it is given.
 GLM_SWITCH="$SCRIPT_DIR/glm53/switch-glm53-hyperflare-tp2-v18.sh"
-DS41_RUN="$SCRIPT_DIR/deepseek/ds41-1017-native/run-ds41-1017-native.sh"
-TRELLISMX_SWITCH="$SCRIPT_DIR/deepseek/ds41-trellismx/switch-ds41-trellismx.sh"
+DEEPSEEK_SWITCH="$SCRIPT_DIR/deepseek/ds41-1214-trellismx/switch-ds41-1214-trellismx.sh"
 DS41_1214_RUN="$SCRIPT_DIR/deepseek/ds41-1214-native/run-ds41-1214-native.sh"
 SERVING_HOST="desktop"
 
@@ -59,9 +57,7 @@ primary_of_served() {
   case "$1" in
     glm-5.3-flash-hyperflare-tp2-v18) echo glm ;;
     glm-5.3-flash-hyperflare-tp2-v18-uncensored) echo uncensored ;;
-    warmind-1017-native) echo warmind ;;
-    deepseek-v4.1-flash-native) echo deepseek ;;
-    deepseek-v4.1-flash-trellismx-tp2) echo trellis ;;
+    deepseek-v4.1-flash-1214-trellismx-tp2) echo deepseek ;;
     deepseek-v4.1-flash-1214-native) echo deepseek-1214 ;;
     *) echo "" ;;
   esac
@@ -70,18 +66,16 @@ served_of_primary() {
   case "$1" in
     glm) echo glm-5.3-flash-hyperflare-tp2-v18 ;;
     uncensored) echo glm-5.3-flash-hyperflare-tp2-v18-uncensored ;;
-    warmind) echo warmind-1017-native ;;
-    deepseek) echo deepseek-v4.1-flash-native ;;
-    trellis) echo deepseek-v4.1-flash-trellismx-tp2 ;;
+    deepseek) echo deepseek-v4.1-flash-1214-trellismx-tp2 ;;
     deepseek-1214) echo deepseek-v4.1-flash-1214-native ;;
   esac
 }
 
 # Whether a name is a primary: the one list every decision below checks against.
-PRIMARY_NAMES="glm, uncensored, warmind, deepseek, trellis or deepseek-1214"
+PRIMARY_NAMES="glm, uncensored, deepseek or deepseek-1214"
 is_primary() {
   case "$1" in
-    glm | uncensored | warmind | deepseek | trellis | deepseek-1214) return 0 ;;
+    glm | uncensored | deepseek | deepseek-1214) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -96,15 +90,13 @@ variant_of_primary() {
 }
 
 # A primary's counterpart: the same model on the same engine, stock <-> uncensored (dealignai's
-# GLM builds, jcartu's WARMIND). Toggle's whole graph (operator choice, 2026-11-19). Empty
-# for trellis, whose engine serves no uncensored build (WARMIND exists only for ds4-native), for
-# deepseek-1214, which has none (WARMIND is a 1017 derivative), and for what is not a primary.
+# GLM builds). Toggle's whole graph (operator choice, 2026-11-19; WARMIND's pair retired with
+# 1017 on 2026-12-16). Empty for both DeepSeek primaries, which have no uncensored build, and
+# for what is not a primary.
 counterpart_of() {
   case "$1" in
     glm) echo uncensored ;;
     uncensored) echo glm ;;
-    deepseek) echo warmind ;;
-    warmind) echo deepseek ;;
   esac
 }
 
@@ -187,38 +179,26 @@ read_active() {
   echo none
 }
 
-# The primary a container serves (or last served), from the served-model label
-# its launcher sets; empty when the label is missing or names no primary.
-labelled_primary() {
-  primary_of_served "$(container_label "$1" ai.peterstorm.inference.served-model)"
-}
-
-# The primary a primary container serves: fixed for a Hyperflare or Flare container and for
-# 1214's ds4-native one, and for 1017's ds4-native one the weights its launcher labelled it
-# with (empty when the label is missing or names no primary).
+# The primary a primary container serves: one fixed primary per container.
 primary_of_container() {
   case "$1" in
     "$GLM_CONTAINER") echo glm ;;
     "$UNCENSORED_CONTAINER") echo uncensored ;;
-    "$DS41_CONTAINER") labelled_primary "$1" ;;
-    "$TRELLISMX_CONTAINER") echo trellis ;;
+    "$DEEPSEEK_CONTAINER") echo deepseek ;;
     "$DS41_1214_CONTAINER") echo deepseek-1214 ;;
   esac
 }
 
 # LAST: of the primary containers that exist, the one that stopped most recently
-# (RFC 3339 UTC timestamps sort lexically); a 1017 ds4-native stop counts as the
-# weights it last served, its launcher's default (WARMIND) when the label is missing or
-# names no primary.
+# (RFC 3339 UTC timestamps sort lexically).
 read_last() {
-  local container stopped_at primary newest="" newest_at="0001-01-01T00:00:00Z"
+  local container stopped_at newest="" newest_at="0001-01-01T00:00:00Z"
   for container in "${PRIMARY_CONTAINERS[@]}"; do
     stopped_at="$(finished_at "$container")"
     if [[ "$stopped_at" > "$newest_at" ]]; then newest="$container"; newest_at="$stopped_at"; fi
   done
   [ -n "$newest" ] || { echo none; return; }
-  primary="$(primary_of_container "$newest")"
-  echo "${primary:-warmind}"
+  primary_of_container "$newest"
 }
 
 # Returns 1 (does not exit) so the rollback path can still run after a timeout.
@@ -252,20 +232,21 @@ wait_for_free_gpus() {
 HYPERFLARE_PREFILL=pipelined
 HYPERFLARE_PCIE_PERF_CHECK=bypass
 
-# TrellisMX serves at its launcher's defaults (8 slots, disk Engram tables, 32G row cache, 16G
-# prefix cache, balanced scheduler, the package on nvme2), with the same PCIe bypass as
+# deepseek (1214's TrellisMX on Flare) serves at its launcher's defaults (8 slots, disk Engram
+# tables, 32G row cache, 16G prefix cache, balanced scheduler, the package's own dataset), with
+# the same PCIe bypass as
 # Hyperflare: its knobs are cleared, so none inherited from the caller's environment can
-# change what the primary is. The switcher gates, quiesces, accepts and rolls back by itself.
+# change what the primary is (TRELLISMX_PROFILE included, though the 1214 switch sets its own).
+# The switcher gates, quiesces, accepts and rolls back by itself.
 TRELLISMX_ENV=(-u MAX_CONCURRENCY -u EMBEDDING_TABLES -u ROW_CACHE -u PREFIX_CACHE -u SCHEDULER -u TRELLISMX_ROOT
-  "PCIE_PERF_CHECK=$HYPERFLARE_PCIE_PERF_CHECK")
+  -u TRELLISMX_PROFILE "PCIE_PERF_CHECK=$HYPERFLARE_PCIE_PERF_CHECK")
 
 stop_primary() {
   case "$1" in
     glm | uncensored)
       VARIANT="$(variant_of_primary "$1")" PREFILL="$HYPERFLARE_PREFILL" PCIE_PERF_CHECK="$HYPERFLARE_PCIE_PERF_CHECK" \
         "$GLM_SWITCH" stop ;;
-    warmind | deepseek) "$DS41_RUN" --stop ;;
-    trellis) env "${TRELLISMX_ENV[@]}" "$TRELLISMX_SWITCH" stop ;;
+    deepseek) env "${TRELLISMX_ENV[@]}" "$DEEPSEEK_SWITCH" stop ;;
     deepseek-1214) "$DS41_1214_RUN" --stop ;;
     none) ;;
   esac
@@ -279,8 +260,7 @@ start_primary() {
     glm | uncensored)
       VARIANT="$(variant_of_primary "$1")" PREFILL="$HYPERFLARE_PREFILL" PCIE_PERF_CHECK="$HYPERFLARE_PCIE_PERF_CHECK" \
         "$GLM_SWITCH" start ;;
-    warmind | deepseek) WEIGHTS="$1" "$DS41_RUN" --launch ;;
-    trellis) env "${TRELLISMX_ENV[@]}" "$TRELLISMX_SWITCH" start ;;
+    deepseek) env "${TRELLISMX_ENV[@]}" "$DEEPSEEK_SWITCH" start ;;
     # 1214's launcher serves DeepSeek's release only, so it takes no WEIGHTS.
     deepseek-1214) "$DS41_1214_RUN" --launch ;;
   esac
@@ -302,7 +282,7 @@ report() {
 switch_to() {
   local target="$1" active="$2"
   case "$target" in
-    glm | uncensored | trellis)
+    glm | uncensored | deepseek)
       # The Hyperflare and TrellisMX switchers gate, quiesce, accept and roll back by themselves.
       start_primary "$target" || return 1
       report "$target" || return 1

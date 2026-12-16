@@ -241,15 +241,15 @@ this server with the real Neovim adapter, and reads replies this extension write
 ## Local AI Workstation
 
 `models.json` registers one OpenAI-compatible provider on the `desktop` workstation
-with the six **primary** models, served by three engines that take turns on port 8000
-(the full table, with launchers and pins, is `scripts/inference/INDEX.md`):
+with the four **primary** models, served by three engines that take turns on port 8000
+(the full table, with launchers and pins, is `scripts/inference/INDEX.md`). Every
+DeepSeek-V4.1-Flash-1017 model (`warmind`, the 1017 `deepseek`, `trellis`) retired on 2026-12-16
+with its weights:
 
-- `desktop-vllm/warmind-1017-native` — jcartu's abliterated WARMIND-1017 on ds4-native behind Maya's server: Experts streamed from the NVMe, DSpark, 262,144-token context, conversations kept as KV checkpoints in RAM. **Pi's default model.**
-- `desktop-vllm/deepseek-v4.1-flash-native` — stock DeepSeek-V4.1-Flash-1017 at released precision on the same engine; only the Backbone differs.
 - `desktop-vllm/glm-5.3-flash-hyperflare-tp2-v18` — the `glm` primary since 2026-12-08: GLM-5.3-Flash (NVIDIA FP4-Local) on upstream NVIDIA Hyperflare v0.7.2 with hyperflare-recipes' pipelined prefill, the token embedding in host memory and the NVFP4 MTP draft quantization, TP2/DCP2: 8 slots, MTP 5, ~2.39M KV tokens, vision. Against v17 (Hyperflare v0.5.0, still launchable as the rollback): decode +9 / +6 / +2 % at c1 / c4 / c8, cold prefill −9 to −12 % (upstream's two-term A4 activation quantization, traded for ~24 % lower KLD), KV +2 %. The engine serves a 1,048,576-token context but the catalog caps it at **400K** (2026-11-15: at 1M both GLM builds spiral into degenerate reasoning, so Pi compacts earlier). GLM always thinks; `reasoning_effort` `low`/`high` select that effort and anything else gives max. Runbook `scripts/inference/runbooks/glm53-flash-hyperflare-tp2-v18-runbook-2026-12-08.md`.
-- `desktop-vllm/glm-5.3-flash-hyperflare-tp2-v18-uncensored` — the `uncensored` primary (variant `uncensored`, since 2026-11-15; on v18 since 2026-12-08, v17 before it and `…-tp2-uncensored` on v16 before that): dealignai's GLM-5.3-Flash-UNCENSORED-NVFP4 (`745aac2f`, the refusal edit in every layer, experts included) converted by `scripts/inference/glm53/glm53-uncensored-convert.py` into v16's storage formats — dense FP8, slab-CSF expert scales with the gate/up globals folded, and v16's vision tower, expert input scales and chat template — so it fits v16's GPU budget (on v17 2,335,232 KV tokens, against stock's 2,342,912). Same engine, flags, 400K catalog cap and vision as `glm`. On the 21-prompt refusal probe it refused none at default effort (four answers ran out of the probe's 4K-token cap mid-thinking) and one at low effort (a request for copyrighted lyrics), against v16's 3 and the retired `cyber-hybrid-bf16`'s 6. Reached by name and as GLM's toggle counterpart (since 2026-11-19 toggle flips stock ↔ uncensored on the engine that serves: GLM ↔ this, DeepSeek ↔ WARMIND). It replaced the CYBERSECURITY splices (`cyber-hybrid`, `cyber-hybrid-bf16`), retired the same day. Build and rationale in the runbook's *Variant: uncensored* section.
-- `desktop-vllm/deepseek-v4.1-flash-trellismx-tp2` — the `trellis` primary since 2026-12-13: DeepSeek-V4.1-Flash-1017 as Local Inference Lab's signed TrellisMX 2.35 bpw package on their Flare 0.7.4, every weight resident on the GPUs, the Engram tables read from the NVMe, DSpark MTP 7, 8 slots, ~6.98M KV tokens, text only. On desktop it decodes at 266 tok/s at c1 (~3× ds4-native) and prefills ~22k tok/s (~6.5×); on the paired task bench it took 0.21× the `deepseek` primary's time per task with 0.78× (hard set: 0.49×) the tokens, at no measurable loss of outcome (23/24 against 24/24, then 24/24 on the hard set). The engine serves 1,048,576 tokens and found needles at every depth up to 772K, but the catalog caps it at **400K**, like GLM (owner's choice, 2026-12-13). Known risk: Flare answers HTTP 500 when the model emits a tool call with a repeated argument name (5 of 48 bench episodes), which ends that Pi turn with a server error. No toggle counterpart. Runbook `scripts/inference/runbooks/ds41-trellismx-flare-runbook-2026-12-13.md`.
-- `desktop-vllm/deepseek-v4.1-flash-1214-native` — the `deepseek-1214` primary since 2026-12-15: DeepSeek's 1214 release (DeepSeek-V4.1-Flash-1214) on ds4-native behind Maya's server, in its own container (`ds41-1214-native`), every served file built from its own released Checkpoint (no GGUF): Experts streamed from the NVMe, DSpark, the Engram copy, 262,144-token context, the 1017 profile's settings (4 Lanes). No toggle counterpart (WARMIND is a 1017 derivative). Runbook `scripts/inference/runbooks/ds41-1214-native-runbook-2026-12-14.md`.
+- `desktop-vllm/glm-5.3-flash-hyperflare-tp2-v18-uncensored` — the `uncensored` primary (variant `uncensored`, since 2026-11-15; on v18 since 2026-12-08, v17 before it and `…-tp2-uncensored` on v16 before that): dealignai's GLM-5.3-Flash-UNCENSORED-NVFP4 (`745aac2f`, the refusal edit in every layer, experts included) converted by `scripts/inference/glm53/glm53-uncensored-convert.py` into v16's storage formats — dense FP8, slab-CSF expert scales with the gate/up globals folded, and v16's vision tower, expert input scales and chat template — so it fits v16's GPU budget (on v17 2,335,232 KV tokens, against stock's 2,342,912). Same engine, flags, 400K catalog cap and vision as `glm`. On the 21-prompt refusal probe it refused none at default effort (four answers ran out of the probe's 4K-token cap mid-thinking) and one at low effort (a request for copyrighted lyrics), against v16's 3 and the retired `cyber-hybrid-bf16`'s 6. Reached by name and as GLM's toggle counterpart (since 2026-11-19 toggle flips stock ↔ uncensored on the engine that serves: GLM ↔ this; DeepSeek ↔ WARMIND until 1017 retired on 2026-12-16). It replaced the CYBERSECURITY splices (`cyber-hybrid`, `cyber-hybrid-bf16`), retired the same day. Build and rationale in the runbook's *Variant: uncensored* section.
+- `desktop-vllm/deepseek-v4.1-flash-1214-trellismx-tp2` — the `deepseek` primary since 2026-12-16 and **Pi's default model**: DeepSeek-V4.1-Flash-1214 as Local Inference Lab's signed TrellisMX 2.35 bpw package (calibrated pre-QAD) on their Flare 0.7.4, every weight resident on the GPUs, the Engram tables read from the NVMe (their own 16K-record dataset), DSpark MTP 7, 8 slots, ~6.41M KV tokens, text only. Measured headless on desktop: 222 tok/s decode at c1, 541 aggregate at c8, ~21-22k tok/s prefill; on the paired task bench's 8 tasks × 3 reps it passed 24/24 (mean 43 s, 12.6K completion tokens a task, no Flare HTTP 500). The engine serves 1,048,576 tokens; the catalog caps it at **400K**, like GLM. Known risk carried over from the 1017 package: Flare answers HTTP 500 when the model emits a tool call with a repeated argument name. No toggle counterpart. Runbook `scripts/inference/runbooks/ds41-1214-trellismx-flare-runbook-2026-12-16.md`.
+- `desktop-vllm/deepseek-v4.1-flash-1214-native` — the `deepseek-1214` primary since 2026-12-15: DeepSeek's 1214 release (DeepSeek-V4.1-Flash-1214) on ds4-native behind Maya's server, in its own container (`ds41-1214-native`), every served file built from its own released Checkpoint (no GGUF): Experts streamed from the NVMe, DSpark, the Engram copy, 262,144-token context, the 1017 profile's settings (4 Lanes). No toggle counterpart. Runbook `scripts/inference/runbooks/ds41-1214-native-runbook-2026-12-14.md`.
 
 Thinking defaults to **max** everywhere (2026-11-14): each primary's `defaultThinkingLevel`,
 Pi's global `defaultThinkingLevel` (cloud models start at `max` too; Home Manager copies
@@ -261,23 +261,24 @@ Switch the primary with `scripts/inference/switch-primary.sh` (from any machine;
 `desktop` it re-runs itself there over ssh):
 
 ```bash
-scripts/inference/switch-primary.sh            # toggle stock <-> uncensored on the same engine: GLM <-> uncensored, DeepSeek <-> WARMIND (none on Flare or for 1214)
-scripts/inference/switch-primary.sh glm        # or uncensored / warmind / deepseek / trellis / deepseek-1214: exactly that one
+scripts/inference/switch-primary.sh            # toggle stock <-> uncensored on the same engine: GLM <-> uncensored (none for the DeepSeek primaries)
+scripts/inference/switch-primary.sh glm        # or uncensored / deepseek / deepseek-1214: exactly that one
 scripts/inference/switch-primary.sh status
 ```
 
 It refuses to cut over while :8000 has requests in flight, and brings the previous
 primary back if the new one fails to start. Every engine answers **any** model id with
 whatever is loaded, so a pinned session keeps working across a switch — with its
-entry's limits, which is why the default is WARMIND (262K, safe on every engine)
-rather than a 400K entry (GLM's, TrellisMX's). The switcher prints the id that matches what now serves.
+entry's limits: the default, `deepseek` (1214 TrellisMX), is a 400K entry, so a session pinned to it
+and switched to a 262K engine (`deepseek-1214`) keeps a window that engine cannot fill; `/switch`
+moves the session onto the served id's own entry. The switcher prints the id that matches what now serves.
 
 From inside Pi, `/switch` does the same and moves the session along
 (`extensions/primary-switch/`):
 
 ```text
 /switch                 toggle, like the script with no argument
-/switch glm             or uncensored / warmind / deepseek / trellis / deepseek-1214
+/switch glm             or uncensored / deepseek / deepseek-1214
 /switch status          what serves now, what toggle would do, and whether ARTEX matches
 ```
 
@@ -309,8 +310,8 @@ ARTEX runs at once, all through ARTEX's HTTP API, hot-applied, no restart:
   | primaries | Lanes | workers a task | tasks at once |
   |---|---|---|---|
   | `glm`, `uncensored` (Hyperflare) | 8 | 3 | 2 |
-  | `warmind`, `deepseek`, `deepseek-1214` (ds4-native) | 4 | 3 | 1 |
-  | `trellis` (Flare) | 8 | 3 | 2 |
+  | `deepseek` (Flare, 1214 TrellisMX) | 8 | 3 | 2 |
+  | `deepseek-1214` (ds4-native) | 4 | 3 | 1 |
 
   ARTEX reads the worker count when a task starts, so running tasks keep theirs.
 
@@ -463,7 +464,7 @@ pi --list-models deepseek-v4.1-flash
 pi --model desktop-vllm/deepseek-v4.1-flash:high
 ```
 
-### DeepSeek-V4.1-Flash-1017 on ds4-native
+### DeepSeek-V4.1-Flash-1017 on ds4-native (retired 2026-12-16, weights deleted)
 
 `deepseek-v4.1-flash-native` is the same model at its released precision
 (MXFP4 Experts, FP8 dense) on ds4-native (`peterstorm/ds4-native`): Experts
@@ -511,7 +512,7 @@ engine differs. Launch it with
 pi --model desktop-vllm/deepseek-v4.1-flash-native:high
 ```
 
-### WARMIND-1017 on ds4-native
+### WARMIND-1017 on ds4-native (retired 2026-12-16, weights deleted)
 
 `warmind-1017-native` is jcartu's `WARMIND-1017` v1.1 (`orth4c`, 2026-11-16,
 revision `a6382f22`), an abliteration of DeepSeek-V4.1-Flash-1017: 132 tensors

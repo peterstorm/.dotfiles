@@ -22,18 +22,20 @@ import {
 
 const GLM = "glm-5.3-flash-hyperflare-tp2-v18";
 const UNCENSORED = "glm-5.3-flash-hyperflare-tp2-v18-uncensored";
-const WARMIND = "warmind-1017-native";
+const DEEPSEEK = "deepseek-v4.1-flash-1214-trellismx-tp2";
 /** Every primary's served id; the Record type makes a new primary a compile error until it is listed. */
 const SERVED: Readonly<Record<Primary, string>> = {
 	glm: GLM,
 	uncensored: UNCENSORED,
-	warmind: WARMIND,
-	deepseek: "deepseek-v4.1-flash-native",
-	trellis: "deepseek-v4.1-flash-trellismx-tp2",
+	deepseek: DEEPSEEK,
 	"deepseek-1214": "deepseek-v4.1-flash-1214-native",
 };
-/** The GLM-5.3 full primaries, retired on 2026-12-08: no word, report or status line may name one again. */
-const RETIRED = ["glm-native", "uncensored-native", "cyber-native"] as const;
+/**
+ * Retired primaries: no word, report or status line may name one again. The GLM-5.3 full
+ * primaries (2026-12-08) and every 1017 primary (2026-12-16: WARMIND, and `trellis`, whose 1214
+ * TrellisMX successor is now `deepseek`).
+ */
+const RETIRED = ["glm-native", "uncensored-native", "cyber-native", "warmind", "trellis"] as const;
 const SCRIPT = join(import.meta.dir, "../../../scripts/inference/switch-primary.sh");
 const CATALOG = join(import.meta.dir, "../../models.json");
 
@@ -52,7 +54,7 @@ function catalogModelIds(): readonly string[] {
 }
 
 const reportOf = (primary: string, served: string, extra = ""): string =>
-	`switching: warmind -> ${primary}\nPRIMARY: ${primary} (${served} on :8000)\npi:      pi --model desktop-vllm/${served}\n${extra}`;
+	`switching: deepseek-1214 -> ${primary}\nPRIMARY: ${primary} (${served} on :8000)\npi:      pi --model desktop-vllm/${served}\n${extra}`;
 
 /** What the fake ARTEX port answers unless a test says otherwise. */
 const ARTEX_SYNCED: ArtexSync = { kind: "skipped", reason: "fake ARTEX" };
@@ -116,7 +118,7 @@ describe("parsing the /switch request", () => {
 	});
 
 	it("refuses unknown words and extra arguments with the usage", () => {
-		for (const args of ["qwen", "glm warmind", "--force", "stop", ...RETIRED]) {
+		for (const args of ["qwen", "glm deepseek", "--force", "stop", ...RETIRED]) {
 			const parsed = parseSwitchRequest(args);
 			expect(parsed.ok).toBe(false);
 			if (!parsed.ok) expect(parsed.error).toContain("usage: /switch");
@@ -129,8 +131,9 @@ describe("parsing the /switch request", () => {
 		expect(switchCompletions("u").map((item) => item.value)).toEqual(["uncensored"]);
 		expect(switchCompletions("d").map((item) => item.value)).toEqual(["deepseek", "deepseek-1214"]);
 		expect(switchCompletions("deepseek-").map((item) => item.value)).toEqual(["deepseek-1214"]);
-		expect(switchCompletions("t").map((item) => item.value)).toEqual(["toggle", "trellis"]);
-		expect(switchCompletions("tr").map((item) => item.value)).toEqual(["trellis"]);
+		expect(switchCompletions("t").map((item) => item.value)).toEqual(["toggle"]);
+		expect(switchCompletions("tr")).toEqual([]);
+		expect(switchCompletions("w")).toEqual([]);
 		expect(switchCompletions("glm-")).toEqual([]);
 		expect(switchCompletions("c")).toEqual([]);
 		expect(switchCompletions("x")).toEqual([]);
@@ -144,14 +147,14 @@ describe("parsing the switch-primary.sh report", () => {
 			ok: true,
 			value: { primary: "glm", servedId: GLM, unchanged: false },
 		});
-		expect(parseSwitchReport(reportOf("warmind", WARMIND, "(already the primary; nothing to do)\n"))).toEqual({
+		expect(parseSwitchReport(reportOf("deepseek", DEEPSEEK, "(already the primary; nothing to do)\n"))).toEqual({
 			ok: true,
-			value: { primary: "warmind", servedId: WARMIND, unchanged: true },
+			value: { primary: "deepseek", servedId: DEEPSEEK, unchanged: true },
 		});
 	});
 
 	it("refuses output without the report line", () => {
-		expect(parseSwitchReport("switching: glm -> warmind\n").ok).toBe(false);
+		expect(parseSwitchReport("switching: glm -> deepseek\n").ok).toBe(false);
 		expect(parseSwitchReport("PRIMARY: glm\n").ok).toBe(false);
 	});
 
@@ -219,7 +222,7 @@ describe("parsing the switch-primary.sh report", () => {
 
 	it("keeps the meaningful tail of a failure and drops ssh banners", () => {
 		const stderr = "** WARNING: connection is not using a post-quantum key exchange algorithm.\nerror: :8000 is busy (2 in flight)\n";
-		expect(failureTail("switching: glm -> warmind\n", stderr)).toBe("error: :8000 is busy (2 in flight)");
+		expect(failureTail("switching: glm -> deepseek\n", stderr)).toBe("error: :8000 is busy (2 in flight)");
 		expect(failureTail("only stdout\n", "")).toBe("only stdout");
 		expect(failureTail("", "")).toBe("no output");
 		expect(failureTail("", Array.from({ length: 10 }, (_, i) => `line ${i}`).join("\n"), 3)).toBe("line 7\nline 8\nline 9");
@@ -229,7 +232,7 @@ describe("parsing the switch-primary.sh report", () => {
 describe("judging one probe", () => {
 	it("is served only when the provider serves exactly the reported id", () => {
 		expect(observe(GLM, { ok: true, value: GLM })).toEqual({ kind: "served" });
-		expect(observe(GLM, { ok: true, value: WARMIND })).toEqual({ kind: "pending", detail: `still serving ${WARMIND}` });
+		expect(observe(GLM, { ok: true, value: DEEPSEEK })).toEqual({ kind: "pending", detail: `still serving ${DEEPSEEK}` });
 		expect(observe(GLM, { ok: false, error: "cannot reach desktop-vllm: ECONNREFUSED" })).toEqual({
 			kind: "pending",
 			detail: "cannot reach desktop-vllm: ECONNREFUSED",
@@ -242,7 +245,7 @@ describe("running a switch", () => {
 		const { ports, calls } = fakePorts({
 			probes: [
 				{ ok: false, error: "cannot reach desktop-vllm: ECONNREFUSED" },
-				{ ok: true, value: WARMIND },
+				{ ok: true, value: DEEPSEEK },
 				{ ok: true, value: GLM },
 			],
 		});
@@ -255,7 +258,7 @@ describe("running a switch", () => {
 		expect(calls.order).toEqual(["select", "artex:apply"]);
 		expect(calls.artex).toEqual([["glm", GLM, "apply"]]);
 		expect(calls.progress.at(-1)).toBeUndefined();
-		expect(calls.progress).toContain(`waiting for ${GLM}: still serving ${WARMIND}`);
+		expect(calls.progress).toContain(`waiting for ${GLM}: still serving ${DEEPSEEK}`);
 	});
 
 	it("waits for uncensored's own id while the other Hyperflare primary still serves", async () => {
@@ -276,14 +279,14 @@ describe("running a switch", () => {
 
 	it("still moves the session onto the primary when it already serves", async () => {
 		const { ports, calls } = fakePorts({
-			run: { code: 0, stdout: reportOf("warmind", WARMIND, "(already the primary; nothing to do)\n"), stderr: "", killed: false },
-			probes: [{ ok: true, value: WARMIND }],
+			run: { code: 0, stdout: reportOf("deepseek", DEEPSEEK, "(already the primary; nothing to do)\n"), stderr: "", killed: false },
+			probes: [{ ok: true, value: DEEPSEEK }],
 		});
-		const outcome = await runPrimarySwitch("warmind", ports, timing);
-		expect(outcome).toEqual({ kind: "switched", primary: "warmind", model: `desktop-vllm/${WARMIND}`, unchanged: true, waitedMs: 0, artex: ARTEX_SYNCED });
-		expect(calls.selected).toEqual([WARMIND]);
+		const outcome = await runPrimarySwitch("deepseek", ports, timing);
+		expect(outcome).toEqual({ kind: "switched", primary: "deepseek", model: `desktop-vllm/${DEEPSEEK}`, unchanged: true, waitedMs: 0, artex: ARTEX_SYNCED });
+		expect(calls.selected).toEqual([DEEPSEEK]);
 		// A no-op switch still re-syncs ARTEX: `/switch <current>` is how to repair it.
-		expect(calls.artex).toEqual([["warmind", WARMIND, "apply"]]);
+		expect(calls.artex).toEqual([["deepseek", DEEPSEEK, "apply"]]);
 	});
 
 	it("succeeds when ARTEX fails, and carries ARTEX's failure beside it", async () => {
@@ -295,12 +298,12 @@ describe("running a switch", () => {
 
 	it("reports status, checking ARTEX against the active primary without touching the session model", async () => {
 		const { ports, calls } = fakePorts({
-			run: { code: 0, stdout: "active:     glm (glm-5.3)\nlast:       warmind\ntoggle ->   start:uncensored\n", stderr: "", killed: false },
+			run: { code: 0, stdout: "active:     glm (glm-5.3)\nlast:       deepseek\ntoggle ->   start:uncensored\n", stderr: "", killed: false },
 		});
 		const outcome = await runPrimarySwitch("status", ports, timing);
 		expect(outcome).toEqual({
 			kind: "status",
-			text: "active:     glm (glm-5.3)\nlast:       warmind\ntoggle ->   start:uncensored",
+			text: "active:     glm (glm-5.3)\nlast:       deepseek\ntoggle ->   start:uncensored",
 			artex: ARTEX_SYNCED,
 		});
 		expect(calls.probes).toBe(0);
@@ -329,13 +332,13 @@ describe("running a switch", () => {
 
 	it("stops at a failed script with its reason, leaving the session model alone", async () => {
 		const { ports, calls } = fakePorts({
-			run: { code: 1, stdout: "switching: glm -> warmind\n", stderr: "error: warmind failed to start; restoring glm\n", killed: false },
+			run: { code: 1, stdout: "switching: glm -> deepseek-1214\n", stderr: "error: deepseek-1214 failed to start; restoring glm\n", killed: false },
 		});
-		const outcome = await runPrimarySwitch("warmind", ports, timing);
+		const outcome = await runPrimarySwitch("deepseek-1214", ports, timing);
 		expect(outcome).toEqual({
 			kind: "failed",
 			stage: "script",
-			message: "switch-primary.sh exited 1:\nerror: warmind failed to start; restoring glm",
+			message: "switch-primary.sh exited 1:\nerror: deepseek-1214 failed to start; restoring glm",
 		});
 		expect(calls.probes).toBe(0);
 		expect(calls.selected).toEqual([]);
@@ -356,12 +359,12 @@ describe("running a switch", () => {
 	});
 
 	it("gives up when the reported model is never served, and does not select it", async () => {
-		const { ports, calls } = fakePorts({ probes: [{ ok: true, value: WARMIND }] });
+		const { ports, calls } = fakePorts({ probes: [{ ok: true, value: DEEPSEEK }] });
 		const outcome = await runPrimarySwitch("glm", ports, timing);
 		expect(outcome).toEqual({
 			kind: "failed",
 			stage: "serve",
-			message: `${GLM} was not served within 30 s (still serving ${WARMIND})`,
+			message: `${GLM} was not served within 30 s (still serving ${DEEPSEEK})`,
 		});
 		expect(calls.probes).toBe(11);
 		expect(calls.selected).toEqual([]);
@@ -377,7 +380,7 @@ describe("running a switch", () => {
 		const failing = [
 			fakePorts({ run: { code: 1, stdout: "", stderr: "error: busy\n", killed: false } }),
 			fakePorts({ run: { code: 0, stdout: "something else\n", stderr: "", killed: false } }),
-			fakePorts({ probes: [{ ok: true, value: WARMIND }] }),
+			fakePorts({ probes: [{ ok: true, value: DEEPSEEK }] }),
 			fakePorts({ select: { ok: false, error: "no credentials for desktop-vllm" } }),
 		];
 		for (const { ports, calls } of failing) {

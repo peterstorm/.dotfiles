@@ -1,7 +1,7 @@
 {
   "lastChangelogVersion": "0.83.0",
   "defaultProvider": "desktop-vllm",
-  "defaultModel": "warmind-1017-native",
+  "defaultModel": "deepseek-v4.1-flash-1214-trellismx-tp2",
   "packages": [
     { "source": "../../dev/claude-plugins/loom", "extensions": [] },
     "git:github.com/peterstorm/pi-goal@v0.1.0",

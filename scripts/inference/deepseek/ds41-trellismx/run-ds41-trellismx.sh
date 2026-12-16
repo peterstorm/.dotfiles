@@ -44,15 +44,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../../shared/inference-api-key.sh"
 # shellcheck source=scripts/inference/shared/inference-profile-catalog.sh
 source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
-# shellcheck source=scripts/inference/deepseek/ds41-trellismx/pins.sh
-source "$SCRIPT_DIR/pins.sh"
+# The package's pins: 1017's by default, 1214's under TRELLISMX_PROFILE=1214 (select-pins.sh;
+# deepseek/ds41-1214-trellismx/run-ds41-1214-trellismx.sh sets it).
+# shellcheck source=scripts/inference/deepseek/ds41-trellismx/select-pins.sh
+source "$SCRIPT_DIR/select-pins.sh"
 # shellcheck source=scripts/inference/glm53/hyperflare-workstation.sh
 source "$SCRIPT_DIR/../../glm53/hyperflare-workstation.sh"
 
 ROOT="${TRELLISMX_ROOT:-$TRELLISMX_DEFAULT_ROOT}"
 PKG="$ROOT/package"
 FLARE_HOME="$ROOT/flare-home"
-MANIFEST_FILE="$SCRIPT_DIR/package.manifest"
+MANIFEST_FILE="$TRELLISMX_PINS_DIR/package.manifest"
 MODE="${1:---launch}"
 
 case "$MODE" in
@@ -88,7 +90,7 @@ mismatch="$(trellismx_image_matches_pins "$labels")" || { echo "error: image $TR
 # its pinned sizes now (145 stats, not a re-hash: --verify re-hashes).
 [ ! -L "$ROOT" ] && [ ! -L "$PKG" ] || { echo "error: $ROOT and $PKG must not be symbolic links" >&2; exit 1; }
 grep -Fxq "$TRELLISMX_REPO@$TRELLISMX_REVISION" "$PKG/.download-complete" 2>/dev/null || {
-  echo "error: no verified package at $PKG; run scripts/inference/deepseek/ds41-trellismx/download-ds41-trellismx.sh --wait" >&2
+  echo "error: no verified $TRELLISMX_REPO@$TRELLISMX_REVISION at $PKG; run the downloader in $TRELLISMX_PINS_DIR with --wait" >&2
   exit 1
 }
 [ "$(sha256sum "$MANIFEST_FILE" | cut -d' ' -f1)" = "$TRELLISMX_MANIFEST_SHA256" ] || {
@@ -144,7 +146,7 @@ FLARE_ARGS=(
 )
 
 if [ "$MODE" = --preflight ]; then
-  echo "DeepSeek-V4.1-Flash TrellisMX Flare TP2 preflight: PASS (image $TRELLISMX_IMAGE, package $PKG, container $TRELLISMX_CONTAINER)"
+  echo "DeepSeek-V4.1-Flash-$TRELLISMX_PROFILE TrellisMX Flare TP2 preflight: PASS (image $TRELLISMX_IMAGE, package $PKG, container $TRELLISMX_CONTAINER)"
   echo "Launch: flare ${FLARE_ARGS[*]}"
   exit 0
 fi
@@ -189,8 +191,8 @@ docker run -d --init \
   "$TRELLISMX_IMAGE" \
   "${FLARE_ARGS[@]}"
 
-printf "Started DeepSeek-V4.1-Flash TrellisMX Flare TP2 profile '%s' (%s slots, %s tables, row cache %s, prefix cache %s). Follow: docker logs -f %s\n" \
-  "$TRELLISMX_CONTAINER" "$MAX_CONCURRENCY" "$EMBEDDING_TABLES" "$ROW_CACHE" "$PREFIX_CACHE" "$TRELLISMX_CONTAINER"
+printf "Started DeepSeek-V4.1-Flash-%s TrellisMX Flare TP2 profile '%s' (%s slots, %s tables, row cache %s, prefix cache %s). Follow: docker logs -f %s\n" \
+  "$TRELLISMX_PROFILE" "$TRELLISMX_CONTAINER" "$MAX_CONCURRENCY" "$EMBEDDING_TABLES" "$ROW_CACHE" "$PREFIX_CACHE" "$TRELLISMX_CONTAINER"
 printf "API key: %s (send as 'Authorization: Bearer <key>')\n" "$KEYFILE"
 printf '%s\n' "Served model id: $TRELLISMX_SERVED."
 printf '%s\n' 'Metrics: :8000/metrics (raw flare_*) and the model-labelled bridge on :8011.'
