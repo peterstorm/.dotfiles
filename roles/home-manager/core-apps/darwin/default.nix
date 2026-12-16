@@ -32,6 +32,11 @@ in
     # Personal access token for the company Jira/Confluence, for
     # reading the second-brands Confluence spaces from this machine.
     (util.sops.userSecret "jira-pat" "jira.yaml" "pat")
+    # Classic PAT of peterstorm-oi-flex with ONLY the read:packages scope (GitHub
+    # Packages' Maven registry takes no fine-grained tokens). It can download
+    # oister-flexii packages and nothing else: git and gh keep using the gh
+    # keychain token, and publishing happens in CI with CI's own token.
+    (util.sops.userSecret "maven-github-packages-token" "maven.yaml" "github_packages_token")
   ]
   # Every ssh host has its own Access token (terraform local.ssh_hosts): a leaked
   # or rotated vLLM token, or another host's, must not open a path to this sshd.
@@ -77,6 +82,22 @@ in
     (util.sops.configTemplate "vllm-env" ''
       export OPENAI_API_KEY='${config.sops.placeholder."vllm-api-key"}'
       export OPENAI_BASE_URL='http://localhost:8000/v1'
+    '')
+    # Maven user settings, linked to ~/.m2/settings.xml below. Server id "github"
+    # matches every project's <repository><id>github</id>, so plain mvn, ./mvnw,
+    # IDEs and Loom checks resolve oister-flexii packages with no env vars.
+    (util.sops.configTemplate "maven-settings" ''
+      <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+                xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
+        <servers>
+          <server>
+            <id>github</id>
+            <username>peterstorm-oi-flex</username>
+            <password>${config.sops.placeholder."maven-github-packages-token"}</password>
+          </server>
+        </servers>
+      </settings>
     '')
   ]
   ++ map (host: util.sops.envTemplate "cf-access-ssh-${host}-env" {
@@ -151,6 +172,25 @@ in
     # Fix: sops-nix launchd agent needs /usr/bin in PATH for getconf
     launchd.agents.sops-nix.config.EnvironmentVariables.PATH = lib.mkForce "/usr/bin:/bin:/usr/sbin:/sbin";
 
+    # ~/.m2/settings.xml is the sops-rendered maven-settings template (0400,
+    # read:packages PAT only), linked out of the store so the token never lands
+    # in /nix/store.
+    home.file.".m2/settings.xml".source =
+      config.lib.file.mkOutOfStoreSymlink config.sops.templates."maven-settings".path;
+
+    # A hand-written ~/.m2/settings.xml (regular file, not our link) predates
+    # this and held the full repo/workflow gh token in plaintext. Delete it
+    # before the link check: hm-apply's HOME_MANAGER_BACKUP_EXT would otherwise
+    # keep a copy as settings.xml.hm-bak. A no-op once the link is in place.
+    home.activation.removeLegacyMavenSettings =
+      lib.hm.dag.entryBefore [ "checkLinkTargets" ] ''
+        legacy="$HOME/.m2/settings.xml"
+        if [ -f "$legacy" ] && [ ! -L "$legacy" ]; then
+          $DRY_RUN_CMD rm -f "$legacy"
+          echo "maven: removed legacy plaintext $legacy"
+        fi
+      '';
+
     home.packages = with pkgs;[
       wget
       openshift
@@ -223,11 +263,17 @@ in
         source ${config.sops.templates."db-env".path}
         source ${config.sops.templates."vllm-env".path}
 
-        # GitHub credentials for Maven/GitHub Packages authentication. Set both:
-        # project .mvn/settings.xml files read GITHUB_ACTOR and GITHUB_TOKEN as a
-        # pair, and Loom's Maven runner refuses to start when only one is set.
-        export GITHUB_ACTOR=peterstorm-oi-flex
-        export GITHUB_TOKEN=$(gh auth token 2>/dev/null)
+        # No GITHUB_TOKEN/GITHUB_ACTOR here, deliberately. Exporting them
+        # shell-wide hands the gh token to every process started from a shell,
+        # coding agents included; agent-config worms (e.g. AI-Hulud, Dec 2026)
+        # harvest exactly such env tokens to push poisoned CLAUDE.md/AGENTS.md
+        # files to more repos. Maven gets its GitHub Packages credentials from
+        # ~/.m2/settings.xml (server id "github") instead: plain mvn, ./mvnw,
+        # IDEs and Loom checks all read it, and a project runner such as
+        # alert-bridge's scripts/loom-maven-tests.ts falls back to it when
+        # neither variable is set (it refuses only a half-set pair). That file
+        # is the sops maven-settings template and carries a read:packages-only
+        # PAT, so stealing it cannot push code or edit workflows.
 
         seal() {
           kubeseal --controller-namespace=sealed-secrets --format=yaml -o yaml < "$1" > "$2"
