@@ -6,6 +6,11 @@ served by ds4-native on the desktop's two RTX PRO 6000s, as `deepseek-v4.1-flash
 released safetensors (the **Checkpoint**). No GGUF is used: none exists for 1214, and the engine
 no longer needs one.
 
+**Status (2026-12-15):** the `deepseek-1214` primary: `switch-primary.sh deepseek-1214` (or
+`/switch deepseek-1214` in Pi) starts it through this launcher on the ds4-native path, and Pi
+offers `desktop-vllm/deepseek-v4.1-flash-1214-native` (262,144-token context). It has no toggle
+counterpart: WARMIND is a 1017 derivative.
+
 **Status (2026-12-14):** not yet a primary. The Checkpoint is downloading. A one-off pipeline on
 the desktop (`ds41-1214-build.service`, below) waits for the download, then:
 
@@ -14,8 +19,7 @@ the desktop (`ds41-1214-build.service`, below) waits for the download, then:
 3. builds the Expert store, Backbone, Engram layout file and Engram copy;
 4. preflights.
 
-Once it has served and been checked against `deepseek` (1017), it joins `switch-primary.sh` and
-Pi's model list.
+Once it had served, it joined `switch-primary.sh` and Pi's model list (2026-12-15).
 
 Pins (`deepseek/ds41-1214-native/pins.sh`, checked by `tests/ds41-1214-native-contract.sh`):
 
@@ -94,7 +98,7 @@ cd ~/.dotfiles/scripts/inference/deepseek/ds41-1214-native
 ./build-ds41-1214-native.sh --all         # layout, store, backbone, prune, engram: what is left
 
 ./run-ds41-1214-native.sh --preflight     # every pin, every build mark, the copy checked
-./run-ds41-1214-native.sh --launch        # stop the active primary first (switch-primary does not know 1214 yet)
+./run-ds41-1214-native.sh --launch        # stop the active primary first; switch-primary.sh deepseek-1214 does both
 ./run-ds41-1214-native.sh --stop
 ```
 

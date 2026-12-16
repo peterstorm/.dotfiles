@@ -138,10 +138,11 @@ if (resolve(dirname(routingLink), readlinkSync(routingLink)) !== expectedRouting
 
 const loadedRouting = loadModelRoutingPolicy(agentDir);
 if (!loadedRouting.ok) fail(`invalid model routing policy: ${loadedRouting.error.message}`);
-// The local catalog is exactly the five primaries' served ids: WARMIND and
+// The local catalog is exactly the six primaries' served ids: WARMIND and
 // stock DeepSeek-V4.1-Flash-1017 on ds4-native, GLM-5.3-Flash v18 and its
 // uncensored build (dealignai's UNCENSORED in v16's storage, variant uncensored) on Hyperflare v18,
-// and DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw on Flare (a primary since 2026-12-13).
+// DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw on Flare (a primary since 2026-12-13), and
+// DeepSeek-V4.1-Flash-1214 on ds4-native from its own Checkpoint (a primary since 2026-12-15).
 // (GLM-5.3 full on ds4-native, with its three Backbones, was retired on 2026-12-08.)
 const primaryModels = [
   "warmind-1017-native",
@@ -149,6 +150,7 @@ const primaryModels = [
   "glm-5.3-flash-hyperflare-tp2-v18",
   "glm-5.3-flash-hyperflare-tp2-v18-uncensored",
   "deepseek-v4.1-flash-trellismx-tp2",
+  "deepseek-v4.1-flash-1214-native",
 ] as const;
 const warmindModel = parseModelReference("desktop-vllm/warmind-1017-native");
 const glmModel = parseModelReference("desktop-vllm/glm-5.3-flash-hyperflare-tp2-v18");
@@ -265,6 +267,8 @@ const expectedContext: Readonly<Record<(typeof primaryModels)[number], number>> 
   // (2026-12-13), but Pi compacts at the same 400K as GLM (owner's choice, 2026-12-13): agentic
   // quality at longer contexts is unmeasured for the 2.35 bpw package.
   "deepseek-v4.1-flash-trellismx-tp2": 400_000,
+  // The 1214 launcher's executor context, as for 1017 on the same engine.
+  "deepseek-v4.1-flash-1214-native": 262_144,
 };
 for (const id of primaryModels) {
   const model = localModels.find((entry) => entry.id === id);
@@ -759,7 +763,7 @@ if (designer) {
 }
 
 process.stdout.write(
-  `Pi install verified: primary local catalog (WARMIND, DeepSeek-V4.1 native, GLM v18, GLM v18 uncensored, TrellisMX) and local-aware routing, ` +
+  `Pi install verified: primary local catalog (WARMIND, DeepSeek-V4.1 native, GLM v18, GLM v18 uncensored, TrellisMX, DeepSeek-V4.1-1214 native) and local-aware routing, ` +
     `Obsidian skill, ${discovered.length} agents, ` +
     `${packageAgentDirs.length} package agent dir(s), ${renderedAgents.size} current Loom render(s), ` +
     `panel roster available.\n`,

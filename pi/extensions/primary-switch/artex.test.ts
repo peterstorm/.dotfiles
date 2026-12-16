@@ -57,6 +57,7 @@ const SERVED: Readonly<Record<Primary, string>> = {
 	warmind: "warmind-1017-native",
 	deepseek: "deepseek-v4.1-flash-native",
 	trellis: "deepseek-v4.1-flash-trellismx-tp2",
+	"deepseek-1214": "deepseek-v4.1-flash-1214-native",
 };
 
 const targetFor = (primary: Primary): ArtexTarget => {
@@ -74,10 +75,11 @@ describe("the engines, against their launchers", () => {
 			GLM_SWITCH: "hyperflare",
 			DS41_RUN: "ds4-native",
 			TRELLISMX_SWITCH: "flare",
+			DS41_1214_RUN: "ds4-native",
 		};
 		const fromScript = new Map<string, Engine>();
 		// An arm may continue over lines; its launcher is the last "$NAME" before the arm's `;;`.
-		for (const [, arm, launcher] of body.matchAll(/^\s+([a-z| -]+)\)[^;]*"\$(\w+)"/gm)) {
+		for (const [, arm, launcher] of body.matchAll(/^\s+([a-z0-9| -]+)\)[^;]*"\$(\w+)"/gm)) {
 			for (const primary of arm.split("|").map((word) => word.trim())) fromScript.set(primary, launchers[launcher]);
 		}
 		expect(Object.fromEntries(fromScript)).toEqual({ ...ENGINE_OF });
@@ -86,6 +88,9 @@ describe("the engines, against their launchers", () => {
 	it("gives each engine the Lanes its launcher configures", () => {
 		const ds41 = read("scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh");
 		expect(Number(/^LANES="\$\{LANES:-(\d+)\}"$/m.exec(ds41)?.[1])).toBe(ENGINE_LANES["ds4-native"]);
+		// 1214's launcher is a second ds4-native one: it must run the same Lanes.
+		const ds41of1214 = read("scripts/inference/deepseek/ds41-1214-native/run-ds41-1214-native.sh");
+		expect(Number(/^LANES="\$\{LANES:-(\d+)\}"$/m.exec(ds41of1214)?.[1])).toBe(ENGINE_LANES["ds4-native"]);
 		// Hyperflare's slots are the core's: the prefill mode switch-primary.sh serves, looked up in
 		// v18's capacity table ("VISION CONC" per mode).
 		const mode = /^HYPERFLARE_PREFILL=(\w+)$/m.exec(read("scripts/inference/switch-primary.sh"))?.[1];
@@ -147,6 +152,15 @@ describe("the agent shape an engine allows", () => {
 		expect(agentShapeFor(ENGINE_LANES["ds4-native"])).toEqual({ workers: 3, tasks: 1 });
 		expect(agentShapeFor(ENGINE_LANES.hyperflare)).toEqual({ workers: 3, tasks: 2 });
 		expect(agentShapeFor(ENGINE_LANES.flare)).toEqual({ workers: 3, tasks: 2 });
+	});
+
+	it("hands ARTEX DeepSeek-1214 the ds4-native shape and its 262K context", () => {
+		expect(targetFor("deepseek-1214")).toEqual({
+			model: "deepseek-v4.1-flash-1214-native",
+			baseUrl: BASE,
+			contextWindowK: 262,
+			shape: { workers: 3, tasks: 1 },
+		});
 	});
 
 	it("hands ARTEX TrellisMX's 400K catalog cap, not Flare's 1M engine context", () => {

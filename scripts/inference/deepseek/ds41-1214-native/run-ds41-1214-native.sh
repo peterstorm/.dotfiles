@@ -5,6 +5,10 @@
 # with the shared inference key (262,144-token context, the executor's). Once a launch serves, the
 # container restarts with Docker at boot until it is stopped.
 #
+# It is the `deepseek-1214` primary since 2026-12-15: switch-primary.sh deepseek-1214 runs --launch
+# here (after its idle gate, stopping the previous primary and waiting for free GPUs), and switching
+# to another primary runs --stop. switch-primary.sh knows the primary by this container's name.
+#
 # It is the 1017 profile (deepseek/ds41-1017-native/run-ds41-1017-native.sh) on another model: the
 # same Maya server and patch, the same engine settings, measured there. What differs:
 #   - the engine (DS41_1214_DS4N_COMMIT, pins.sh) reads the Checkpoint itself: --checkpoint-dir (the
@@ -37,6 +41,8 @@ source "$SCRIPT_DIR/../../shared/inference-api-key.sh"
 source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
 # shellcheck source=scripts/inference/shared/inference-store-replicas.sh
 source "$SCRIPT_DIR/../../shared/inference-store-replicas.sh"
+# shellcheck source=scripts/inference/shared/inference-gpu-session.sh
+source "$SCRIPT_DIR/../../shared/inference-gpu-session.sh"
 # shellcheck source=scripts/inference/deepseek/ds41-1214-native/pins.sh
 source "$SCRIPT_DIR/pins.sh"
 
@@ -81,6 +87,9 @@ PROFILE="$MODELS_DIR/baseline/maya-expert-profile.bin"
 LANES="${LANES:-4}"
 [[ "$LANES" =~ ^[1-8]$ ]] || { echo "error: LANES is 1 to 8: $LANES" >&2; exit 2; }
 SWEEP_SLOTS="${SWEEP_SLOTS:-384}"
+# The default is measured on the headless boot; the launch lowers it when a desktop session holds
+# VRAM (workstation gates, below). An explicit SLOTS is taken as given.
+SLOTS_GIVEN="${SLOTS:+yes}"
 SLOTS="${SLOTS:-$((8528 - 78 * (LANES - 1)))}"
 RAM_RECORDS="${RAM_RECORDS:-3400}"
 RAM_POLICY="${RAM_POLICY:-victim}"
@@ -126,7 +135,9 @@ if [ "$MODE" = --install ]; then
   scratch="$(mktemp -d "$NATIVE/.build-$C12.XXXXXX")"
   trap 'rm -rf "$scratch"' EXIT
   git -C "$DS4N_SRC" archive "$DS4N_COMMIT" | tar -x -C "$scratch"
-  docker run --rm "${container_run[@]}" -v "$scratch:/src" -w /src "$IMAGE" bash -c \
+  # seccomp lifted: ds4n_io_tests open real files through io_uring, which Docker's default profile
+  # blocks (io_uring_queue_init fails, and 10 of the 17 I/O cases with it).
+  docker run --rm "${container_run[@]}" --security-opt seccomp=unconfined -v "$scratch:/src" -w /src "$IMAGE" bash -c \
     "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc >/dev/null \
      && cmake --build build --target ds4n-serve ds4n-store-build ds4n-engram-copy ds4n_tests ds4n_io_tests \
      && build/ds4n_tests >/dev/null && build/ds4n_io_tests >/dev/null"
@@ -229,6 +240,15 @@ for row in "${gpu_rows[@]}"; do
   [[ "$name" == *"RTX PRO 6000 Blackwell"* ]] || die "GPU ${index// /} is not an RTX PRO 6000 Blackwell: $name"
   ((${memory_used// /} <= 1024)) || die "GPU ${index// /} has ${memory_used// /} MiB in use; stop every GPU workload"
 done
+# A graphical session keeps up to the gate's 1 GiB on a GPU, which the headless default has no
+# room for (shared/inference-gpu-session.sh: measured 2026-12-15 on this profile).
+if [ -z "$SLOTS_GIVEN" ]; then
+  desktop_mib="$(inference_gpu_session_mib)" || die "nvidia-smi gave no memory reading"
+  SLOTS="$(inference_session_slots "$SLOTS" "$desktop_mib")"
+  if ((desktop_mib > 256)); then
+    echo "a desktop session holds ${desktop_mib} MiB of a GPU: ${SLOTS} Slots (set SLOTS to override)"
+  fi
+fi
 inference_remove_container_if_present "$NAME"
 if ss -H -ltn | awk '{print $4}' | grep -Eq '(^|:)8000$'; then
   die "host port 8000 is already listening; stop the active profile first"

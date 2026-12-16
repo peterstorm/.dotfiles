@@ -30,6 +30,7 @@ const SERVED: Readonly<Record<Primary, string>> = {
 	warmind: WARMIND,
 	deepseek: "deepseek-v4.1-flash-native",
 	trellis: "deepseek-v4.1-flash-trellismx-tp2",
+	"deepseek-1214": "deepseek-v4.1-flash-1214-native",
 };
 /** The GLM-5.3 full primaries, retired on 2026-12-08: no word, report or status line may name one again. */
 const RETIRED = ["glm-native", "uncensored-native", "cyber-native"] as const;
@@ -126,7 +127,8 @@ describe("parsing the /switch request", () => {
 		expect(switchCompletions("").map((item) => item.value)).toEqual([...SWITCH_REQUESTS]);
 		expect(switchCompletions("g").map((item) => item.value)).toEqual(["glm"]);
 		expect(switchCompletions("u").map((item) => item.value)).toEqual(["uncensored"]);
-		expect(switchCompletions("d").map((item) => item.value)).toEqual(["deepseek"]);
+		expect(switchCompletions("d").map((item) => item.value)).toEqual(["deepseek", "deepseek-1214"]);
+		expect(switchCompletions("deepseek-").map((item) => item.value)).toEqual(["deepseek-1214"]);
 		expect(switchCompletions("t").map((item) => item.value)).toEqual(["toggle", "trellis"]);
 		expect(switchCompletions("tr").map((item) => item.value)).toEqual(["trellis"]);
 		expect(switchCompletions("glm-")).toEqual([]);

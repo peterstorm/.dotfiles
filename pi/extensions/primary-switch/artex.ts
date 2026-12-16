@@ -24,6 +24,7 @@ export const ENGINE_OF: Readonly<Record<Primary, Engine>> = Object.freeze({
 	warmind: "ds4-native",
 	deepseek: "ds4-native",
 	trellis: "flare",
+	"deepseek-1214": "ds4-native",
 });
 
 /**
