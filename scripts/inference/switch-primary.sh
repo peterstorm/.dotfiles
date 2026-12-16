@@ -255,9 +255,10 @@ HYPERFLARE_PCIE_PERF_CHECK=bypass
 # TrellisMX serves at its launcher's defaults (8 slots, disk Engram tables, 32G row cache, 16G
 # prefix cache, balanced scheduler, the package on nvme2), with the same PCIe bypass as
 # Hyperflare: its knobs are cleared, so none inherited from the caller's environment can
-# change what the primary is. The switcher gates, quiesces, accepts and rolls back by itself.
+# change what the primary is (TRELLISMX_PROFILE included: an inherited 1214 would serve the 1214
+# package as `trellis`). The switcher gates, quiesces, accepts and rolls back by itself.
 TRELLISMX_ENV=(-u MAX_CONCURRENCY -u EMBEDDING_TABLES -u ROW_CACHE -u PREFIX_CACHE -u SCHEDULER -u TRELLISMX_ROOT
-  "PCIE_PERF_CHECK=$HYPERFLARE_PCIE_PERF_CHECK")
+  -u TRELLISMX_PROFILE "PCIE_PERF_CHECK=$HYPERFLARE_PCIE_PERF_CHECK")
 
 stop_primary() {
   case "$1" in

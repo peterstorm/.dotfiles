@@ -38,6 +38,7 @@ INFERENCE_PROFILE_CONTAINERS=(
   ds41-1017-native
   ds41-1214-native
   ds41-flash-trellismx-tp2
+  ds41-1214-flash-trellismx-tp2
 )
 
 # Running + waiting requests from one bridge's /metrics (series prefixed

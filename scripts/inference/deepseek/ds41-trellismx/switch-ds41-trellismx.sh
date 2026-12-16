@@ -24,16 +24,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../../shared/inference-api-key.sh"
 # shellcheck source=scripts/inference/shared/inference-profile-catalog.sh
 source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
-# shellcheck source=scripts/inference/deepseek/ds41-trellismx/pins.sh
-source "$SCRIPT_DIR/pins.sh"
+# The package's pins (select-pins.sh): 1017's by default, 1214's under TRELLISMX_PROFILE=1214,
+# exported so the run script below serves the same package.
+# shellcheck source=scripts/inference/deepseek/ds41-trellismx/select-pins.sh
+source "$SCRIPT_DIR/select-pins.sh"
 # shellcheck source=scripts/inference/glm53/hyperflare-switch.sh
 source "$SCRIPT_DIR/../../glm53/hyperflare-switch.sh"
 
 TARGET="$TRELLISMX_CONTAINER"
 EXPECTED_MODEL="$TRELLISMX_SERVED"
 RUN="$SCRIPT_DIR/run-ds41-trellismx.sh"
-BOOT_RECEIPT="${BOOT_RECEIPT:-$HOME/.local/state/ds41/trellismx-boot-receipt.txt}"
-PROFILE_LABEL="ds41-trellismx"
+BOOT_RECEIPT="${BOOT_RECEIPT:-$HOME/.local/state/ds41/$TRELLISMX_BOOT_RECEIPT_NAME}"
+PROFILE_LABEL="$TRELLISMX_PROFILE_LABEL"
 MODE="${1:-status}"
 
 if ! (return 0 2>/dev/null); then

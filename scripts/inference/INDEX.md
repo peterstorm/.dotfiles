@@ -32,8 +32,12 @@ The dotfiles own deployment: launchers, pins, runbooks, contracts, systemd bridg
 ## In preparation (catalogued, not yet a primary)
 
 A profile here has its launcher, contract and runbook, but no switch-primary entry or Pi model:
-it joins the primaries once it has served and been checked. None at present
-(DeepSeek-V4.1-Flash-1214 joined the primaries as `deepseek-1214` on 2026-12-15).
+it joins the primaries once it has served and been checked. (DeepSeek-V4.1-Flash-1214 joined the
+primaries as `deepseek-1214` on 2026-12-15.)
+
+| profile | served id | engine | launcher | runbook | contract / unit tests | key pins |
+|---|---|---|---|---|---|---|
+| DeepSeek-V4.1-Flash-1214 TrellisMX (`ds41-1214-flash-trellismx-tp2`): the `trellis` package's 1214 successor, on 1017's runtime, trust and serving pins | `deepseek-v4.1-flash-1214-trellismx-tp2` | Local Inference Lab's unmodified Flare 0.7.4, TP2, DSpark MTP7, disk Engram | `deepseek/ds41-1214-trellismx/switch-ds41-1214-trellismx.sh` → `run-ds41-1214-trellismx.sh`: wrappers that run 1017's scripts with `TRELLISMX_PROFILE=1214` (`ds41-trellismx/select-pins.sh`); `download-ds41-1214-trellismx.sh` | [ds41-1214-trellismx runbook](runbooks/ds41-1214-trellismx-flare-runbook-2026-12-16.md) | `ds41-1214-trellismx-contract.sh`, `ds41-trellismx-contract.sh`, `ds41-trellismx-unit.sh` | `deepseek/ds41-1214-trellismx/pins.sh` (sources 1017's): `local-inference-lab/DeepSeek-V4.1-Flash-1214-TrellisMX-2.35bpw-FLARE@078e3862` (calibrated pre-QAD; TP2 closure: 144 files, 359.84 GiB, `package.manifest`); package under `/models/ds41/ds41-1214-trellismx` |
 
 ## Rollback profiles (catalogued, never primaries)
 

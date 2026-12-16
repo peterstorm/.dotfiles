@@ -33,6 +33,8 @@ TRELLISMX_CORE_SHA256="9d65f121de26c7b5d02d9aba73e33dd40db03eb7575586d48be50c787
 # --- the profile -----------------------------------------------------------------
 TRELLISMX_CONTAINER="ds41-1214-flash-trellismx-tp2"
 TRELLISMX_SERVED="deepseek-v4.1-flash-1214-trellismx-tp2"
+TRELLISMX_PROFILE_LABEL="ds41-1214-trellismx"
+TRELLISMX_BOOT_RECEIPT_NAME="trellismx-1214-boot-receipt.txt"
 # On the pool, not the second NVMe: the 1017 package (360 GiB) and 1214's Checkpoint and Engram
 # copy fill /models/nvme2. The pool is the primary NVMe, local as the Engram tables require.
 TRELLISMX_DEFAULT_ROOT="/models/ds41/ds41-1214-trellismx"

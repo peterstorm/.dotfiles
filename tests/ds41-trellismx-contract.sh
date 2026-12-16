@@ -195,6 +195,16 @@ for knob in MAX_CONCURRENCY EMBEDDING_TABLES ROW_CACHE PREFIX_CACHE SCHEDULER TR
   grep -Eq "^TRELLISMX_ENV=\\(.*-u $knob( |\$)" "$SWITCH_PRIMARY" || fail "switch-primary.sh does not clear $knob for the trellis primary"
 done
 contains "$SWITCH_PRIMARY" '"PCIE_PERF_CHECK=$HYPERFLARE_PCIE_PERF_CHECK")'
+# The package is chosen from a fixed list, never a path, and the `trellis` primary clears the
+# choice: an inherited TRELLISMX_PROFILE=1214 must not serve the 1214 package as `trellis`.
+contains "$RUN" 'source "$SCRIPT_DIR/select-pins.sh"'
+contains "$SWITCH" 'source "$SCRIPT_DIR/select-pins.sh"'
+absent "$RUN" 'source "$SCRIPT_DIR/pins.sh"'
+absent "$SWITCH" 'source "$SCRIPT_DIR/pins.sh"'
+grep -Eq '^  -u TRELLISMX_PROFILE "PCIE_PERF_CHECK=' "$SWITCH_PRIMARY" || fail "switch-primary.sh does not clear TRELLISMX_PROFILE for the trellis primary"
+[ "$(env -u TRELLISMX_PROFILE bash -c "source '$DIR/select-pins.sh' && echo \$TRELLISMX_CONTAINER")" = "$CONTAINER" ] \
+  || fail "select-pins.sh without TRELLISMX_PROFILE must serve the 1017 package"
+! (TRELLISMX_PROFILE=../../etc bash -c "source '$DIR/select-pins.sh'" 2>/dev/null) || fail "select-pins.sh accepted a profile outside its list"
 bash "$ROOT/tests/switch-primary-unit.sh" >/dev/null || fail "switch-primary decision core failed its unit tests"
 # Pi's catalog: text only, max thinking, and a 400K cap of the engine's 1,048,576 (owner's
 # choice, 2026-12-13; the runbook's long-context probe).
