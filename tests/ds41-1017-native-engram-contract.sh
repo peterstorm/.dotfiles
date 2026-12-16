@@ -36,6 +36,10 @@ contains 'targets="ds4n-serve ds4n_tests${ENGRAM:+ ds4n-engram-copy}"'
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 models="$tmp/models" native="$tmp/models/native" stubs="$tmp/stubs" log="$tmp/docker.log"
+# The second drive (NVME2): a temp dir, so the launcher's default copy is whatever this test puts
+# there, never the desktop's real /models/nvme2/ds41/engram.ds4n.
+nvme2="$tmp/nvme2"
+mkdir -p "$nvme2/ds41"
 commit=0123456789abcdef0123456789abcdef01234567
 maya_commit="$(sed -n 's/^MAYA_COMMIT="\([0-9a-f]\{40\}\)"$/\1/p' "$RUN")"
 [ -n "$maya_commit" ] || fail "MAYA_COMMIT is not a full commit"
@@ -83,7 +87,7 @@ run() {
   shift
   : >"$log"
   status=0
-  out="$(env -u ENGRAM PATH="$stubs:$PATH" STUB_LOG="$log" MODELS_DIR="$models" DS4N_COMMIT="$commit" WEIGHTS=deepseek \
+  out="$(env -u ENGRAM PATH="$stubs:$PATH" STUB_LOG="$log" MODELS_DIR="$models" NVME2="$nvme2" DS4N_COMMIT="$commit" WEIGHTS=deepseek \
     "${defaults[@]}" "${env[@]}" bash "$RUN" "$@" 2>&1)" || status=$?
   runs="$(cat "$log")"
 }
@@ -102,10 +106,16 @@ passes -- --preflight
 [ -z "$runs" ] || fail "preflight without ENGRAM ran a container: $runs"
 
 # --- ENGRAM unset: the desktop's copy while the second drive is mounted, else the GGUF, warned --------
-dies "missing /models/nvme2/ds41/engram.ds4n" --engram-default -- --preflight
-passes --engram-default STUB_UNMOUNTED=/models/nvme2 -- --preflight
-[[ "$out" == *"warning: /models/nvme2 is not mounted; Engram rows from the GGUF"* && "$out" == *"Engram rows from the GGUF)"* ]] ||
+dies "missing $nvme2/ds41/engram.ds4n" --engram-default -- --preflight
+passes --engram-default STUB_UNMOUNTED="$nvme2" -- --preflight
+[[ "$out" == *"warning: $nvme2 is not mounted; Engram rows from the GGUF"* && "$out" == *"Engram rows from the GGUF)"* ]] ||
   fail "ENGRAM unset without the second drive: $out"
+# The desktop's case: the drive holds the copy, which is the default, checked and served.
+touch "$nvme2/ds41/engram.ds4n"
+passes --engram-default -- --preflight
+[[ "$out" == *"Engram rows $nvme2/ds41/engram.ds4n)"* ]] || fail "ENGRAM unset with the drive's copy: $out"
+[[ "$runs" == *"-v $nvme2/ds41:$nvme2/ds41:ro "*"--check $nvme2/ds41/engram.ds4n $gguf"* ]] || fail "the default copy's check: $runs"
+rm "$nvme2/ds41/engram.ds4n"
 
 # --- a file copy -------------------------------------------------------------------------------------
 copy="$native/engram.copy"

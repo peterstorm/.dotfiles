@@ -100,7 +100,7 @@ check "default on an absent mount point: none" '[ -z "$(defaults "$T/absent" "$T
 launcher=scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh
 L="$ROOT/$launcher"
 check "$launcher: the default replica is the mounted drive's" \
-  'grep -Fq "STORE_REPLICAS=\"\$(inference_default_replicas /models/nvme2 /models/nvme2/" "$L" && grep -Fq "if [ -z \"\${STORE_REPLICAS+set}\" ]; then" "$L"'
+  'grep -Fq "NVME2=\"\${NVME2:-/models/nvme2}\"" "$L" && grep -Fq "STORE_REPLICAS=\"\$(inference_default_replicas \"\$NVME2\" \"\$NVME2/ds41/experts.ds4n\")\"" "$L" && grep -Fq "if [ -z \"\${STORE_REPLICAS+set}\" ]; then" "$L"'
 check "$launcher: the replica check follows --install" \
   '(( $(grep -n "^if \[ \"\$MODE\" = --install \]; then" "$L" | cut -d: -f1) < $(grep -n "^inference_store_replicas " "$L" | cut -d: -f1) ))'
 check "the second drive mounts before Docker starts" \
