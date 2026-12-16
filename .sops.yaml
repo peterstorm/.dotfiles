@@ -11,9 +11,10 @@ creation_rules:
       - *peterstorm
       - *hansen142
   # Company credentials the homelab never needs: alert-bridge's Uptrends API account
-  # (sealed into OpenShift from here) and the Jira/Confluence PAT for reading the
-  # second-brands spaces.
-  - path_regex: secrets/users/hansen142/(uptrends|jira)\.yaml$
+  # (sealed into OpenShift from here), the Jira/Confluence PAT for reading the
+  # second-brands spaces, and the read:packages PAT Maven uses for oister-flexii
+  # GitHub Packages.
+  - path_regex: secrets/users/hansen142/(uptrends|jira|maven)\.yaml$
     key_groups:
     - age:
       - *peterstorm
