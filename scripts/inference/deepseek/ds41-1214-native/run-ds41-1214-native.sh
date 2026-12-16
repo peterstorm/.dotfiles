@@ -41,6 +41,8 @@ source "$SCRIPT_DIR/../../shared/inference-api-key.sh"
 source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
 # shellcheck source=scripts/inference/shared/inference-store-replicas.sh
 source "$SCRIPT_DIR/../../shared/inference-store-replicas.sh"
+# shellcheck source=scripts/inference/shared/inference-gpu-session.sh
+source "$SCRIPT_DIR/../../shared/inference-gpu-session.sh"
 # shellcheck source=scripts/inference/deepseek/ds41-1214-native/pins.sh
 source "$SCRIPT_DIR/pins.sh"
 
@@ -233,20 +235,19 @@ if systemctl is-active --quiet comfyui.service 2>/dev/null; then
 fi
 mapfile -t gpu_rows < <(nvidia-smi --query-gpu=index,name,memory.used --format=csv,noheader,nounits)
 [ "${#gpu_rows[@]}" -eq 2 ] || die "this profile requires exactly two GPUs; found ${#gpu_rows[@]}"
-desktop_mib=0
 for row in "${gpu_rows[@]}"; do
   IFS=, read -r index name memory_used <<<"$row"
   [[ "$name" == *"RTX PRO 6000 Blackwell"* ]] || die "GPU ${index// /} is not an RTX PRO 6000 Blackwell: $name"
   ((${memory_used// /} <= 1024)) || die "GPU ${index// /} has ${memory_used// /} MiB in use; stop every GPU workload"
-  if ((${memory_used// /} > desktop_mib)); then desktop_mib=${memory_used// /}; fi
 done
-# A graphical session (Xorg, a browser) keeps up to the gate's 1 GiB on a GPU, which the headless
-# default has no room for: on 2026-12-15, 977 MiB of it ran 8,300 Slots out of memory at load and
-# 8,150 served. A Slot is ~9.4 MiB a GPU (78 Slots = a Lane's ~730 MiB), so the default gives up
-# the session's share plus 40 spare: 977 MiB -> 144 fewer, 8,150. Headless (<= 256 MiB) keeps it.
-if [ -z "$SLOTS_GIVEN" ] && ((desktop_mib > 256)); then
-  SLOTS=$((SLOTS - (desktop_mib * 10 + 93) / 94 - 40))
-  echo "a desktop session holds ${desktop_mib} MiB of a GPU: ${SLOTS} Slots (set SLOTS to override)"
+# A graphical session keeps up to the gate's 1 GiB on a GPU, which the headless default has no
+# room for (shared/inference-gpu-session.sh: measured 2026-12-15 on this profile).
+if [ -z "$SLOTS_GIVEN" ]; then
+  desktop_mib="$(inference_gpu_session_mib)" || die "nvidia-smi gave no memory reading"
+  SLOTS="$(inference_session_slots "$SLOTS" "$desktop_mib")"
+  if ((desktop_mib > 256)); then
+    echo "a desktop session holds ${desktop_mib} MiB of a GPU: ${SLOTS} Slots (set SLOTS to override)"
+  fi
 fi
 inference_remove_container_if_present "$NAME"
 if ss -H -ltn | awk '{print $4}' | grep -Eq '(^|:)8000$'; then
