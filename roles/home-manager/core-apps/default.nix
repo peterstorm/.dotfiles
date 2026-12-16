@@ -44,7 +44,8 @@
       hm-apply = "cd /home/peterstorm/.dotfiles && ./hm-apply.sh";
       # Re-render Loom's Pi agents after pulling Loom. hm-apply does this too,
       # but Loom moves faster than the rebuild cycle.
-      loom-sync = "~/dev/claude-plugins/loom/scripts/sync-pi-agents.sh";
+      # From inside the checkout: the render resolves a TaskGraph from the working directory's repo.
+      loom-sync = "(cd ~/dev/claude-plugins/loom && ./scripts/sync-pi-agents.sh)";
       pi-verify = "~/.dotfiles/pi/verify.sh";
     };
   };

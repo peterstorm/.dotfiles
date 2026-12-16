@@ -242,9 +242,11 @@ in
       done
     fi
 
-    # 3. Render Loom's roster for this machine.
+    # 3. Render Loom's roster for this machine. From inside the Loom checkout: since loom main of
+    # 2026-12-16 the render resolves a TaskGraph from the working directory's git repository and
+    # fails in $HOME (activation's cwd), which is not one.
     if [ -x "${loomDir}/scripts/sync-pi-agents.sh" ]; then
-      "${loomDir}/scripts/sync-pi-agents.sh" \
+      (cd "${loomDir}" && ./scripts/sync-pi-agents.sh) \
         || echo "pi: WARNING — Loom agent render failed; Loom subagents stay blocked until 'loom-sync' succeeds" >&2
     else
       echo "pi: no Loom checkout at ${loomDir} — skipping agent render" >&2
