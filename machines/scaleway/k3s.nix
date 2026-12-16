@@ -31,10 +31,24 @@ in
         k8sServicePort = "6443";
         bpf.masquerade = true;
         ipam.mode = "kubernetes";
-        operator.replicas = 1;
-        hubble = {
-          enabled = true;
-          relay.enabled = true;
+        # Slim, for one node sharing 8 GB with Redis's 1 GB: no Hubble (flow observability is a
+        # debugging tool; `cilium monitor` on the node covers that), one operator. Requests so the
+        # scheduler accounts for them; no limit on the agent, whose OOM kill would take pod
+        # networking down with it.
+        hubble.enabled = false;
+        resources.requests = { cpu = "100m"; memory = "160Mi"; };
+        operator = {
+          replicas = 1;
+          resources = {
+            requests = { cpu = "25m"; memory = "64Mi"; };
+            limits.memory = "256Mi";
+          };
+        };
+        # Kept as its own DaemonSet (Cilium's default and recommendation; the TLS ingress to come
+        # runs on it) rather than embedded in the agent, which would save ~60 MB.
+        envoy.resources = {
+          requests = { cpu = "25m"; memory = "64Mi"; };
+          limits.memory = "256Mi";
         };
       };
     };
@@ -52,13 +66,40 @@ in
       values = {
         # No ingress: the UI is reached with `kubectl port-forward` over ssh
         # (k8s/terraform-scaleway/README.md). No SSO and no notifications on one operator's node.
-        server.extraArgs = [ "--insecure" ];
         dex.enabled = false;
         notifications.enabled = false;
+
+        # Slim: one replica each (the chart's default) and bounded memory, so a large sync cannot
+        # crowd Redis. What remains is all needed: the application controller and repo server do
+        # the syncing, the ApplicationSet controller runs the root appset, the server is the UI.
+        controller.resources = {
+          requests = { cpu = "100m"; memory = "256Mi"; };
+          limits.memory = "768Mi";
+        };
+        server = {
+          extraArgs = [ "--insecure" ];
+          resources = {
+            requests = { cpu = "25m"; memory = "64Mi"; };
+            limits.memory = "256Mi";
+          };
+        };
+        applicationSet.resources = {
+          requests = { cpu = "10m"; memory = "32Mi"; };
+          limits.memory = "128Mi";
+        };
+        redis.resources = {
+          requests = { cpu = "10m"; memory = "32Mi"; };
+          limits.memory = "128Mi";
+        };
 
         configs.cm."kustomize.buildOptions" = "--enable-alpha-plugins --enable-exec";
 
         repoServer = {
+          # kustomize + ksops run here per sync: the limit leaves room for that peak.
+          resources = {
+            requests = { cpu = "50m"; memory = "128Mi"; };
+            limits.memory = "512Mi";
+          };
           extraArgs = [ "--allow-oob-symlinks" ];
           volumes = [
             { name = "custom-tools"; emptyDir = { }; }
