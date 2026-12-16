@@ -35,6 +35,10 @@ in
     (util.sops.userSecret "jira-cloud-site" "jira-cloud.yaml" "site")
     (util.sops.userSecret "jira-cloud-email" "jira-cloud.yaml" "email")
     (util.sops.userSecret "jira-cloud-api-token" "jira-cloud.yaml" "api_token")
+    # Portainer access token for the Flexii Rator Portainer (portainer.ipr.flexii.dk),
+    # for reading containers, env and logs. Portainer takes it as X-API-Key.
+    (util.sops.userSecret "portainer-url" "portainer.yaml" "url")
+    (util.sops.userSecret "portainer-api-token" "portainer.yaml" "api_token")
     # Classic PAT of peterstorm-oi-flex with ONLY the read:packages scope (GitHub
     # Packages' Maven registry takes no fine-grained tokens). It can download
     # oister-flexii packages and nothing else: git and gh keep using the gh
@@ -81,6 +85,12 @@ in
       JIRA_CLOUD_EMAIL = "jira-cloud-email";
       JIRA_CLOUD_API_TOKEN = "jira-cloud-api-token";
     })
+    # Loaded per command: `with-secrets portainer -- <cmd>`. Hand the token to
+    # curl on stdin (`-K -`, as `header = "X-API-Key: ..."`), never in argv or a URL.
+    (util.sops.envTemplate "portainer-env" {
+      PORTAINER_URL = "portainer-url";
+      PORTAINER_API_TOKEN = "portainer-api-token";
+    })
     (util.sops.envTemplate "cf-access-env" {
       CF_ACCESS_CLIENT_ID = "cf-access-vllm-id";
       CF_ACCESS_CLIENT_SECRET = "cf-access-vllm-secret";
@@ -126,6 +136,7 @@ in
       uptrends = "uptrends-env";
       jira = "jira-env";
       jira-cloud = "jira-cloud-env";
+      portainer = "portainer-env";
     };
     secretSetNames = lib.concatStringsSep ", " (lib.attrNames secretSets);
 
