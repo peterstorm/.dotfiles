@@ -28,7 +28,11 @@ if [ "${1:-}" = --boot ]; then
   shift
 fi
 spec_args=""
-if [ "$action" = switch ]; then
+case " $* " in
+  *" --specialisation "* | *" --specialisation="* | *" -c "*) given_spec=1 ;; # the caller chose; never add a second one
+  *) given_spec=0 ;;
+esac
+if [ "$action" = switch ] && [ "$given_spec" = 0 ]; then
   spec="${SPECIALISATION-$(cat /etc/nixos-specialisation 2>/dev/null || true)}"
   if [ -n "$spec" ]; then
     spec_args="--specialisation $spec"
