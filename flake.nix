@@ -220,8 +220,9 @@
           #   nixos-rebuild switch --flake .#scaleway --target-host peterstorm@<ip> --use-remote-sudo --build-host peterstorm@<ip>
           scaleway = host.mkHost {
             name = "scaleway";
-            # No `core`: a public server, not a workstation (machines/scaleway).
-            roles = [ "ssh" ];
+            # No `core`: a public server, not a workstation (machines/scaleway). k3s as on
+            # the homelab; Cilium, Argo CD and the apps in machines/scaleway/k3s.nix.
+            roles = [ "ssh" "k3s" ];
             hmUsers = [ ];
             machine = [ "scaleway" ];
             # NetworkManager takes both NICs (public and private network).

@@ -22,10 +22,6 @@ resource "scaleway_instance_server" "chatbot" {
     delete_on_termination = false
   }
 
-  private_network {
-    pn_id = scaleway_vpc_private_network.chatbot.id
-  }
-
   cloud_init = <<-EOT
     #cloud-config
     disable_root: false

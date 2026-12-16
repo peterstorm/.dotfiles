@@ -4,7 +4,7 @@
 #
 # Invariants (everything else in the repo assumes them):
 #   192.168.0.28  node identity — k3s --node-ip/--advertise-address
-#                 (roles/k3s), Cilium k8sServiceHost, cloudflared origins,
+#                 (roles/k3s, set in default.nix), Cilium k8sServiceHost, cloudflared origins,
 #                 SSH aliases. Held by BOTH NICs at once.
 #   192.168.0.29  transmission Service externalIP (SOCKS :1080 / HTTP :3128,
 #                 k8s/argocd-homelab/transmission). Held by Wi-Fi.

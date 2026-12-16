@@ -1,16 +1,23 @@
 { inputs, config, lib, pkgs, modulesPath, ... }:
 # The chatbot's Scaleway node (Amsterdam): a DEV1-L instance that Terraform creates
 # (k8s/terraform-scaleway) and scripts/install-scaleway-node.sh turns into this host with
-# nixos-anywhere. It runs the chatbot's Redis; PostgreSQL is Scaleway's managed instance on the
-# private network. A server, not a workstation: no `core` role (docker, k3s, terraform, gcc are
-# not wanted on a public box), only what is set here and in the `ssh` role.
+# nixos-anywhere. It is a single-node k3s cluster like the homelab (roles/k3s; Cilium and Argo CD
+# in ./k3s.nix), and everything the chatbot runs, Redis included, is an Argo CD app under
+# k8s/argocd-scaleway. PostgreSQL is Scaleway's managed instance on the private network. A server,
+# not a workstation: no `core` role (docker, terraform, gcc are not wanted on a public box).
+let
+  network = builtins.fromJSON (builtins.readFile ./network.json);
+in
 {
   imports = [
     (modulesPath + "/profiles/qemu-guest.nix")
     inputs.disko.nixosModules.disko
-    inputs.sops-nix.nixosModules.sops
     ./disks.nix
+    ./k3s.nix
   ];
+
+  # The reserved private address (network.json, shared with k8s/terraform-scaleway/network.tf).
+  dotfiles.k3s.nodeAddress = network.node_address;
 
   boot.loader.grub = {
     enable = true;
@@ -44,45 +51,28 @@
   };
   security.sudo.wheelNeedsPassword = false;
 
-  # NetworkManager (lib/host.nix) takes DHCP on both NICs: the public one and the private network
-  # the managed PostgreSQL lives on. Scaleway's security group drops the rest first.
-  networking.firewall.allowedTCPPorts = [ 22 80 443 ];
-
-  # The chatbot's Redis (chatbot repo, docs/runbooks/deploy.md, "Standing production
-  # requirements"): the compliance dead-letter queues hold GDPR accountability data, so writes go
-  # to an append-only file and Redis refuses writes rather than evict when memory runs out.
-  # Loopback only; the chatbot runs on this host.
-  services.redis.servers.chatbot = {
-    enable = true;
-    bind = "127.0.0.1";
-    port = 6379;
-    appendOnly = true;
-    appendFsync = "everysec";
-    settings = {
-      maxmemory = "1gb";
-      maxmemory-policy = "noeviction";
-    };
+  # NetworkManager (lib/host.nix) takes DHCP on both NICs: the public one and the private network,
+  # where IPAM hands out the reserved node address. k3s binds that address, so it waits for it.
+  # The NixOS firewall is off (roles/k3s: it breaks Cilium); Scaleway's security group is the
+  # firewall, open on 22, 80 and 443 only.
+  systemd.services.k3s = {
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
   };
 
-  # The age identity nixos-anywhere placed (scripts/install-scaleway-node.sh, --extra-files).
-  sops.age.keyFile = "/var/lib/sops-nix/keys.txt";
-  sops.age.sshKeyPaths = [ ];
-  sops.gnupg.sshKeyPaths = [ ];
-
-  # The chatbot's login to the managed database (k8s/terraform-scaleway, scaleway_rdb_user). Owned
-  # by root until the chatbot's service user exists; the deploy step hands it over.
-  sops.secrets.chatbot_postgres_password = {
-    sopsFile = ../../secrets/hosts/scaleway/postgres.yaml;
-    key = "chatbot_password";
-  };
+  # The age identity nixos-anywhere placed (scripts/install-scaleway-node.sh, --extra-files). Not
+  # read by sops-nix here: roles/k3s copies it into the argocd namespace for ksops, which decrypts
+  # the k8s/argocd-scaleway secrets (.sops.yaml: &scaleway).
 
   environment.systemPackages = with pkgs; [
     git
     htop
     curl
-    redis # redis-cli
+    kubectl
     postgresql_16 # psql, for the managed instance
   ];
+
+  environment.variables.KUBECONFIG = "/etc/rancher/k3s/k3s.yaml";
 
   # The first install's release: never bump this on upgrades (it pins stateful defaults).
   system.stateVersion = lib.mkForce "26.11";

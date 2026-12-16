@@ -7,11 +7,12 @@
 #
 # Before anything is erased it checks, and refuses on any failure:
 #   - the target answers ssh as root and is NOT already NixOS (/etc/NIXOS): a second run against an
-#     installed node would wipe Redis's data. Reinstalling is deliberate: FORCE_REINSTALL=1.
+#     installed node would wipe the cluster and Redis's volume. Reinstalling is deliberate:
+#     FORCE_REINSTALL=1.
 #   - the target has exactly one disk, and it is the device machines/scaleway/disks.nix declares
 #     (read from the flake, so the config stays the one definition).
 #   - the age identity sealed in secrets/hosts/scaleway/age-key.yaml is the one .sops.yaml encrypts
-#     the node's secrets to (&scaleway), so the node can decrypt them on first boot.
+#     the node's secrets to (&scaleway), so ksops (Argo CD) can decrypt them from first boot.
 # The identity reaches the node through --extra-files as /var/lib/sops-nix/keys.txt (0600); its
 # plaintext lives only in a 0700 temp directory that is removed on exit.
 #
@@ -101,4 +102,4 @@ if ! "$nix_bin" run "$NIXOS_ANYWHERE" -- \
   exit 3
 fi
 
-echo "installed: ssh peterstorm@$ip, then: systemctl status redis-chatbot; ls -l /run/secrets/chatbot_postgres_password"
+echo "installed: ssh peterstorm@$ip, then: kubectl get nodes; kubectl -n argocd get applications (k8s/terraform-scaleway/README.md, Check)"
