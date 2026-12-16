@@ -24,7 +24,7 @@ INDEX="$ROOT/scripts/inference/INDEX.md"
 
 # The pins, restated: a re-pin is a deliberate edit of both files.
 REPO="local-inference-lab/DeepSeek-V4.1-Flash-1214-TrellisMX-2.35bpw-FLARE"
-REVISION="078e3862ade5e1821d2360f6a78f67783ea3f78a"
+REVISION="27ad8d125ca8a6641f1b10037323bb6db2f9190c"
 CONTAINER="ds41-1214-flash-trellismx-tp2"
 SERVED="deepseek-v4.1-flash-1214-trellismx-tp2"
 

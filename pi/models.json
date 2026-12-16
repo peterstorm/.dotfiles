@@ -73,7 +73,7 @@
         },
         {
           "id": "deepseek-v4.1-flash-1214-trellismx-tp2",
-          "name": "DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare 0.7.4 (Local Inference Lab's signed gb202-tp2 core, calibrated pre-QAD, all weights resident, Engram tables from NVMe, DSpark MTP7, 8 slots, 6.4M KV, 400K ctx cap of the engine's 1M)",
+          "name": "DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare 0.7.4 (Local Inference Lab's signed gb202-tp2 core, calibrated pre-QAD, all weights resident, Engram tables from NVMe, DSpark MTP7, 8 slots, 6.6M KV (core v3), 400K ctx cap of the engine's 1M)",
           "reasoning": true,
           "defaultThinkingLevel": "max",
           "thinkingLevelMap": {
