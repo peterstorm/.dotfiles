@@ -223,11 +223,26 @@ in
         source ${config.sops.templates."db-env".path}
         source ${config.sops.templates."vllm-env".path}
 
-        # GitHub credentials for Maven/GitHub Packages authentication. Set both:
-        # project .mvn/settings.xml files read GITHUB_ACTOR and GITHUB_TOKEN as a
-        # pair, and Loom's Maven runner refuses to start when only one is set.
-        export GITHUB_ACTOR=peterstorm-oi-flex
-        export GITHUB_TOKEN=$(gh auth token 2>/dev/null)
+        # GitHub credentials for Maven/GitHub Packages authentication, scoped to
+        # the Maven process only. Project .mvn/settings.xml files read
+        # GITHUB_ACTOR and GITHUB_TOKEN as a pair (Loom's Maven runner refuses
+        # to start when only one is set), so both are passed together.
+        #
+        # Deliberately NOT exported shell-wide: every process started from an
+        # interactive shell, coding agents included, would inherit the gh token.
+        # Agent-config worms (e.g. AI-Hulud, Dec 2026) harvest exactly such
+        # env tokens to push poisoned CLAUDE.md/AGENTS.md files to more repos.
+        # The token stays in the macOS keychain until a Maven command needs it.
+        _with_gh_maven_creds() {
+          local token
+          token=$(gh auth token 2>/dev/null) || {
+            echo "gh auth token failed; run 'gh auth login'" >&2
+            return 1
+          }
+          GITHUB_ACTOR=peterstorm-oi-flex GITHUB_TOKEN="$token" "$@"
+        }
+        mvn() { _with_gh_maven_creds command mvn "$@"; }
+        mvnw() { _with_gh_maven_creds ./mvnw "$@"; }
 
         seal() {
           kubeseal --controller-namespace=sealed-secrets --format=yaml -o yaml < "$1" > "$2"
