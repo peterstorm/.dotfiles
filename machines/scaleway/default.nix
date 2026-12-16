@@ -1,5 +1,5 @@
 { inputs, config, lib, pkgs, modulesPath, ... }:
-# The chatbot's Scaleway node (Amsterdam): a DEV1-M instance that Terraform creates
+# The chatbot's Scaleway node (Amsterdam): a DEV1-L instance that Terraform creates
 # (k8s/terraform-scaleway) and scripts/install-scaleway-node.sh turns into this host with
 # nixos-anywhere. It runs the chatbot's Redis; PostgreSQL is Scaleway's managed instance on the
 # private network. A server, not a workstation: no `core` role (docker, k3s, terraform, gcc are

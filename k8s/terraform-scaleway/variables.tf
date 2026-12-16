@@ -20,11 +20,14 @@ variable "zone" {
   }
 }
 
-# One Bun process plus Redis: 3 vCPU / 4 GB covers ten-plus tenants with room for nix builds.
+# k3s + Cilium + Argo CD (~2 GB together), Redis capped at 1 GB, the chatbot, and nix builds at
+# their ~1.5 GB peak: 8 GB. DEV1-L (4 vCPU / 8 GB) is the cheapest x86_64 type with 8 GB in
+# nl-ams-1; the cheaper 8 GB BASIC2 types are arm64, which neither this flake's hosts nor the
+# chatbot image target.
 variable "server_type" {
-  description = "Instance commercial type."
+  description = "Instance commercial type. x86_64 only (the .#scaleway NixOS host is x86_64-linux)."
   type        = string
-  default     = "DEV1-M"
+  default     = "DEV1-L"
 }
 
 # Only the bootstrap: scripts/install-scaleway-node.sh replaces it with NixOS (nixos-anywhere), so

@@ -238,7 +238,7 @@
               uid = 1000;
               ssh_keys = builtins.readFile ./authorized_keys.txt;
             }];
-            cpuCores = 3;
+            cpuCores = 4; # DEV1-L
           };
 
         };

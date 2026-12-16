@@ -22,7 +22,7 @@ respond() { printf '%s' "$2" >"$out"; printf '%s' "$1"; }
 
 case $url in
   */products/servers/availability)
-    respond 200 "{\"servers\":{\"DEV1-M\":{\"availability\":\"${FAKE_AVAILABILITY:-available}\"}}}" ;;
+    respond 200 "{\"servers\":{\"DEV1-L\":{\"availability\":\"${FAKE_AVAILABILITY:-available}\"}}}" ;;
   */servers\?project=*)
     case ${FAKE_KEY_MODE:-ok} in
       ok) respond 200 '{"servers":[]}' ;;

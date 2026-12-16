@@ -5,7 +5,7 @@ managed PostgreSQL 16. Amsterdam (`nl-ams`), the closest Scaleway region to the 
 
 | Piece | Where | Defined in |
 |-------|-------|------------|
-| Instance `scaleway` (DEV1-M, 3 vCPU / 4 GB, 40 GB block volume) | `nl-ams-1` | `server.tf` |
+| Instance `scaleway` (DEV1-L, 4 vCPU / 8 GB x86_64, 40 GB block volume) | `nl-ams-1` | `server.tf` |
 | NixOS on it, Redis (AOF, `noeviction`, loopback) | the instance | `machines/scaleway`, flake `.#scaleway` |
 | Managed PostgreSQL 16 (DB-DEV-S, encrypted, daily backups kept 14 days in another region) | `nl-ams`, private network only | `database.tf` |
 | Private network the two share; flexible IP; security group (22, 80, 443, ICMP) | `nl-ams` | `network.tf` |

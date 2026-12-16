@@ -19,7 +19,7 @@
 # Write access is not probed: no Scaleway write endpoint rejects an empty body before it
 # authorizes without risking a created resource. It follows from the IAM policy instead
 # (AllProductsFullAccess on the project; see k8s/terraform-scaleway/README.md).
-# It also reports, without failing, the availability of SCW_SERVER_TYPE (default DEV1-M) in
+# It also reports, without failing, the availability of SCW_SERVER_TYPE (default DEV1-L, the stack's type) in
 # SCW_ZONE (default nl-ams-1, the stack's zone) from the public products/servers/availability
 # endpoint.
 #
@@ -37,7 +37,7 @@ cd "$here/.."
 api=${SCW_API:-https://api.scaleway.com}
 curl_bin=${CURL:-curl}
 zone=${SCW_ZONE:-nl-ams-1}
-server_type=${SCW_SERVER_TYPE:-DEV1-M}
+server_type=${SCW_SERVER_TYPE:-DEV1-L}
 project=${SCW_PROJECT_ID:-}
 sealed=secrets/hosts/scaleway/scw.yaml
 

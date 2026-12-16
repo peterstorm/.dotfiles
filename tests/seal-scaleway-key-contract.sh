@@ -67,7 +67,7 @@ f=$(sealed_of "$tmp/ok")
 if grep -qF "$SECRET" "$f"; then fail "the secret key is in the sealed file in plaintext"; fi
 case "$OUT" in *"$SECRET"*) fail "the secret key was printed" ;; esac
 if grep -qF "$SECRET" "$tmp/argv"; then fail "the secret key reached curl's argv"; fi
-case "$OUT" in *"DEV1-M is available in nl-ams-1"*) ;; *) fail "availability was not reported: $OUT" ;; esac
+case "$OUT" in *"DEV1-L is available in nl-ams-1"*) ;; *) fail "availability was not reported: $OUT" ;; esac
 
 # 2. Availability never blocks sealing, and a shortage is named.
 new_repo short
