@@ -9,8 +9,9 @@
 #   download-ds41-1214-trellismx.sh --wait     start or attach, wait, then --verify
 #   download-ds41-1214-trellismx.sh --verify   re-hash all 144 files; on success write the marker
 #
-# 359.84 GiB into $TRELLISMX_ROOT/package (default /models/ds41/ds41-1214-trellismx/package, on
-# the pool: /models/nvme2 holds the 1017 package and 1214's native Checkpoint and Engram copy).
+# 359.84 GiB into $TRELLISMX_ROOT/package (default /models/ds41/trellismx-1214/package, its own
+# dataset on the pool: /models/nvme2 holds the 1017 package and 1214's native Checkpoint and
+# Engram copy). The dataset's 16K records are for the Engram tables Flare reads at random.
 # Flare reads the Engram tables from the package while serving, so it must be local NVMe; the
 # pool is. Every start refuses unless the filesystem can take what is still missing plus
 # TRELLISMX_FREE_MARGIN_BYTES.
