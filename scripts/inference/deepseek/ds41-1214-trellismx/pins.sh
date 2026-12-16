@@ -16,19 +16,23 @@ SCRIPT_DIR_1214_TMX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR_1214_TMX/../ds41-trellismx/pins.sh"
 
 # --- the package -----------------------------------------------------------------
-# gb202 as it stood at 2026-12-15T12:29Z ("Release DeepSeek-V4.1-Flash-1214 Hybrid TrellisMX
-# 2.35bpw unified gb202 core v2 (gb202-tp1+tp2-202612151118)"). `main` holds only the card.
+# gb202 as it stood at 2026-12-16T04:00Z ("Release DeepSeek-V4.1-Flash-1214 Hybrid TrellisMX
+# 2.35bpw unified gb202 core v3 (gb202-tp1+tp2-202612160237) — fixes C>=2 verify pack RAW + C=1 mHC
+# wait_pdl=False WAR + FI #540/#548"). `main` holds only the card. The publisher squashed gb202 to
+# this one commit: core v2 (078e3862, served 2026-12-15/16) is gone from the Hub. v3 is the same
+# weights (132 files byte-identical) with a rebuilt core: the signed model.safetensors and each
+# rank's graphs, kernels and initial-state (runbook, "Verified against the publisher").
 TRELLISMX_REPO="local-inference-lab/DeepSeek-V4.1-Flash-1214-TrellisMX-2.35bpw-FLARE"
-TRELLISMX_REVISION="078e3862ade5e1821d2360f6a78f67783ea3f78a"
+TRELLISMX_REVISION="27ad8d125ca8a6641f1b10037323bb6db2f9190c"
 # The same TP2 closure patterns as 1017 (sourced): they select 144 of the revision's 168 files.
 # package.manifest: the LFS objects' own sha256 from the Hub API, and for the 5 small git files a
-# sha256 taken on 2026-12-15 (each size checked against the API).
-TRELLISMX_MANIFEST_SHA256="8056fc2954deead3f6d0093af1aa72d1999fac706d7692da9411ec299467259a"
+# sha256 of the content fetched at this revision, its git blob id checked against the API.
+TRELLISMX_MANIFEST_SHA256="310e7664dc92725664f096e90155d487d746b232e043c05bfe48ee3af976d4ea"
 TRELLISMX_FILES=144
-TRELLISMX_BYTES=386373068175 # 359.84 GiB of the revision's 370.11 GiB
+TRELLISMX_BYTES=386372792279 # 359.84 GiB of the revision's 370.11 GiB
 # The signed core; publisher.json hashes to the 1017 pin (TRELLISMX_PUBLISHER_KEYS_SHA256,
 # sourced): the same key signs both.
-TRELLISMX_CORE_SHA256="9d65f121de26c7b5d02d9aba73e33dd40db03eb7575586d48be50c78799b9c0f"
+TRELLISMX_CORE_SHA256="6c8bb22b6adac3031f8330d8061a3fcfcaa49219fd3ba1424a692c2427c03fa2"
 
 # --- the profile -----------------------------------------------------------------
 TRELLISMX_CONTAINER="ds41-1214-flash-trellismx-tp2"

@@ -14,7 +14,8 @@ differs for 1214 and what was measured.
 
 ## What it is
 
-Local Inference Lab's `DeepSeek-V4.1-Flash-1214-TrellisMX-2.35bpw-FLARE@078e3862`, the gb202 core's
+Local Inference Lab's `DeepSeek-V4.1-Flash-1214-TrellisMX-2.35bpw-FLARE@27ad8d12` (core v3, served since
+2026-12-16; core v2 `078e3862` before it, see *Core v3*), the gb202 core's
 TP2 deployment (`gb202-tp2`, all weights resident), served by their unmodified Flare 0.7.4 runtime —
 the card: *"100% compatible with unmodified `ghcr.io/local-inference-lab/flare:release` (`v0.7.4`)"*.
 Same runtime image, signing key, publisher and card serving arguments as 1017: the 1214 pins
@@ -67,6 +68,7 @@ cache, 8 slots, PCIe check bypassed, 400 W. Receipts in `/models/nvme2/bench/ds4
 | graphical session, old 1M dataset (`graphical/`) | 113 | 180 | 233 | 21.6k / 22.8k |
 | headless, old 1M dataset | 146 | 224 | 282 | 21.3k / 22.3k |
 | **headless, own dataset** (`zfs-16k/`) | **222** | **413** | **541** | **21.0k / 22.0k** |
+| **core v3**, headless, own dataset (`core-v3/`) | **229** | **402** | **542** | **21.3k / 22.3k** |
 | 1017 package, same day, headless (control, `control-1017-2026-12-16/`) | 241 | — | 560 | |
 | 1017 package, 2026-12-13 (its runbook) | 262 | 429 | 563 | 21.4k / 22.3k |
 
@@ -107,16 +109,25 @@ deploy for now"). Pi's catalog entry is 1017 `trellis`'s, renamed: text only, ma
   `initial-state`, and the README, 0.59 GiB in all. We serve core v2 as published; v3 is the same
   weights with a rebuilt core.
 
+## Core v3 (2026-12-16)
+
+Re-pinned to `27ad8d12`. `package.manifest` was regenerated from the Hub listing at that revision
+(LFS sha256 from the API; each small git file fetched, its git blob id checked, then hashed): the
+same 144 paths, 8 lines changed. The downloader fetched only the changed files (0.59 GiB) and
+`--verify` re-hashed all 144: `PACKAGE OK`. The new core files landed in 16K blocks (the dataset's
+recordsize; they are read once at start, ≤ 286 MB each).
+
+Against v2, same conditions: decode C=1 / C=4 / C=8 229 / 402 / 542 tok/s (v2: 222 / 413 / 541),
+prefill 21.3k / 22.3k (v2: 21.0k / 22.0k), MTP acceptance 2.50 / 2.15 / 2.37 — within noise; **KV
+6,599,808 tokens** (v2: 6,414,720, +2.9 %), boot 25.7 s. The publisher's fixes are correctness and
+race fixes, not speed. The switch's full acceptance and the known-answer and tool-call checks pass.
+
 ## Open
 
-1. **Core v3** (above): the publisher's fixes touch decode at C=1 and verification at C>=2, where
-   this package trails its card. Re-pin `TRELLISMX_REVISION` to `27ad8d12`, regenerate
-   `package.manifest` (and `TRELLISMX_CORE_SHA256`, sizes) from the Hub listing, and re-run the
-   downloader: it fetches only the 7 changed files (0.59 GiB), then `--verify`. Re-measure.
-2. **The native arm** of the paired bench, to pair today's 24 episodes against `deepseek-1214`
+1. **The native arm** of the paired bench, to pair today's 24 episodes against `deepseek-1214`
    (about 1.5 h): `bun src/cli.ts run --arm native-1214 --model deepseek-v4.1-flash-1214-native
    --temperature 1 --top-p 1 --reps 3 --results /models/nvme2/bench/ds41-1214-trellismx/runs.jsonl`,
    then `report --a native-1214 --b trellismx-1214`.
-3. **Flare 0.7.5** (`flare:release` moved to it on 2026-12-16, digest `9316fad2…`, revision
+2. **Flare 0.7.5** (`flare:release` moved to it on 2026-12-16, digest `9316fad2…`, revision
    `a8f43fb9`). Not needed — the card targets 0.7.4 — but worth an A/B once pinned.
-4. **The QAD-v5 refresh** of this package (re-pin, re-download the changed files, re-measure).
+3. **The QAD-v5 refresh** of this package (re-pin, re-download the changed files, re-measure).
