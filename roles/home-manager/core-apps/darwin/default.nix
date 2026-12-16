@@ -29,8 +29,6 @@ in
     # OpenShift SealedSecret (kube_apps_openshift alert-bridge/prod).
     (util.sops.userSecret "uptrends-api-username" "uptrends.yaml" "api_username")
     (util.sops.userSecret "uptrends-api-password" "uptrends.yaml" "api_password")
-    # Personal access token for the company Jira/Confluence, for
-    # reading the second-brands Confluence spaces from this machine.
     (util.sops.userSecret "jira-pat" "jira.yaml" "pat")
     # Classic PAT of peterstorm-oi-flex with ONLY the read:packages scope (GitHub
     # Packages' Maven registry takes no fine-grained tokens). It can download
@@ -107,6 +105,53 @@ in
   
   # Configuration
   (let
+    # Secret sets loadable on demand: `with-secrets <set>... -- <cmd>`. One
+    # source of truth for the names, the usage text and the template paths.
+    # None of these is sourced into an interactive shell: an exported secret is
+    # inherited by every process the shell starts, coding agents included, which
+    # is what agent-config worms (e.g. AI-Hulud, Dec 2026) harvest.
+    secretSets = {
+      db = "db-env";
+      vllm = "vllm-env";
+      uptrends = "uptrends-env";
+      jira = "jira-env";
+    };
+    secretSetNames = lib.concatStringsSep ", " (lib.attrNames secretSets);
+
+    # Loads the named sets into ONE process and execs it, e.g.
+    #   with-secrets db -- mvn spring-boot:run
+    # A real executable, not a shell function, so it behaves the same from a
+    # terminal, an agent's Bash tool or a Loom check. An unknown set is refused,
+    # never defaulted, and the command must follow `--`.
+    withSecrets = pkgs.writeShellApplication {
+      name = "with-secrets";
+      text = ''
+        usage() {
+          echo "usage: with-secrets <set>... -- <command> [args...]   (sets: ${secretSetNames})" >&2
+          exit 2
+        }
+        sets=()
+        while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+          sets+=("$1")
+          shift
+        done
+        [ "''${1:-}" = "--" ] || usage
+        shift
+        [ "''${#sets[@]}" -gt 0 ] && [ "$#" -gt 0 ] || usage
+        for set in "''${sets[@]}"; do
+          case "$set" in
+          ${lib.concatStrings (lib.mapAttrsToList (set: template: ''
+            ${set}) env_file=${config.sops.templates.${template}.path} ;;
+          '') secretSets)}
+            *) echo "with-secrets: unknown set '$set' (known: ${secretSetNames})" >&2; exit 2 ;;
+          esac
+          # shellcheck source=/dev/null
+          source "$env_file"
+        done
+        exec "$@"
+      '';
+    };
+
     # ssh ProxyCommand for the hosts behind the Access-gated tunnel:
     # `cf-access-ssh-proxy <host>` speaks ssh over stdin/stdout through
     # `cloudflared access ssh`, with that host's own token. The token comes from
@@ -192,6 +237,7 @@ in
       '';
 
     home.packages = with pkgs;[
+      withSecrets
       wget
       openshift
       kubectl
@@ -246,10 +292,6 @@ in
 
     ];
 
-    programs.bash.initExtra = ''
-      source ${config.sops.templates."vllm-env".path}
-    '';
-
     programs.zsh = {
       enable = true;
       shellAliases = {
@@ -259,10 +301,9 @@ in
         # Add your custom aliases here
       };
       initContent = ''
-        # Source database environment variables
-        source ${config.sops.templates."db-env".path}
-        source ${config.sops.templates."vllm-env".path}
-
+        # No secrets are sourced here: they load per command via
+        # `with-secrets <set> -- <cmd>` (sets: ${secretSetNames}).
+        #
         # No GITHUB_TOKEN/GITHUB_ACTOR here, deliberately. Exporting them
         # shell-wide hands the gh token to every process started from a shell,
         # coding agents included; agent-config worms (e.g. AI-Hulud, Dec 2026)
