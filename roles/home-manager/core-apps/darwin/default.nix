@@ -30,6 +30,11 @@ in
     (util.sops.userSecret "uptrends-api-username" "uptrends.yaml" "api_username")
     (util.sops.userSecret "uptrends-api-password" "uptrends.yaml" "api_password")
     (util.sops.userSecret "jira-pat" "jira.yaml" "pat")
+    # Atlassian Cloud API token, for reading Jira Cloud issues. Separate from
+    # jira-pat: Cloud authenticates email:token with Basic auth at the site URL.
+    (util.sops.userSecret "jira-cloud-site" "jira-cloud.yaml" "site")
+    (util.sops.userSecret "jira-cloud-email" "jira-cloud.yaml" "email")
+    (util.sops.userSecret "jira-cloud-api-token" "jira-cloud.yaml" "api_token")
     # Classic PAT of peterstorm-oi-flex with ONLY the read:packages scope (GitHub
     # Packages' Maven registry takes no fine-grained tokens). It can download
     # oister-flexii packages and nothing else: git and gh keep using the gh
@@ -68,6 +73,13 @@ in
     # (Authorization: Bearer $JIRA_PAT), never in a URL.
     (util.sops.envTemplate "jira-env" {
       JIRA_PAT = "jira-pat";
+    })
+    # Loaded per command: `with-secrets jira-cloud -- <cmd>`. Hand the token to
+    # curl on stdin (`-K -`), never in argv or a URL.
+    (util.sops.envTemplate "jira-cloud-env" {
+      JIRA_CLOUD_SITE = "jira-cloud-site";
+      JIRA_CLOUD_EMAIL = "jira-cloud-email";
+      JIRA_CLOUD_API_TOKEN = "jira-cloud-api-token";
     })
     (util.sops.envTemplate "cf-access-env" {
       CF_ACCESS_CLIENT_ID = "cf-access-vllm-id";
@@ -113,6 +125,7 @@ in
       vllm = "vllm-env";
       uptrends = "uptrends-env";
       jira = "jira-env";
+      jira-cloud = "jira-cloud-env";
     };
     secretSetNames = lib.concatStringsSep ", " (lib.attrNames secretSets);
 
