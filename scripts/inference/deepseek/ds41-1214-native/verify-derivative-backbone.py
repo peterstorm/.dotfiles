@@ -7,7 +7,8 @@ jcartu's WARMIND-1214 ships a DERIVATIVE.json that names the edited families and
 tensor's digests (1017's listed them, which ds4-native's `hf-backbone verify` checks). So this check
 derives the edits from the rule the card states and compares the bytes themselves:
 
-  - both files hold the same tensors, each with the same dtype, shape and length (layout);
+  - both files hold the same tensors, each with the same dtype, shape and length, and each file
+    holds every byte its header promises (layout: a truncated file is refused, not read as edited);
   - exactly N tensor names match REGEX (the declared edits), and every one of them differs;
   - every other tensor is byte-identical to the base (no unlisted change).
 
@@ -18,11 +19,13 @@ line when the derivative passes, 1 with every finding otherwise, 2 for bad argum
 
 import argparse
 import json
+import os
 import re
 import struct
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from typing import BinaryIO
 
 CHUNK = 64 * 1024 * 1024
 
@@ -63,10 +66,16 @@ def layout_findings(base: Header, derived: Header) -> list[str]:
     return findings
 
 
+def size_findings(label: str, header: Header, data_start: int, file_size: int) -> list[str]:
+    """A file shorter than its header's data: its tensors cannot all be read."""
+    need = data_start + max((t.end for t in header.values()), default=0)
+    return [] if file_size >= need else [f"layout: the {label} is {file_size} bytes, its header needs {need}"]
+
+
 def edit_findings(names: Iterable[str], edited: re.Pattern[str], count: int, same: Callable[[str], bool]) -> list[str]:
     """The declared edits: exactly COUNT names match, each changed; every other tensor unchanged."""
     names = sorted(names)
-    declared = [n for n in names if edited.fullmatch(n)]
+    declared = {n for n in names if edited.fullmatch(n)}
     findings = [] if len(declared) == count else [f"declared: {len(declared)} tensors match the edit rule, not {count}"]
     for name in names:
         unchanged = same(name)
@@ -87,18 +96,18 @@ def read_header(path: str) -> tuple[Header, int]:
         return parse_header(f.read(length)), 8 + length
 
 
-def same_bytes(base_path: str, base_data: int, derived_path: str, derived_data: int, base: Header, derived: Header) -> Callable[[str], bool]:
+def same_bytes(fb: BinaryIO, base_data: int, fd: BinaryIO, derived_data: int, base: Header, derived: Header) -> Callable[[str], bool]:
+    """Whether a tensor's bytes are equal in the two open files (their sizes are checked first)."""
     def same(name: str) -> bool:
         b, d = base[name], derived[name]
-        with open(base_path, "rb") as fb, open(derived_path, "rb") as fd:
-            fb.seek(base_data + b.begin)
-            fd.seek(derived_data + d.begin)
-            left = b.end - b.begin
-            while left:
-                n = min(CHUNK, left)
-                if fb.read(n) != fd.read(n):
-                    return False
-                left -= n
+        fb.seek(base_data + b.begin)
+        fd.seek(derived_data + d.begin)
+        left = b.end - b.begin
+        while left:
+            n = min(CHUNK, left)
+            if fb.read(n) != fd.read(n):
+                return False
+            left -= n
         return True
 
     return same
@@ -119,9 +128,14 @@ def main(argv: list[str]) -> int:
 
     base, base_data = read_header(args.base)
     derived, derived_data = read_header(args.derived)
-    findings = layout_findings(base, derived)
+    findings = (
+        layout_findings(base, derived)
+        + size_findings("base", base, base_data, os.path.getsize(args.base))
+        + size_findings("derivative", derived, derived_data, os.path.getsize(args.derived))
+    )
     if not findings:
-        findings = edit_findings(base.keys(), edited, args.count, same_bytes(args.base, base_data, args.derived, derived_data, base, derived))
+        with open(args.base, "rb") as fb, open(args.derived, "rb") as fd:
+            findings = edit_findings(base.keys(), edited, args.count, same_bytes(fb, base_data, fd, derived_data, base, derived))
     if findings:
         print("\n".join(findings), file=sys.stderr)
         return 1

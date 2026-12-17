@@ -79,6 +79,9 @@ DS41_1214_BACKBONE_BYTES=$((10 * 1024 * 1024 * 1024))
 DS41_1214_WARMIND_REPO="jcartu/WARMIND-1214"
 # shellcheck disable=SC2034
 DS41_1214_WARMIND_REVISION="d0b47064f3c10fd4d4a8f02badc9427bf9e3c9d0"
+# The source its Backbone's header, its build mark and the launcher's check all name.
+# shellcheck disable=SC2034
+DS41_1214_WARMIND_SOURCE="$DS41_1214_WARMIND_REPO@$DS41_1214_WARMIND_REVISION"
 # The edit, as the build's check takes it (verify-derivative-backbone.py): a full-match regex over
 # Backbone tensor names and how many it must name. Its DERIVATIVE.json lists families and layers,
 # not each tensor's digests, so the check compares the bytes with DeepSeek's own Backbone.

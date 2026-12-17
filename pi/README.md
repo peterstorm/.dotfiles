@@ -241,7 +241,7 @@ this server with the real Neovim adapter, and reads replies this extension write
 ## Local AI Workstation
 
 `models.json` registers one OpenAI-compatible provider on the `desktop` workstation
-with the four **primary** models, served by three engines that take turns on port 8000
+with the five **primary** models, served by three engines that take turns on port 8000
 (the full table, with launchers and pins, is `scripts/inference/INDEX.md`). Every
 DeepSeek-V4.1-Flash-1017 model (`warmind`, the 1017 `deepseek`, `trellis`) retired on 2026-12-16
 with its weights; `warmind` returned on 2026-12-17 as WARMIND-1214:

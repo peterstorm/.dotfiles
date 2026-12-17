@@ -3,8 +3,8 @@
 
 Small safetensors files made here stand in for DeepSeek's Backbone and a derivative's. The tests
 prove: a derivative that edits exactly the declared tensors passes; one that also changes another
-tensor, leaves a declared one alone, or holds another layout fails and names it; a rule matching
-the wrong number of tensors fails. Standard library only:
+tensor, leaves a declared one alone, holds another layout or is cut short fails and names it; a rule
+matching the wrong number of tensors fails. Standard library only:
 
     python3 -I tests/test_ds41_1214_verify_derivative_backbone.py
 """
@@ -96,6 +96,14 @@ class VerifyDerivativeBackbone(unittest.TestCase):
         status, _, err = self.run_check(safetensors(self.warmind(), dtype="BF16"))
         self.assertEqual(status, 1)
         self.assertIn("layout: layers.0.attn.wo_b.weight is F8_E4M3[64] in the base, BF16[64] in the derivative", err)
+
+    def test_a_truncated_derivative_is_refused_not_read_as_edited(self):
+        # Cut inside a declared tensor's bytes: a short read must not pass for an edit.
+        whole = safetensors(self.warmind())
+        status, _, err = self.run_check(whole[:-10])
+        self.assertEqual(status, 1)
+        self.assertIn("layout: the derivative is", err)
+        self.assertIn("its header needs", err)
 
     def test_a_bad_rule_is_an_argument_error(self):
         with redirect_stderr(io.StringIO()):

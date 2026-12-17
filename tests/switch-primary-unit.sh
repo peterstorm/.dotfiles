@@ -261,6 +261,10 @@ check "start warmind launches the 1214 launcher with WARMIND's weights" \
   '[ "$(start_primary warmind)" = "ds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=warmind --launch" ]'
 check "stop warmind stops WARMIND's container" \
   '[ "$(stop_primary warmind)" = "ds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=warmind --stop" ]'
+check "preflight deepseek-1214 and warmind check their own weights' launch" \
+  '[ "$(preflight_primary deepseek-1214)$(preflight_primary warmind)" = "ds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=deepseek --preflightds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=warmind --preflight" ]'
+check "the other primaries have no preflight of their own here (their switchers gate themselves)" \
+  '[ -z "$(preflight_primary glm)$(preflight_primary deepseek)" ]'
 check "an inherited WEIGHTS cannot pick the other ds4-native primary" \
   '[ "$(WEIGHTS=warmind start_primary deepseek-1214)$(WEIGHTS=deepseek stop_primary warmind)" = "ds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=deepseek --launchds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=warmind --stop" ]'
 check "start deepseek runs its switcher with the PCIe bypass and the launcher's defaults" \
@@ -361,6 +365,7 @@ start_primary() { echo "start:$1" >>"$log_file"; [[ " ${FAIL_STARTS:-} " != *" $
 inference_require_idle_endpoint() { echo idle >>"$log_file"; return "${IDLE_RC:-0}"; }
 wait_for_free_gpus() { echo gpus >>"$log_file"; return 0; }
 report() { echo "report:$1" >>"$log_file"; }
+preflight_primary() { echo "preflight:$1" >>"$log_file"; return "${PREFLIGHT_RC:-0}"; }
 # switch_out, switch_rc and calls are read by the check() eval strings below.
 # shellcheck disable=SC2034
 run_switch() {
@@ -378,22 +383,25 @@ run_switch deepseek deepseek-1214
 check "1214 native to deepseek goes straight to its switcher" '[ "$switch_rc" = 0 ] && [ "$calls" = "start:deepseek report:deepseek" ]'
 run_switch deepseek-1214 deepseek
 check "deepseek to 1214 native: gate, stop deepseek, wait, start, report" \
-  '[ "$switch_rc" = 0 ] && [ "$calls" = "idle stop:deepseek gpus start:deepseek-1214 report:deepseek-1214" ]'
+  '[ "$switch_rc" = 0 ] && [ "$calls" = "preflight:deepseek-1214 idle stop:deepseek gpus start:deepseek-1214 report:deepseek-1214" ]'
 FAIL_STARTS="deepseek-1214" run_switch deepseek-1214 glm
 check "a failed 1214 start restores glm" \
-  '[ "$switch_rc" = 1 ] && [ "$calls" = "idle stop:glm gpus start:deepseek-1214 gpus start:glm" ]'
+  '[ "$switch_rc" = 1 ] && [ "$calls" = "preflight:deepseek-1214 idle stop:glm gpus start:deepseek-1214 gpus start:glm" ]'
 FAIL_STARTS="deepseek-1214 glm" run_switch deepseek-1214 glm
 check "failed rollback says nothing serves" '[ "$switch_rc" = 1 ] && [[ "$switch_out" == *"nothing serves"* ]]'
 FAIL_STARTS="deepseek-1214" run_switch deepseek-1214 deepseek
 check "a failed 1214 start restores deepseek" \
-  '[ "$switch_rc" = 1 ] && [ "$calls" = "idle stop:deepseek gpus start:deepseek-1214 gpus start:deepseek" ]'
+  '[ "$switch_rc" = 1 ] && [ "$calls" = "preflight:deepseek-1214 idle stop:deepseek gpus start:deepseek-1214 gpus start:deepseek" ]'
 IDLE_RC=1 run_switch deepseek-1214 glm
-check "busy endpoint stops nothing" '[ "$switch_rc" = 1 ] && [ "$calls" = idle ]'
+check "busy endpoint stops nothing" '[ "$switch_rc" = 1 ] && [ "$calls" = "preflight:deepseek-1214 idle" ]'
 STOP_RC=1 run_switch deepseek-1214 glm
-check "a failed stop starts nothing" '[ "$switch_rc" = 1 ] && [ "$calls" = "idle stop:glm" ]'
+check "a failed stop starts nothing" '[ "$switch_rc" = 1 ] && [ "$calls" = "preflight:deepseek-1214 idle stop:glm" ]'
+PREFLIGHT_RC=1 run_switch warmind deepseek-1214
+check "a target that fails its preflight stops nothing: the current primary keeps serving" \
+  '[ "$switch_rc" = 1 ] && [ "$calls" = "preflight:warmind" ] && [[ "$switch_out" == *"warmind fails its preflight; deepseek-1214 keeps serving"* ]]'
 run_switch deepseek-1214 none
 check "1214 from nothing: no idle gate, no rollback target" \
-  '[ "$switch_rc" = 0 ] && [ "$calls" = "stop:none gpus start:deepseek-1214 report:deepseek-1214" ]'
+  '[ "$switch_rc" = 0 ] && [ "$calls" = "preflight:deepseek-1214 stop:none gpus start:deepseek-1214 report:deepseek-1214" ]'
 run_switch glm deepseek
 check "to glm: its own switcher does gate and rollback" '[ "$switch_rc" = 0 ] && [ "$calls" = "start:glm report:glm" ]'
 FAIL_STARTS="glm" run_switch glm deepseek
@@ -450,7 +458,7 @@ run deepseek
 check "an already-serving deepseek reports without switching" '[ "$request_rc" = 0 ] && [ "$calls" = "report:deepseek" ]'
 run deepseek-1214
 check "deepseek to 1214 native goes through the ds4-native path" \
-  '[ "$request_rc" = 0 ] && [ "$calls" = "idle stop:deepseek gpus start:deepseek-1214 report:deepseek-1214" ]'
+  '[ "$request_rc" = 0 ] && [ "$calls" = "preflight:deepseek-1214 idle stop:deepseek gpus start:deepseek-1214 report:deepseek-1214" ]'
 run glm
 check "deepseek to glm goes through the Hyperflare switcher" '[ "$request_rc" = 0 ] && [ "$calls" = "start:glm report:glm" ]'
 state; finished[$DEEPSEEK_CONTAINER]=2026-12-16T12:00:00Z
@@ -464,17 +472,17 @@ run deepseek-1214
 check "an already-serving deepseek-1214 reports without switching" '[ "$request_rc" = 0 ] && [ "$calls" = "report:deepseek-1214" ]'
 run toggle
 check "toggle from deepseek-1214 to warmind: gate, stop, wait, start, report" \
-  '[ "$request_rc" = 0 ] && [ "$calls" = "idle stop:deepseek-1214 gpus start:warmind report:warmind" ]'
+  '[ "$request_rc" = 0 ] && [ "$calls" = "preflight:warmind idle stop:deepseek-1214 gpus start:warmind report:warmind" ]'
 state; running[$WARMIND_CONTAINER]=0
 run status
 check "status names warmind's served id and toggles it to deepseek-1214" \
   '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     warmind (warmind-1214-native)"* ]] && [[ "$request_out" == *"toggle ->   start:deepseek-1214"* ]]'
 run toggle
 check "toggle from warmind back to deepseek-1214 through the ds4-native path" \
-  '[ "$request_rc" = 0 ] && [ "$calls" = "idle stop:warmind gpus start:deepseek-1214 report:deepseek-1214" ]'
+  '[ "$request_rc" = 0 ] && [ "$calls" = "preflight:deepseek-1214 idle stop:warmind gpus start:deepseek-1214 report:deepseek-1214" ]'
 FAIL_STARTS="deepseek-1214" run toggle
 check "a failed deepseek-1214 start restores warmind" \
-  '[ "$request_rc" = 1 ] && [ "$calls" = "idle stop:warmind gpus start:deepseek-1214 gpus start:warmind" ]'
+  '[ "$request_rc" = 1 ] && [ "$calls" = "preflight:deepseek-1214 idle stop:warmind gpus start:deepseek-1214 gpus start:warmind" ]'
 run deepseek
 check "warmind to deepseek goes straight to the TrellisMX switcher" '[ "$request_rc" = 0 ] && [ "$calls" = "start:deepseek report:deepseek" ]'
 state; running[$GLM_CONTAINER]=0

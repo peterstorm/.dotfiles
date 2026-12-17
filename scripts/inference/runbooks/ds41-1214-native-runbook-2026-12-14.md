@@ -8,7 +8,8 @@ no longer needs one.
 
 **Status (2026-12-17):** the launcher also serves the `warmind` primary: jcartu's WARMIND-1214
 with everything else of this profile (`WEIGHTS=warmind`, its own container; *WARMIND-1214* below).
-Wired into `switch-primary.sh` and Pi, its Backbone not yet built.
+Built and checked the same day (1261 Backbone tensors, the 132 declared ones edited, every other byte
+DeepSeek's), then served once as a test switch, which answered, before `deepseek` came back.
 
 **Status (2026-12-15):** the `deepseek-1214` primary: `switch-primary.sh deepseek-1214` (or
 `/switch deepseek-1214` in Pi) starts it through this launcher on the ds4-native path, and Pi
@@ -197,8 +198,8 @@ compares bytes instead (`verify-derivative-backbone.py`, in the engine image's p
 The download is the Backbone alone, ~10 GB by range requests, like DeepSeek's. Nothing else is fetched
 or built.
 
-**Open:** not yet built or served. To bring it up: `build-ds41-1214-native.sh warmind`, then
-`switch-primary.sh warmind` (or `/switch warmind`). No refusal or quality measurement of 1214's edit
+To serve it: `switch-primary.sh warmind` (or `/switch warmind`); it refuses to start until
+`build-ds41-1214-native.sh warmind` has fetched and checked its Backbone. **Open:** no refusal or quality measurement of 1214's edit
 on this engine yet; the card's (refusals 89 → 1 of 100, SQuAD 2.0 answerable 92.0 → 91.0 %) are from
 its own DUO steering, not from these weights.
 

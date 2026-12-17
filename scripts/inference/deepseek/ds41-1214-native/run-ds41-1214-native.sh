@@ -6,7 +6,7 @@
 # container restarts with Docker at boot until it is stopped.
 #
 # It serves two primaries, by WEIGHTS, each in its own container: `deepseek-1214` (WEIGHTS=deepseek,
-# the default, since 2026-12-15) and `warmind` (WEIGHTS=warmind, jcartu's WARMIND-1214, drafted
+# the default, since 2026-12-15) and `warmind` (WEIGHTS=warmind, jcartu's WARMIND-1214, since
 # 2026-12-17). switch-primary.sh runs --launch here with the primary's WEIGHTS (after its idle gate,
 # stopping the previous primary and waiting for free GPUs), and switching to another primary runs
 # --stop with the same WEIGHTS. switch-primary.sh knows the primary by the container's name.
@@ -92,7 +92,7 @@ case "$WEIGHTS" in
     ;;
   warmind)
     BACKBONE="$NATIVE/warmind/backbone.safetensors"
-    BACKBONE_SOURCE="$DS41_1214_WARMIND_REPO@$DS41_1214_WARMIND_REVISION"
+    BACKBONE_SOURCE="$DS41_1214_WARMIND_SOURCE"
     BACKBONE_STEP=warmind
     NAME="ds41-1214-warmind-native"
     SERVED_MODEL="warmind-1214-native"

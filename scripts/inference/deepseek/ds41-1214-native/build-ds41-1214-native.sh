@@ -24,8 +24,7 @@
 #             NATIVE/warmind/backbone.safetensors, ~10 GB; the `warmind` primary serves it
 #
 # Every product names its source: the store's header and the layout file carry REPO@REV, and
-# the engine refuses a store and a layout file that name different ones. Each step's mark holds the
-# Checkpoint, but warmind's holds WARMIND's REPO@REV. Each step refuses to start
+# the engine refuses a store and a layout file that name different ones. Each step refuses to start
 # without room for what it writes plus DS41_1214_FREE_MARGIN_BYTES. The engine and its tools come
 # from run-ds41-1214-native.sh --install. Re-running is safe: a done step is skipped, and an
 # interrupted store build resumes into the same file.
@@ -47,7 +46,7 @@ ENGRAM_COPY="$NATIVE/bin/ds4n-engram-copy-$C12"
 LAYOUT="$NATIVE/engram-layout.safetensors"
 STORE="$NATIVE/experts.ds4n"
 BACKBONE="$NATIVE/backbone.safetensors"
-WARMIND="$DS41_1214_WARMIND_REPO@$DS41_1214_WARMIND_REVISION"
+WARMIND="$DS41_1214_WARMIND_SOURCE"
 WARMIND_BACKBONE="$NATIVE/warmind/backbone.safetensors"
 MANIFEST_FILE="$SCRIPT_DIR/checkpoint.manifest"
 THREADS="${THREADS:-16}"
@@ -155,6 +154,8 @@ step_backbone() {
   mv -f "$BACKBONE.part" "$BACKBONE"
   sha256sum "$BACKBONE" >"$BACKBONE.sha256"
   set_done backbone
+  # WARMIND's Backbone was checked against the one just replaced: it must be checked again.
+  rm -f "$(mark warmind)"
 }
 
 step_warmind() {

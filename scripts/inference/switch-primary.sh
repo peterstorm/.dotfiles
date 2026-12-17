@@ -279,6 +279,16 @@ start_primary() {
   esac
 }
 
+# A ds4-native target's own preflight (every pin and build mark, no GPU). switch_to runs it before
+# the idle gate and the stop, so a target that cannot start (its Backbone not built, a file missing)
+# is refused while the current primary keeps serving, rather than stopped and then restored.
+preflight_primary() {
+  case "$1" in
+    deepseek-1214) WEIGHTS=deepseek "$DS41_1214_RUN" --preflight ;;
+    warmind) WEIGHTS=warmind "$DS41_1214_RUN" --preflight ;;
+  esac
+}
+
 # report PRIMARY [noop]: the one report format callers parse (pi's /switch reads
 # the PRIMARY line, and the no-op line when nothing had to change).
 report() {
@@ -302,8 +312,9 @@ switch_to() {
       return 0
       ;;
   esac
-  # To a ds4-native primary: gate on idle, stop what serves, launch, and on
+  # To a ds4-native primary: its preflight, then gate on idle, stop what serves, launch, and on
   # failure bring the previous primary back with its own launcher.
+  preflight_primary "$target" >/dev/null || { echo "error: $target fails its preflight; $active keeps serving" >&2; return 1; }
   if [ "$active" != none ]; then
     inference_require_idle_endpoint || return 1
   fi

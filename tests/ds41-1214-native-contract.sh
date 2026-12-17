@@ -13,9 +13,11 @@
 #     verification covered all 15,360 Experts; a step refuses without room; the prune refuses before
 #     the store is verified and deletes only the Experts' shards; the Backbone must name the
 #     Checkpoint; the Engram copy is written then checked; a done step is skipped;
-#   - warmind: WARMIND-1214's Backbone is fetched from jcartu's pinned revision only once DeepSeek's
-#     is built, must name that revision, and is kept only when verify-derivative-backbone.py passes
-#     it against DeepSeek's (tests/test_ds41_1214_verify_derivative_backbone.py tests the check);
+#   - warmind: the edit rule names exactly layers 4-36's 132 attn.wo_b/shared_experts.w2 tensors;
+#     WARMIND-1214's Backbone is fetched from jcartu's pinned revision only once DeepSeek's is built,
+#     must name that revision, and is kept only when verify-derivative-backbone.py passes it against
+#     DeepSeek's (tests/test_ds41_1214_verify_derivative_backbone.py tests the check); rebuilding
+#     DeepSeek's Backbone takes WARMIND's mark away;
 #   - launcher: it refuses what the build has not marked, a Backbone of another Checkpoint and an
 #     engine that does not serve from a Checkpoint; preflight checks the copy against the
 #     Checkpoint, mounted read-only; the launch passes --checkpoint-dir and --engram-layout;
@@ -139,7 +141,7 @@ build_dies() { # PATTERN ENV... -- ARGS
   [ "$status" != 0 ] || fail "expected a refusal for build $*: $out"
   [[ "$out" == *"$want"* ]] || fail "expected \"$want\" for build $*: $out"
 }
-warmind="$DS41_1214_WARMIND_REPO@$DS41_1214_WARMIND_REVISION"
+warmind="$DS41_1214_WARMIND_SOURCE"
 marked() { [ "$(cat "$native/.built-$1" 2>/dev/null)" = "$( [ "$1" = warmind ] && echo "$warmind" || echo "$checkpoint")" ]; }
 all_verified="verified 15360 Experts (layers 0 1 2) in 9.0 s, 3.00 GB/s source, all records identical"
 
@@ -176,6 +178,16 @@ marked backbone && [ -f "$native/backbone.safetensors.sha256" ] || fail "the Bac
 
 # --- build: WARMIND's Backbone names jcartu's revision and passes the check against DeepSeek's -----
 [ "$DS41_1214_WARMIND_EDITED" = 132 ] || fail "WARMIND-1214 edits 132 tensors (33 layers x 4)"
+# The real edit rule, over Backbone-shaped names of all 43 layers: exactly the 132 of layers 4-36's
+# attn.wo_b and ffn.shared_experts.w2 (weights and scales), never layer 3 or 37 or another family.
+rule_names="$(for l in $(seq 0 42); do for t in attn.wo_b ffn.shared_experts.w2 attn.wq_a ffn.shared_experts.w1; do
+  for p in weight scale; do echo "layers.$l.$t.$p"; done; done; done)"
+matched="$(grep -Ex "$DS41_1214_WARMIND_EDITED_RE" <<<"$rule_names")"
+[ "$(wc -l <<<"$matched")" = 132 ] || fail "the edit rule names $(wc -l <<<"$matched") tensors, not 132"
+for name in layers.4.attn.wo_b.weight layers.36.ffn.shared_experts.w2.scale; do
+  grep -Fxq "$name" <<<"$matched" || fail "the edit rule misses $name"
+done
+! grep -Eq '^layers\.(3|37)\.|\.(wq_a|w1)\.' <<<"$matched" || fail "the edit rule names a tensor outside layers 4-36's two families"
 build_dies "does not name $warmind" -- warmind
 build_dies "declared edits" STUB_SOURCE="$warmind" STUB_DERIVATIVE_STATUS=1 -- warmind
 if [ -e "$native/warmind/backbone.safetensors" ] || marked warmind; then fail "a WARMIND Backbone that failed the check was kept"; fi
@@ -185,6 +197,11 @@ marked warmind && [ -f "$native/warmind/backbone.safetensors.sha256" ] || fail "
   fail "WARMIND's plan: $runs"
 [[ "$runs" == *"-v $DIR/verify-derivative-backbone.py:/verify.py:ro ds4-native-dev:2 python3 -I /verify.py --edited $DS41_1214_WARMIND_EDITED_RE --count 132 $native/backbone.safetensors $native/warmind/backbone.safetensors.part"* ]] ||
   fail "WARMIND's check: $runs"
+# WARMIND's Backbone was checked against DeepSeek's: rebuilding DeepSeek's takes WARMIND's mark away.
+build_passes -- backbone
+! marked warmind || fail "a rebuilt DeepSeek Backbone left WARMIND's check standing"
+build_passes STUB_SOURCE="$warmind" -- warmind
+marked warmind || fail "WARMIND's Backbone is not marked again after its re-check"
 
 # --- build: the prune deletes the Experts' shards and nothing else ----------------------------------
 build_passes -- prune
