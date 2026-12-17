@@ -44,8 +44,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../../shared/inference-api-key.sh"
 # shellcheck source=scripts/inference/shared/inference-profile-catalog.sh
 source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
-# The package's pins: 1017's by default, 1214's under TRELLISMX_PROFILE=1214 (select-pins.sh;
-# deepseek/ds41-1214-trellismx/run-ds41-1214-trellismx.sh sets it).
+# The package's pins: 1017's by default, 1214's or WARMIND's under TRELLISMX_PROFILE=1214 or
+# warmind (select-pins.sh; the wrappers in deepseek/ds41-1214-trellismx and ds41-1214-warmind set it).
 # shellcheck source=scripts/inference/deepseek/ds41-trellismx/select-pins.sh
 source "$SCRIPT_DIR/select-pins.sh"
 # shellcheck source=scripts/inference/glm53/hyperflare-workstation.sh
@@ -81,7 +81,7 @@ PERF_CHECK_ARG="$(trellismx_pcie_perf_check_args "$PCIE_PERF_CHECK")" || exit 2
 }
 
 labels="$(docker image inspect "$TRELLISMX_IMAGE" --format "$(trellismx_image_labels_format)" 2>/dev/null)" || {
-  echo "error: image $TRELLISMX_IMAGE is absent; run scripts/inference/deepseek/ds41-trellismx/build-ds41-trellismx-image.sh" >&2
+  echo "error: image $TRELLISMX_IMAGE is absent; run TRELLISMX_PROFILE=$TRELLISMX_PROFILE scripts/inference/deepseek/ds41-trellismx/build-ds41-trellismx-image.sh" >&2
   exit 1
 }
 mismatch="$(trellismx_image_matches_pins "$labels")" || { echo "error: image $TRELLISMX_IMAGE: $mismatch" >&2; exit 1; }
@@ -185,6 +185,7 @@ docker run -d --init \
   --security-opt seccomp=unconfined \
   --user "$(id -u):$(id -g)" \
   -e HOME=/flare-home \
+  ${TRELLISMX_RUNTIME_ENV[@]+"${TRELLISMX_RUNTIME_ENV[@]/#/--env=}"} \
   -v "$FLARE_HOME:/flare-home" \
   -v "$PKG:/models:ro" \
   -v "$KEYFILE:/run/inference/api-key:ro" \
