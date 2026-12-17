@@ -482,15 +482,10 @@ in
   # Replaced 2026-09 by this daemon: the 20 s loop re-applies duties fast
   # enough to ride out the chip's register re-asserts without a timer unit.
   #
-  # Hunting (2026-12-17): under bursty inference the GPUs swing 400 W <-> ~110 W
-  # every 10-30 s and PECI follows, 67 <-> 83 °C within seconds, across the
-  # 78-84 °C guard. The 20 s loop mapped each instantaneous sample to a duty,
-  # so the cooler hunted 130 -> 171 -> 213 -> 130 (~1750 <-> 2600 RPM). The
-  # loop now runs every 5 s on a smoothed PECI (~30 s EMA) and steps each duty
-  # toward its target (up 6 a loop at most, down 1/16 of the gap, at least 1),
-  # so a burst pattern settles on one held speed (replay: 148-156 against
-  # 130-234) and a load's end winds down in ~90 s. No raw-spike override:
-  # one 84 °C sample would surge the fans for no cooling (fan-law.sh).
+  # Hunting (2026-12-17): the 20 s loop mapped each instantaneous PECI sample
+  # to a duty, so bursty inference made the cooler hunt 130 <-> 213. The loop
+  # now runs every 5 s through a smoothed, rate-limited control law; the why
+  # and its constants live in fan-control/fan-law.sh.
   #
   # Curves (PECI temp → duty 0-255) — retuned 2026-09-15, then eased to the
   # midpoint the same day after the 150/205 step proved too audible: base
@@ -586,39 +581,34 @@ in
           p3=""
           p6=""
 
-          # Main loop, every FAN_PERIOD_S (5 s): read PECI, smooth it, map the
-          # smoothed value through the curves and step each duty toward its
-          # target (fan-law.sh). Writing pwm*_enable every loop also repairs
-          # the chip/EC flipping it back within seconds.
+          # Main loop, every FAN_PERIOD_S (5 s): read PECI and the GPUs, run one
+          # tick of the law (fan_tick, fan-law.sh), write the duties. Writing
+          # pwm*_enable every loop also repairs the chip/EC flipping it back
+          # within seconds.
           while true; do
             peci=$(cat "$h/temp8_input")
-            ema=$(fan_smooth "$ema" "$peci")
 
-            # GPU activity (auto mode only). Hold "busy" for 12 loops (~60 s)
-            # after the last busy sample so bursty inference does not flap the
-            # curves.
+            # GPU activity (auto mode only); fan_busy holds "busy" ~60 s after
+            # the last busy sample so bursty inference does not flap the
+            # curves. An unreadable nvidia-smi counts as busy (load curves).
             quiet=0
             if [ "$auto" = "1" ]; then
               umax=$(nvidia-smi --query-gpu=utilization.gpu \
                        --format=csv,noheader,nounits 2>/dev/null \
                      | sort -n | tail -n1 | tr -d ' ' || true)
-              if [ "''${umax:-100}" -ge 15 ]; then
-                busy_hold=12
-              elif [ "$busy_hold" -gt 0 ]; then
-                busy_hold=$((busy_hold - 1))
-              fi
+              busy_hold=$(fan_busy "$busy_hold" "''${umax:-100}")
               if [ "$busy_hold" -eq 0 ]; then quiet=1; fi
+            fi
+
+            read -r ema p2 p3 p6 <<<"$(fan_tick "$ema" "$p2" "$p3" "$p6" "$peci" "$quiet")"
+
+            if [ "$auto" = "1" ]; then
               newmode=load; [ "$quiet" -eq 1 ] && newmode=quiet
               if [ "$newmode" != "$mode" ]; then
                 echo "fan mode: $newmode (peci=$peci smoothed=$ema gpu_util=''${umax:-?})"
                 mode=$newmode
               fi
             fi
-
-            read -r t2 t3 t6 <<<"$(fan_targets "$ema" "$quiet")"
-            p2=$(fan_step "$p2" "$t2")
-            p3=$(fan_step "$p3" "$t3")
-            p6=$(fan_step "$p6" "$t6")
             ed pwm2_enable 1
             ed pwm2 "$p2"
             ed pwm3_enable 1
