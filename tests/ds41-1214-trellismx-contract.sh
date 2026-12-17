@@ -3,8 +3,8 @@
 # (scripts/inference/deepseek/ds41-1214-trellismx/). Without Docker, a GPU or the network it
 # proves that the 1214 pins agree with their checked-in manifest (digest, census, closure, the
 # core and publisher files, both ranks' TP2 deployment, weight groups, expert extents and Engram
-# tables); that they inherit the 1017 profile's runtime, trust and serving pins and override only
-# the package, its names and its root, so the two profiles never share a container, model id,
+# tables); that they inherit the 1017 profile's trust and serving pins and override only the
+# package, the runtime image (Flare 0.7.5), its names and its root, so the two profiles never share a container, model id,
 # package root or boot receipt; that the run and switch scripts are wrappers that select the 1214
 # pins (TRELLISMX_PROFILE=1214) through the shared scripts and so through the 1017 profile's gates
 # and transaction; and that the container is catalogued, so the workstation gates know it.
@@ -24,7 +24,9 @@ INDEX="$ROOT/scripts/inference/INDEX.md"
 
 # The pins, restated: a re-pin is a deliberate edit of both files.
 REPO="local-inference-lab/DeepSeek-V4.1-Flash-1214-TrellisMX-2.35bpw-FLARE"
-REVISION="27ad8d125ca8a6641f1b10037323bb6db2f9190c"
+REVISION="41a528b85c6770efbc7ac4ad46d53ba7a280fc6c"
+# Core v4 runs on stock Flare 0.7.5, the runtime the warmind profile pins (1017 stays on 0.7.4).
+FLARE_IMAGE="ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d8993bd8d33f7f0aaf1ab893235866dbb65d57b1dd03c1e86b1"
 CONTAINER="ds41-1214-flash-trellismx-tp2"
 SERVED="deepseek-v4.1-flash-1214-trellismx-tp2"
 
@@ -71,10 +73,13 @@ done
   || fail "manifest lacks the 8 Engram table files"
 
 # --- inherited from 1017, overridden only where the profiles must differ ---------------
-[ "$TRELLISMX_FLARE_IMAGE" = "${B[0]}" ] || fail "1214 must run 1017's pinned Flare runtime"
+[ "$TRELLISMX_FLARE_IMAGE" = "$FLARE_IMAGE" ] && [ "$TRELLISMX_FLARE_VERSION" = 0.7.5 ] || fail "1214 core v4 must run the pinned Flare 0.7.5 runtime"
+[ "$TRELLISMX_FLARE_IMAGE" != "${B[0]}" ] || fail "1214 core v4 must not run 1017's Flare 0.7.4"
+[ "${TRELLISMX_RUNTIME_ENV[*]}" = CUDA_DEVICE_MAX_CONNECTIONS=32 ] || fail "1214 must set the card's CUDA_DEVICE_MAX_CONNECTIONS=32"
 [ "$TRELLISMX_SIGNING_KEY_FINGERPRINT" = "${B[1]}" ] && [ "$TRELLISMX_PUBLISHER" = "${B[2]}" ] || fail "1214 must keep 1017's trust pins"
 [ "$TRELLISMX_DEPLOYMENT" = "${B[3]}" ] && [ "${TRELLISMX_CARD_ARGS[*]}" = "${B[4]}" ] || fail "1214 must keep 1017's deployment and card arguments"
-[ "$TRELLISMX_PUBLISHER_KEYS_SHA256" = "${B[9]}" ] && [ "$TRELLISMX_IMAGE" = "${B[10]}" ] || fail "1214 must keep 1017's publisher profile and image"
+[ "$TRELLISMX_PUBLISHER_KEYS_SHA256" = "${B[9]}" ] || fail "1214 must keep 1017's publisher profile"
+[ "$TRELLISMX_IMAGE" = "peterstorm/flare-ds41-trellismx:flare-0.7.5-${FLARE_IMAGE: -64:12}" ] || fail "1214 image tag must name its Flare 0.7.5 digest"
 [ "$TRELLISMX_CONTAINER" != "${B[5]}" ] || fail "1214 shares 1017's container"
 [ "$TRELLISMX_SERVED" != "${B[6]}" ] || fail "1214 shares 1017's served model id"
 [ "$TRELLISMX_DEFAULT_ROOT" != "${B[7]}" ] || fail "1214 shares 1017's package root"

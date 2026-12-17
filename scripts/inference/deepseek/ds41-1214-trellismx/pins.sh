@@ -1,38 +1,50 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034 # the values are read by the scripts that source this
 # Pins for the DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw Flare package (gb202, TP2): the 1017
-# package's successor (deepseek/ds41-trellismx), from the same publisher, signed with the same key
-# and verified by them on the same unmodified Flare 0.7.4 runtime. So this file sources the 1017
-# pins and overrides only what differs: the package (repo, revision, manifest, sizes, core) and
-# the names and root that keep the two profiles apart on one host. The runtime image, the trust
-# pins, the card's serving arguments, the host budgets and the pure functions are the 1017 file's.
+# package's successor (deepseek/ds41-trellismx), from the same publisher, signed with the same key.
+# So this file sources the 1017 pins and overrides only what differs: the package (repo, revision,
+# manifest, sizes, core), the runtime image (core v4 targets Flare 0.7.5, 1017 stays on 0.7.4) and
+# the names and root that keep the two profiles apart on one host. The trust pins, the card's
+# serving arguments, the host budgets and the pure functions are the 1017 file's.
 #
-# This revision is the publisher's CALIBRATED PRE-QAD release (5-pass Cholesky-GPTQ, no QAD yet):
-# KLD 0.126 (2K) / 0.133 (8K) against native 1214 MXFP4, per the card. A 201M-token QAD-v5
-# refresh is training and "will update gb202 in place": re-pin REVISION, regenerate
-# package.manifest, and the download fetches only the files that changed.
+# This revision is the publisher's QAD release (core v4: 201.3M-token v5 two-wave hybrid QAD):
+# KLD 0.1006 (2K) / 0.0995 (8K) against native 1214 MXFP4, per the card (pre-QAD core v3: 0.126 /
+# 0.133). The experts and Engram tables are byte-identical to v3; QAD changed the non-expert
+# weights (shared, per-TP and the shard groups 000-005) and the core.
 SCRIPT_DIR_1214_TMX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/inference/deepseek/ds41-trellismx/pins.sh
 source "$SCRIPT_DIR_1214_TMX/../ds41-trellismx/pins.sh"
 
 # --- the package -----------------------------------------------------------------
-# gb202 as it stood at 2026-12-16T04:00Z ("Release DeepSeek-V4.1-Flash-1214 Hybrid TrellisMX
-# 2.35bpw unified gb202 core v3 (gb202-tp1+tp2-202612160237) — fixes C>=2 verify pack RAW + C=1 mHC
-# wait_pdl=False WAR + FI #540/#548"). `main` holds only the card. The publisher squashed gb202 to
-# this one commit: core v2 (078e3862, served 2026-12-15/16) is gone from the Hub. v3 is the same
-# weights (132 files byte-identical) with a rebuilt core: the signed model.safetensors and each
-# rank's graphs, kernels and initial-state (runbook, "Verified against the publisher").
+# gb202 as it stood at 2026-12-17T09:40Z ("Release v4 (201M-token v5 QAD + #481/#1166
+# SharedPhysicalPool + Arch B DCP=2): gb202-tp1+tp2-202612170733"). `main` holds only the card. The
+# publisher squashed gb202 to this one commit again: core v3 (27ad8d12, served 2026-12-16/17) and
+# core v2 (078e3862) are gone from the Hub. Against v3's closure: 94 files (340.89 GiB: the expert
+# extents and Engram tables) byte-identical, 41 changed (17.39 GiB), and weights/tp2/rank-{0,1}/
+# group-009/010 (2.11 GiB) dropped. The revision also carries gb202-tp2-dcp2 (Arch B DCP=2, 22.28M
+# KV), which needs the publisher's custom flare:0.7.5-lil-dcp image; this profile serves the
+# non-DCP gb202-tp2 on stock 0.7.5, which the card verifies backward-compatible (10.35M KV).
 TRELLISMX_REPO="local-inference-lab/DeepSeek-V4.1-Flash-1214-TrellisMX-2.35bpw-FLARE"
-TRELLISMX_REVISION="27ad8d125ca8a6641f1b10037323bb6db2f9190c"
-# The same TP2 closure patterns as 1017 (sourced): they select 144 of the revision's 168 files.
+TRELLISMX_REVISION="41a528b85c6770efbc7ac4ad46d53ba7a280fc6c"
+# The same TP2 closure patterns as 1017 (sourced): they select 140 of the revision's 163 files.
 # package.manifest: the LFS objects' own sha256 from the Hub API, and for the 5 small git files a
 # sha256 of the content fetched at this revision, its git blob id checked against the API.
-TRELLISMX_MANIFEST_SHA256="310e7664dc92725664f096e90155d487d746b232e043c05bfe48ee3af976d4ea"
-TRELLISMX_FILES=144
-TRELLISMX_BYTES=386372792279 # 359.84 GiB of the revision's 370.11 GiB
+TRELLISMX_MANIFEST_SHA256="6a0cb1b1bc4d7bfda59d62cd3c130183c0f6f26160e18bfbf59ca38417d25f05"
+TRELLISMX_FILES=140
+TRELLISMX_BYTES=384694961128 # 358.28 GiB of the revision's 368.72 GiB
 # The signed core; publisher.json hashes to the 1017 pin (TRELLISMX_PUBLISHER_KEYS_SHA256,
 # sourced): the same key signs both.
-TRELLISMX_CORE_SHA256="6c8bb22b6adac3031f8330d8061a3fcfcaa49219fd3ba1424a692c2427c03fa2"
+TRELLISMX_CORE_SHA256="9313f9315a7bcb6fdef4a14096d5caa8cc946146aec3fdad05da634df1fe97de"
+
+# --- the runtime image -----------------------------------------------------------
+# Core v4 is built for Flare 0.7.5: stock `flare:0.7.5` (= `release` on 2026-12-17), by digest,
+# the same runtime the warmind profile pins and has built (deepseek/ds41-1214-warmind/pins.sh),
+# with the card's CUDA_DEVICE_MAX_CONNECTIONS=32.
+TRELLISMX_FLARE_IMAGE="ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d8993bd8d33f7f0aaf1ab893235866dbb65d57b1dd03c1e86b1"
+TRELLISMX_FLARE_VERSION="0.7.5"
+TRELLISMX_FLARE_REVISION="a8f43fb90b323970912f578ec298d5910bc25878"
+TRELLISMX_IMAGE="peterstorm/flare-ds41-trellismx:flare-${TRELLISMX_FLARE_VERSION}-${TRELLISMX_FLARE_IMAGE: -64:12}"
+TRELLISMX_RUNTIME_ENV=(CUDA_DEVICE_MAX_CONNECTIONS=32)
 
 # --- the profile -----------------------------------------------------------------
 TRELLISMX_CONTAINER="ds41-1214-flash-trellismx-tp2"
