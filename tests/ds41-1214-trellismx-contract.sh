@@ -27,6 +27,7 @@ REPO="local-inference-lab/DeepSeek-V4.1-Flash-1214-TrellisMX-2.35bpw-FLARE"
 REVISION="41a528b85c6770efbc7ac4ad46d53ba7a280fc6c"
 # Core v4 runs on stock Flare 0.7.5, the runtime the warmind profile pins (1017 stays on 0.7.4).
 FLARE_IMAGE="ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d8993bd8d33f7f0aaf1ab893235866dbb65d57b1dd03c1e86b1"
+FLARE_REVISION="a8f43fb90b323970912f578ec298d5910bc25878"
 CONTAINER="ds41-1214-flash-trellismx-tp2"
 SERVED="deepseek-v4.1-flash-1214-trellismx-tp2"
 
@@ -75,6 +76,7 @@ done
 # --- inherited from 1017, overridden only where the profiles must differ ---------------
 [ "$TRELLISMX_FLARE_IMAGE" = "$FLARE_IMAGE" ] && [ "$TRELLISMX_FLARE_VERSION" = 0.7.5 ] || fail "1214 core v4 must run the pinned Flare 0.7.5 runtime"
 [ "$TRELLISMX_FLARE_IMAGE" != "${B[0]}" ] || fail "1214 core v4 must not run 1017's Flare 0.7.4"
+[ "$TRELLISMX_FLARE_REVISION" = "$FLARE_REVISION" ] || fail "1214 core v4 must pin Flare 0.7.5's revision $FLARE_REVISION"
 [ "${TRELLISMX_RUNTIME_ENV[*]}" = CUDA_DEVICE_MAX_CONNECTIONS=32 ] || fail "1214 must set the card's CUDA_DEVICE_MAX_CONNECTIONS=32"
 [ "$TRELLISMX_SIGNING_KEY_FINGERPRINT" = "${B[1]}" ] && [ "$TRELLISMX_PUBLISHER" = "${B[2]}" ] || fail "1214 must keep 1017's trust pins"
 [ "$TRELLISMX_DEPLOYMENT" = "${B[3]}" ] && [ "${TRELLISMX_CARD_ARGS[*]}" = "${B[4]}" ] || fail "1214 must keep 1017's deployment and card arguments"

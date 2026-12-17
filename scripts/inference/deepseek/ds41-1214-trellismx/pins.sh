@@ -23,7 +23,8 @@ source "$SCRIPT_DIR_1214_TMX/../ds41-trellismx/pins.sh"
 # extents and Engram tables) byte-identical, 41 changed (17.39 GiB), and weights/tp2/rank-{0,1}/
 # group-009/010 (2.11 GiB) dropped. The revision also carries gb202-tp2-dcp2 (Arch B DCP=2, 22.28M
 # KV), which needs the publisher's custom flare:0.7.5-lil-dcp image; this profile serves the
-# non-DCP gb202-tp2 on stock 0.7.5, which the card verifies backward-compatible (10.35M KV).
+# non-DCP gb202-tp2 on stock 0.7.5, which the card verifies backward-compatible (card: 10.35M KV;
+# measured here 2026-12-17: 10,300,672).
 TRELLISMX_REPO="local-inference-lab/DeepSeek-V4.1-Flash-1214-TrellisMX-2.35bpw-FLARE"
 TRELLISMX_REVISION="41a528b85c6770efbc7ac4ad46d53ba7a280fc6c"
 # The same TP2 closure patterns as 1017 (sourced): they select 140 of the revision's 163 files.

@@ -128,9 +128,9 @@ race fixes, not speed. The switch's full acceptance and the known-answer and too
    (about 1.5 h): `bun src/cli.ts run --arm native-1214 --model deepseek-v4.1-flash-1214-native
    --temperature 1 --top-p 1 --reps 3 --results /models/nvme2/bench/ds41-1214-trellismx/runs.jsonl`,
    then `report --a native-1214 --b trellismx-1214`.
-2. **Flare 0.7.5** (`flare:release` moved to it on 2026-12-16, digest `9316fad2…`, revision
-   `a8f43fb9`). Not needed — the card targets 0.7.4 — but worth an A/B once pinned.
-3. **The QAD-v5 refresh** of this package (re-pin, re-download the changed files, re-measure).
+2. ~~**Flare 0.7.5**~~ — done 2026-12-17: core v4 targets it, so the profile now runs it (see *Core v4*).
+3. ~~**The QAD-v5 refresh**~~ — done 2026-12-17 as core v4 (see *Core v4*); the throughput probe and
+   paired bench are still to re-measure on it.
 
 ## Core v4: QAD release on Flare 0.7.5 (2026-12-17)
 
@@ -141,9 +141,10 @@ from the Hub. Card KLD against native 1214 MXFP4: 0.1006 (2K) / 0.0995 (8K), aga
 
 - **Package delta.** `package.manifest` regenerated from the Hub listing (paginated: the tree API
   returns ~50 entries a page) as before. Against v3's closure, 94 files (340.89 GiB: every expert
-  extent and Engram table) are byte-identical, 41 changed (17.39 GiB: shared, per-TP and shard
+  extent and Engram table) are byte-identical, 41 LFS files changed (17.39 GiB: shared, per-TP and shard
   groups 000–005 plus the core), and `weights/tp2/rank-{0,1}/group-009/010` (2.11 GiB) were dropped
-  (left on disk, outside the manifest). Now 140 files, 358.28 GiB. `publisher.json` unchanged, so the
+  (left on disk, outside the manifest). Now 140 files (those 135 LFS files plus the 5 small git
+  files), 358.28 GiB. `publisher.json` unchanged, so the
   trust pins hold. The downloader fetched only the delta; `--verify`: `PACKAGE OK` (3m51s).
 - **Runtime.** Core v4 targets Flare 0.7.5, so the 1214 pins now override 1017's 0.7.4 with stock
   `flare:0.7.5` (`sha256:9316fad2…`, = `release`), the image warmind already pins and built, plus the
@@ -157,5 +158,5 @@ from the Hub. Card KLD against native 1214 MXFP4: 0.1006 (2K) / 0.0995 (8K), aga
 - **Rollback.** `rpool/models/ds41/trellismx-1214@core-v3-27ad8d12-pre-v4` holds v3 on disk; roll
   back with `git revert` of the re-pin plus `zfs rollback` of that snapshot, then restart.
 - **Boot (desktop).** Healthy, authenticated, exact id, decodes, `:8011` bridge; **10,300,672 KV
-  tokens** (80,474 pages a GPU; v3: 6,414,720). A single unbenched C=1 request decoded at 217 tok/s.
+  tokens** (80,474 pages a GPU; v3: 6,599,808, so +56 %). The card's stock-0.7.5 figure is 10.35M. A single unbenched C=1 request decoded at 217 tok/s.
   The paired task bench and the throughput probe have not been re-run on v4.
