@@ -13,9 +13,13 @@
 #     verification covered all 15,360 Experts; a step refuses without room; the prune refuses before
 #     the store is verified and deletes only the Experts' shards; the Backbone must name the
 #     Checkpoint; the Engram copy is written then checked; a done step is skipped;
+#   - warmind: WARMIND-1214's Backbone is fetched from jcartu's pinned revision only once DeepSeek's
+#     is built, must name that revision, and is kept only when verify-derivative-backbone.py passes
+#     it against DeepSeek's (tests/test_ds41_1214_verify_derivative_backbone.py tests the check);
 #   - launcher: it refuses what the build has not marked, a Backbone of another Checkpoint and an
 #     engine that does not serve from a Checkpoint; preflight checks the copy against the
-#     Checkpoint, mounted read-only; the launch passes --checkpoint-dir and --engram-layout.
+#     Checkpoint, mounted read-only; the launch passes --checkpoint-dir and --engram-layout;
+#     WEIGHTS=warmind serves WARMIND's Backbone in its own container and refuses DeepSeek's.
 # shellcheck disable=SC2016
 set -euo pipefail
 
@@ -87,12 +91,13 @@ cat >"$stubs/docker" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
   image) exit 0 ;;
-  inspect) exit 1 ;;
+  inspect) echo "Error: No such object: ${*: -1}" >&2; exit 1 ;;
   run) printf '%s\n' "$*" >>"$STUB_LOG"
        for a in "$@"; do
          case "$a" in
            --verify) echo "${STUB_VERIFY:-}"; exit 0 ;;
            --check) exit "${STUB_CHECK_STATUS:-0}" ;;
+           /verify.py) exit "${STUB_DERIVATIVE_STATUS:-0}" ;;
          esac
        done
        exit 0 ;;
@@ -134,7 +139,8 @@ build_dies() { # PATTERN ENV... -- ARGS
   [ "$status" != 0 ] || fail "expected a refusal for build $*: $out"
   [[ "$out" == *"$want"* ]] || fail "expected \"$want\" for build $*: $out"
 }
-marked() { [ "$(cat "$native/.built-$1" 2>/dev/null)" = "$checkpoint" ]; }
+warmind="$DS41_1214_WARMIND_REPO@$DS41_1214_WARMIND_REVISION"
+marked() { [ "$(cat "$native/.built-$1" 2>/dev/null)" = "$( [ "$1" = warmind ] && echo "$warmind" || echo "$checkpoint")" ]; }
 all_verified="verified 15360 Experts (layers 0 1 2) in 9.0 s, 3.00 GB/s source, all records identical"
 
 # --- build: refusals before anything runs ----------------------------------------------------------
@@ -162,9 +168,23 @@ marked store || fail "the verified store is not marked"
 # --- build: the Backbone names the Checkpoint -------------------------------------------------------
 build_dies "does not name $checkpoint" STUB_SOURCE="deepseek-ai/DeepSeek-V4.1-Flash-1017@1bae0e1088993b9b82de08f59de5be5a34e42170" -- backbone
 if [ -e "$native/backbone.safetensors" ] || marked backbone; then fail "another Checkpoint's Backbone was kept"; fi
+build_dies "build backbone first" STUB_SOURCE="$warmind" -- warmind
+[ -z "$runs" ] || fail "warmind ran before DeepSeek's Backbone was built: $runs"
 build_passes -- backbone
 marked backbone && [ -f "$native/backbone.safetensors.sha256" ] || fail "the Backbone is not marked: $out"
 [[ "$runs" == *"bun hf-backbone/cli.ts plan $DS41_1214_REPO $DS41_1214_REVISION "* ]] || fail "the Backbone's plan: $runs"
+
+# --- build: WARMIND's Backbone names jcartu's revision and passes the check against DeepSeek's -----
+[ "$DS41_1214_WARMIND_EDITED" = 132 ] || fail "WARMIND-1214 edits 132 tensors (33 layers x 4)"
+build_dies "does not name $warmind" -- warmind
+build_dies "declared edits" STUB_SOURCE="$warmind" STUB_DERIVATIVE_STATUS=1 -- warmind
+if [ -e "$native/warmind/backbone.safetensors" ] || marked warmind; then fail "a WARMIND Backbone that failed the check was kept"; fi
+build_passes STUB_SOURCE="$warmind" -- warmind
+marked warmind && [ -f "$native/warmind/backbone.safetensors.sha256" ] || fail "WARMIND's Backbone is not marked: $out"
+[[ "$runs" == *"bun hf-backbone/cli.ts plan $DS41_1214_WARMIND_REPO $DS41_1214_WARMIND_REVISION $native/warmind/backbone-plan.json"* ]] ||
+  fail "WARMIND's plan: $runs"
+[[ "$runs" == *"-v $DIR/verify-derivative-backbone.py:/verify.py:ro ds4-native-dev:2 python3 -I /verify.py --edited $DS41_1214_WARMIND_EDITED_RE --count 132 $native/backbone.safetensors $native/warmind/backbone.safetensors.part"* ]] ||
+  fail "WARMIND's check: $runs"
 
 # --- build: the prune deletes the Experts' shards and nothing else ----------------------------------
 build_passes -- prune
@@ -247,6 +267,23 @@ rm "$hf/model-00047-of-00048.safetensors"
 launch_dies "missing $hf/model-00047-of-00048.safetensors" -- --preflight
 : >"$hf/model-00047-of-00048.safetensors"
 launch_passes -- --preflight
+[[ "$out" == *"deepseek Backbone $checkpoint, container ds41-1214-native"* ]] || fail "the default serves DeepSeek's Backbone: $out"
+
+# --- launcher: WEIGHTS=warmind ----------------------------------------------------------------------
+launch_dies "WEIGHTS is deepseek or warmind" WEIGHTS=warmind-1017 -- --preflight
+rm "$native/.built-warmind"
+launch_dies "warmind is not built for $warmind" WEIGHTS=warmind -- --preflight
+echo "$warmind" >"$native/.built-warmind"
+safetensors_naming "$native/warmind/backbone.safetensors" "$checkpoint"
+launch_dies "is not $warmind's Backbone (WEIGHTS=warmind)" WEIGHTS=warmind -- --preflight
+safetensors_naming "$native/warmind/backbone.safetensors" "$warmind"
+launch_passes WEIGHTS=warmind -- --preflight
+[[ "$out" == *"warmind Backbone $warmind, container ds41-1214-warmind-native"* ]] || fail "WEIGHTS=warmind preflight: $out"
+# --stop stops the container WEIGHTS names, before any pin is checked.
+launch_passes WEIGHTS=warmind -- --stop
+[[ "$out" == "stopped ds41-1214-warmind-native" ]] || fail "WEIGHTS=warmind --stop: $out"
+launch_passes -- --stop
+[[ "$out" == "stopped ds41-1214-native" ]] || fail "--stop: $out"
 
 # --- launcher: what the launch hands the engine (static) --------------------------------------------
 contains() { grep -Fq -- "$1" "$RUN" || fail "the launcher is missing: $1"; }
@@ -256,7 +293,12 @@ contains '"${container_run[@]}" "${checkpoint_read[@]}" "${INFERENCE_REPLICA_MOU
 contains '--label ai.peterstorm.inference.checkpoint="$CHECKPOINT"'
 contains 'NAME="ds41-1214-native"'
 contains 'SERVED_MODEL="deepseek-v4.1-flash-1214-native"'
-grep -q '^  ds41-1214-native$' "$ROOT/scripts/inference/shared/inference-profile-catalog.sh" ||
-  fail "the profile catalog does not know ds41-1214-native (switch-primary would not see it hold the GPUs)"
+contains 'NAME="ds41-1214-warmind-native"'
+contains 'SERVED_MODEL="warmind-1214-native"'
+contains '--label ai.peterstorm.inference.backbone="$BACKBONE_SOURCE"'
+for container in ds41-1214-native ds41-1214-warmind-native; do
+  grep -q "^  $container\$" "$ROOT/scripts/inference/shared/inference-profile-catalog.sh" ||
+    fail "the profile catalog does not know $container (switch-primary would not see it hold the GPUs)"
+done
 
 echo "ds41-1214-native contract: PASS"

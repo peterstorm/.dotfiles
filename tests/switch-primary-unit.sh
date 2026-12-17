@@ -20,12 +20,13 @@ check() {
   fi
 }
 
-PRIMARIES=(glm uncensored deepseek deepseek-1214)
-PRIMARY_RE='(glm|uncensored|deepseek|deepseek-1214)'
+PRIMARIES=(glm uncensored deepseek deepseek-1214 warmind)
+PRIMARY_RE='(glm|uncensored|deepseek|deepseek-1214|warmind)'
 # Retired names, no longer primaries: the GLM-5.3 full primaries (2026-12-08, with their model
-# stores) and every 1017 primary (2026-12-16: WARMIND, and TrellisMX's `trellis`, whose 1214
-# successor is now `deepseek`). The exhaustive loops below keep proving they stay retired.
-RETIRED=(glm-native uncensored-native cyber-native warmind trellis)
+# stores) and the 1017 primaries (2026-12-16: TrellisMX's `trellis`, whose 1214 successor is now
+# `deepseek`). `warmind` retired with 1017 and came back on 2026-12-17 as WARMIND-1214, so it is a
+# primary again. The exhaustive loops below keep proving the retired stay retired.
+RETIRED=(glm-native uncensored-native cyber-native trellis)
 # The retired 1017 containers stay catalog profiles (their launchers remain): never primaries.
 RETIRED_1017_CONTAINERS=(ds41-1017-native ds41-flash-trellismx-tp2)
 REQUESTS=("${PRIMARIES[@]}" "${RETIRED[@]}" toggle bogus "")
@@ -35,7 +36,7 @@ engine() {
   case "$1" in
     glm | uncensored) echo hyperflare ;;
     deepseek) echo flare ;;
-    deepseek-1214) echo ds4-native ;;
+    deepseek-1214 | warmind) echo ds4-native ;;
     *) echo none ;;
   esac
 }
@@ -43,21 +44,22 @@ engine() {
 model() {
   case "$1" in
     glm | uncensored) echo glm-5.3-flash ;;
-    deepseek | deepseek-1214) echo ds41-1214 ;;
+    deepseek | deepseek-1214 | warmind) echo ds41-1214 ;;
     *) echo none ;;
   esac
 }
-# Whether a primary is its model's stock release or a dealigned build (dealignai's GLM).
+# Whether a primary is its model's stock release or a dealigned build (dealignai's GLM, jcartu's
+# WARMIND).
 alignment() {
   case "$1" in
     glm | deepseek | deepseek-1214) echo stock ;;
-    uncensored) echo uncensored ;;
+    uncensored | warmind) echo uncensored ;;
     *) echo none ;;
   esac
 }
 # Whether another primary serves the same model release on the same engine with the other
-# alignment: only then can toggle go anywhere. Both DeepSeek primaries are stock 1214, on
-# different engines, so neither has a partner.
+# alignment: only then can toggle go anywhere. deepseek-1214 and warmind are 1214 on ds4-native,
+# stock and abliterated; `deepseek` is stock 1214 alone on Flare, so it has no partner.
 has_pair() {
   local q
   for q in "${PRIMARIES[@]}"; do
@@ -82,7 +84,7 @@ for request in "${REQUESTS[@]}"; do
       fi
       if [[ "$active" =~ ^${PRIMARY_RE}$ ]] || [ "$active" = none ]; then
         case "$request" in
-          glm | uncensored | deepseek | deepseek-1214)
+          glm | uncensored | deepseek | deepseek-1214 | warmind)
             # An explicit request lands on exactly that primary.
             check "explicit: $ctx" '[ "$d" = "noop:$request" ] || [ "$d" = "start:$request" ]'
             check "noop iff already: $ctx" '[ "$active" != "$request" ] || [ "$d" = "noop:$request" ]'
@@ -118,13 +120,14 @@ for request in "${REQUESTS[@]}"; do
   done
 done
 
-# Toggle's one pair: GLM's stock release and its uncensored build, on Hyperflare.
+# Toggle's two pairs: GLM's stock release and its uncensored build on Hyperflare, and 1214's
+# stock release and WARMIND-1214 on ds4-native.
 check "toggle from GLM goes to uncensored" '[ "$(primary_decide toggle glm none)" = start:uncensored ]'
 check "toggle from uncensored goes to GLM" '[ "$(primary_decide toggle uncensored none)" = start:glm ]'
+check "toggle from deepseek-1214 goes to warmind" '[ "$(primary_decide toggle deepseek-1214 none)" = start:warmind ]'
+check "toggle from warmind goes to deepseek-1214" '[ "$(primary_decide toggle warmind none)" = start:deepseek-1214 ]'
 check "toggle from deepseek is refused: Flare serves no uncensored build" \
   '[[ "$(primary_decide toggle deepseek none)" == "error:deepseek has no uncensored counterpart"* ]]'
-check "toggle from DeepSeek-1214 is refused: it has no uncensored build" \
-  '[[ "$(primary_decide toggle deepseek-1214 none)" == "error:deepseek-1214 has no uncensored counterpart"* ]]'
 # An involution where it is defined: two toggles return to where they began.
 for p in "${PRIMARIES[@]}"; do
   has_pair "$p" || continue
@@ -172,7 +175,7 @@ for primary in "${PRIMARIES[@]}"; do
   check "report $primary noop" '[ "$(report "$primary" noop | tail -1)" = "(already the primary; nothing to do)" ]'
 done
 check "report refuses an unknown primary" '! report qwen >/dev/null 2>&1'
-check "report refuses a retired primary" '! report warmind >/dev/null 2>&1 && ! report trellis >/dev/null 2>&1'
+check "report refuses a retired primary" '! report trellis >/dev/null 2>&1'
 
 # The served-id mapping round-trips for every primary and rejects strangers.
 for primary in "${PRIMARIES[@]}"; do
@@ -205,12 +208,16 @@ check "the deepseek primary's container and id are the 1214 TrellisMX pins'" \
 check "the deepseek primary runs the 1214 TrellisMX switch" \
   '[ "$DEEPSEEK_SWITCH" = "$ROOT/scripts/inference/deepseek/ds41-1214-trellismx/switch-ds41-1214-trellismx.sh" ]'
 check "deepseek serves no Hyperflare variant" '[ -z "$(variant_of_primary deepseek)" ]'
-check "the DeepSeek-1214 primary's container and id are its launcher's" \
+# The 1214 launcher's WEIGHTS case names each ds4-native primary's container and id on one line
+# each (deepseek, then warmind).
+check "the deepseek-1214 and warmind containers and ids are the 1214 launcher's" \
   '( run="$ROOT/scripts/inference/deepseek/ds41-1214-native/run-ds41-1214-native.sh"
-     [ "$DS41_1214_RUN" = "$run" ] && grep -Fxq "NAME=\"$DS41_1214_CONTAINER\"" "$run" &&
-     grep -Fxq "SERVED_MODEL=\"$(served_of_primary deepseek-1214)\"" "$run" )'
-check "DeepSeek-1214 serves no Hyperflare variant" '[ -z "$(variant_of_primary deepseek-1214)" ]'
-check "deepseek and deepseek-1214 are separate containers" '[ "$DEEPSEEK_CONTAINER" != "$DS41_1214_CONTAINER" ]'
+     [ "$DS41_1214_RUN" = "$run" ] &&
+     [ "$(sed -n "s/^ *NAME=\"\(.*\)\"$/\1/p" "$run" | paste -sd" ")" = "$DS41_1214_CONTAINER $WARMIND_CONTAINER" ] &&
+     [ "$(sed -n "s/^ *SERVED_MODEL=\"\(.*\)\"$/\1/p" "$run" | paste -sd" ")" = "$(served_of_primary deepseek-1214) $(served_of_primary warmind)" ] )'
+check "the ds4-native primaries serve no Hyperflare variant" '[ -z "$(variant_of_primary deepseek-1214)$(variant_of_primary warmind)" ]'
+check "deepseek, deepseek-1214 and warmind are separate containers" \
+  '[ "$(printf "%s\n" "$DEEPSEEK_CONTAINER" "$DS41_1214_CONTAINER" "$WARMIND_CONTAINER" | sort -u | wc -l)" = 3 ]'
 check "every primary is a catalog profile" \
   '( source "$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
      for c in "${PRIMARY_CONTAINERS[@]}"; do
@@ -246,17 +253,23 @@ chmod +x "$dispatch_dir/deepseek-switch"
 GLM_SWITCH="$dispatch_dir/glm-switch"
 DEEPSEEK_SWITCH="$dispatch_dir/deepseek-switch"
 DS41_1214_RUN="$dispatch_dir/ds41-1214-run"
-check "start deepseek-1214 launches 1214's own launcher, with no weights to pick" \
-  '[ "$(start_primary deepseek-1214)" = "ds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=unset --launch" ]'
-check "stop deepseek-1214 stops 1214's container" \
-  '[ "$(stop_primary deepseek-1214)" = "ds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=unset --stop" ]'
+check "start deepseek-1214 launches the 1214 launcher with DeepSeek's weights" \
+  '[ "$(start_primary deepseek-1214)" = "ds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=deepseek --launch" ]'
+check "stop deepseek-1214 stops DeepSeek's container" \
+  '[ "$(stop_primary deepseek-1214)" = "ds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=deepseek --stop" ]'
+check "start warmind launches the 1214 launcher with WARMIND's weights" \
+  '[ "$(start_primary warmind)" = "ds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=warmind --launch" ]'
+check "stop warmind stops WARMIND's container" \
+  '[ "$(stop_primary warmind)" = "ds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=warmind --stop" ]'
+check "an inherited WEIGHTS cannot pick the other ds4-native primary" \
+  '[ "$(WEIGHTS=warmind start_primary deepseek-1214)$(WEIGHTS=deepseek stop_primary warmind)" = "ds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=deepseek --launchds41-1214-run VARIANT=unset PREFILL=unset PCIE=unset WEIGHTS=warmind --stop" ]'
 check "start deepseek runs its switcher with the PCIe bypass and the launcher's defaults" \
   '[ "$(start_primary deepseek)" = "deepseek-switch PCIE=bypass KNOBS= start" ]'
 check "stop deepseek stops it through the same switcher" '[ "$(stop_primary deepseek)" = "deepseek-switch PCIE=bypass KNOBS= stop" ]'
 check "no inherited TrellisMX knob, the profile included, reaches its launcher" \
   '[ "$(MAX_CONCURRENCY=16 EMBEDDING_TABLES=ram ROW_CACHE=4G PREFIX_CACHE=0G SCHEDULER=throughput TRELLISMX_ROOT=/tmp TRELLISMX_PROFILE=1017 PCIE_PERF_CHECK=enforce start_primary deepseek)" = "deepseek-switch PCIE=bypass KNOBS= start" ]'
-check "the two DeepSeek primaries never stand in for each other" \
-  '[[ "$(start_primary deepseek)$(stop_primary deepseek)" != *ds41-1214-run* ]] && [[ "$(start_primary deepseek-1214)$(stop_primary deepseek-1214)" != *deepseek-switch* ]]'
+check "the Flare and ds4-native DeepSeek primaries never stand in for each other" \
+  '[[ "$(start_primary deepseek)$(stop_primary deepseek)" != *ds41-1214-run* ]] && [[ "$(start_primary deepseek-1214)$(stop_primary deepseek-1214)$(start_primary warmind)$(stop_primary warmind)" != *deepseek-switch* ]]'
 check "the Hyperflare launcher never sees the TrellisMX switcher" '[[ "$(start_primary glm)$(start_primary uncensored)" != *deepseek-switch* ]]'
 check "start glm serves variant v16" '[ "$(start_primary glm)" = "glm-switch VARIANT=v16 PREFILL=pipelined PCIE=bypass WEIGHTS=unset start" ]'
 check "start uncensored serves variant uncensored" '[ "$(start_primary uncensored)" = "glm-switch VARIANT=uncensored PREFILL=pipelined PCIE=bypass WEIGHTS=unset start" ]'
@@ -291,7 +304,7 @@ unset -f nvidia-smi
 DS41_1017_CONTAINER=ds41-1017-native
 TRELLISMX_1017_CONTAINER=ds41-flash-trellismx-tp2
 INFERENCE_PROFILE_CONTAINERS=(qwen38-27b-bf16 "$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DS41_1017_CONTAINER"
-  "$TRELLISMX_1017_CONTAINER" "$DS41_1214_CONTAINER" "$DEEPSEEK_CONTAINER")
+  "$TRELLISMX_1017_CONTAINER" "$DS41_1214_CONTAINER" "$WARMIND_CONTAINER" "$DEEPSEEK_CONTAINER")
 declare -A running=() label=() finished=()
 inference_container_running() { [ "${running[$1]:-1}" = 0 ]; }
 container_label() { printf '%s' "${label[$1]:-}"; }
@@ -306,6 +319,10 @@ state; running[$DEEPSEEK_CONTAINER]=0
 check "active deepseek (the 1214 TrellisMX container), whatever its label says" '[ "$(read_active)" = deepseek ]'
 state; running[$DS41_1214_CONTAINER]=0; label[$DS41_1214_CONTAINER]=warmind-1017-native
 check "the 1214 native container is deepseek-1214 even labelled as WARMIND" '[ "$(read_active)" = deepseek-1214 ]'
+state; running[$WARMIND_CONTAINER]=0
+check "active warmind (the 1214 WARMIND container)" '[ "$(read_active)" = warmind ]'
+state; running[$DS41_1214_CONTAINER]=0; running[$WARMIND_CONTAINER]=0
+check "both ds4-native 1214 primaries up" '[ "$(read_active)" = multiple ]'
 state; running[$GLM_CONTAINER]=0; running[$UNCENSORED_CONTAINER]=0
 check "both Hyperflare variants up" '[ "$(read_active)" = multiple ]'
 state; running[$DEEPSEEK_CONTAINER]=0; running[$DS41_1214_CONTAINER]=0
@@ -324,6 +341,8 @@ state; finished[$DS41_1214_CONTAINER]=2026-12-16T12:00:00Z; finished[$DEEPSEEK_C
 check "deepseek-1214 stopped last" '[ "$(read_last)" = deepseek-1214 ]'
 state; finished[$DS41_1214_CONTAINER]=2026-12-16T10:00:00Z; finished[$DEEPSEEK_CONTAINER]=2026-12-16T11:00:00Z
 check "deepseek stopped after deepseek-1214" '[ "$(read_last)" = deepseek ]'
+state; finished[$DS41_1214_CONTAINER]=2026-12-17T10:00:00Z; finished[$WARMIND_CONTAINER]=2026-12-17T11:00:00Z
+check "warmind stopped after deepseek-1214" '[ "$(read_last)" = warmind ]'
 state; finished[$DS41_1017_CONTAINER]=2026-12-16T13:00:00Z; finished[$TRELLISMX_1017_CONTAINER]=2026-12-16T13:00:00Z; finished[$GLM_CONTAINER]=2026-12-16T09:00:00Z
 check "a retired 1017 container that stopped later is never the last primary" '[ "$(read_last)" = glm ]'
 state; finished[$GLM_CONTAINER]=2026-11-14T10:00:00Z; finished[$UNCENSORED_CONTAINER]=2026-11-14T11:00:00Z
@@ -439,12 +458,27 @@ run toggle
 check "toggle with nothing running resumes deepseek" '[ "$request_rc" = 0 ] && [ "$calls" = "start:deepseek report:deepseek" ]'
 state; running[$DS41_1214_CONTAINER]=0
 run status
-check "status names deepseek-1214's served id and says toggle is refused" \
-  '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     deepseek-1214 (deepseek-v4.1-flash-1214-native)"* ]] && [[ "$request_out" == *"toggle ->   error:deepseek-1214 has no uncensored counterpart"* ]] && [ -z "$calls" ]'
+check "status names deepseek-1214's served id and toggles it to warmind" \
+  '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     deepseek-1214 (deepseek-v4.1-flash-1214-native)"* ]] && [[ "$request_out" == *"toggle ->   start:warmind"* ]] && [ -z "$calls" ]'
 run deepseek-1214
 check "an already-serving deepseek-1214 reports without switching" '[ "$request_rc" = 0 ] && [ "$calls" = "report:deepseek-1214" ]'
+run toggle
+check "toggle from deepseek-1214 to warmind: gate, stop, wait, start, report" \
+  '[ "$request_rc" = 0 ] && [ "$calls" = "idle stop:deepseek-1214 gpus start:warmind report:warmind" ]'
+state; running[$WARMIND_CONTAINER]=0
+run status
+check "status names warmind's served id and toggles it to deepseek-1214" \
+  '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     warmind (warmind-1214-native)"* ]] && [[ "$request_out" == *"toggle ->   start:deepseek-1214"* ]]'
+run toggle
+check "toggle from warmind back to deepseek-1214 through the ds4-native path" \
+  '[ "$request_rc" = 0 ] && [ "$calls" = "idle stop:warmind gpus start:deepseek-1214 report:deepseek-1214" ]'
+FAIL_STARTS="deepseek-1214" run toggle
+check "a failed deepseek-1214 start restores warmind" \
+  '[ "$request_rc" = 1 ] && [ "$calls" = "idle stop:warmind gpus start:deepseek-1214 gpus start:warmind" ]'
+run deepseek
+check "warmind to deepseek goes straight to the TrellisMX switcher" '[ "$request_rc" = 0 ] && [ "$calls" = "start:deepseek report:deepseek" ]'
 state; running[$GLM_CONTAINER]=0
-for retired in glm-native warmind trellis; do
+for retired in glm-native trellis; do
   run "$retired"
   check "a retired primary ($retired) cannot be requested: refused, nothing touched" \
     '[ "$request_rc" = 1 ] && [ -z "$calls" ] && [[ "$request_out" == *"unknown request"* ]]'

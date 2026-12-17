@@ -56,6 +56,7 @@ const SERVED: Readonly<Record<Primary, string>> = {
 	uncensored: "glm-5.3-flash-hyperflare-tp2-v18-uncensored",
 	deepseek: "deepseek-v4.1-flash-1214-trellismx-tp2",
 	"deepseek-1214": "deepseek-v4.1-flash-1214-native",
+	warmind: "warmind-1214-native",
 };
 
 const targetFor = (primary: Primary): ArtexTarget => {
@@ -156,6 +157,12 @@ describe("the agent shape an engine allows", () => {
 			contextWindowK: 262,
 			shape: { workers: 3, tasks: 1 },
 		});
+	});
+
+	it("hands ARTEX WARMIND-1214 on the same ds4-native shape and 262K context as deepseek-1214", () => {
+		// What /switch warmind does for ARTEX: the managed profile names WARMIND's served id, so ARTEX
+		// runs WARMIND with no request parameters of its own.
+		expect(targetFor("warmind")).toEqual({ ...targetFor("deepseek-1214"), model: "warmind-1214-native" });
 	});
 
 	it("hands ARTEX deepseek's (1214 TrellisMX) 400K catalog cap, not Flare's 1M engine context", () => {

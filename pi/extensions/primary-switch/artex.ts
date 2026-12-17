@@ -23,6 +23,7 @@ export const ENGINE_OF: Readonly<Record<Primary, Engine>> = Object.freeze({
 	uncensored: "hyperflare",
 	deepseek: "flare",
 	"deepseek-1214": "ds4-native",
+	warmind: "ds4-native",
 });
 
 /**

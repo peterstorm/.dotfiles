@@ -68,6 +68,25 @@ DS41_1214_ENGRAM_BYTES=202758041600
 # shellcheck disable=SC2034
 DS41_1214_BACKBONE_BYTES=$((10 * 1024 * 1024 * 1024))
 
+# WARMIND-1214 (jcartu, 2026-12-14): DeepSeek's 8108c1f4 with a norm-preserving subspace abliteration
+# of 132 dense tensors, attn.wo_b and ffn.shared_experts.w2 (weights and block scales) in layers 4-36;
+# every other tensor bit-identical to DeepSeek's (its DERIVATIVE.json and card). The Experts, the
+# Engram tables, the DSpark head and the tokenizer are DeepSeek's, so the `warmind` primary serves
+# 1214's store, layout file, Engram copy and Checkpoint with this Backbone in place of DeepSeek's
+# (WEIGHTS=warmind, run-ds41-1214-native.sh), as WARMIND-1017 did. main at d0b47064 (2026-12-15),
+# whose last weight change is 86e6d54a (2026-12-14, "Add verified SHA256SUMS (88 files)").
+# shellcheck disable=SC2034
+DS41_1214_WARMIND_REPO="jcartu/WARMIND-1214"
+# shellcheck disable=SC2034
+DS41_1214_WARMIND_REVISION="d0b47064f3c10fd4d4a8f02badc9427bf9e3c9d0"
+# The edit, as the build's check takes it (verify-derivative-backbone.py): a full-match regex over
+# Backbone tensor names and how many it must name. Its DERIVATIVE.json lists families and layers,
+# not each tensor's digests, so the check compares the bytes with DeepSeek's own Backbone.
+# shellcheck disable=SC2034
+DS41_1214_WARMIND_EDITED_RE='layers\.([4-9]|[12][0-9]|3[0-6])\.(attn\.wo_b|ffn\.shared_experts\.w2)\.(weight|scale)'
+# shellcheck disable=SC2034
+DS41_1214_WARMIND_EDITED=132
+
 # What serving reads from the Checkpoint once the store, the Backbone and the copy are built: config,
 # index and tokenizer (the manifest's files that are not shards), the DSpark head's shards 44-46 and
 # the Engram tables' 47-48 (read at every open to check the copy). The prune step deletes every
