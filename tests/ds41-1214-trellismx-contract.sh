@@ -7,7 +7,9 @@
 # package, the runtime image (Flare 0.7.5), its names and its root, so the two profiles never share a container, model id,
 # package root or boot receipt; that the run and switch scripts are wrappers that select the 1214
 # pins (TRELLISMX_PROFILE=1214) through the shared scripts and so through the 1017 profile's gates
-# and transaction; and that the container is catalogued, so the workstation gates know it.
+# and transaction; that the shared select-pins.sh defaults to 1017, refuses any other profile and
+# is what every shared script sources; that the runtime env expands to one docker --env per
+# entry (none for 1017); and that the container is catalogued, so the workstation gates know it.
 # shellcheck disable=SC2016
 set -euo pipefail
 
@@ -98,6 +100,22 @@ contains "$SWITCH" 'export TRELLISMX_PROFILE=1214'
 contains "$SWITCH" '/../ds41-trellismx/switch-ds41-trellismx.sh" "$@"'
 [ "$(TRELLISMX_PROFILE=1214 bash -c "source '$SHARED/select-pins.sh' && echo \$TRELLISMX_CONTAINER \$TRELLISMX_REPO \${TRELLISMX_PINS_DIR##*/}")" \
   = "$CONTAINER $REPO ds41-1214-trellismx" ] || fail "select-pins.sh does not select the 1214 pins and manifest"
+[ "$(bash -c "source '$SHARED/select-pins.sh' && echo \$TRELLISMX_PROFILE \${TRELLISMX_PINS_DIR##*/}")" = "1017 ds41-trellismx" ] \
+  || fail "select-pins.sh must default to the 1017 pins"
+rc=0; err="$(TRELLISMX_PROFILE=../evil bash -c "source '$SHARED/select-pins.sh'" 2>&1)" || rc=$?
+[ "$rc" = 2 ] && [[ "$err" == *"must be 1017 or 1214"* ]] || fail "select-pins.sh must refuse an unknown profile with exit 2 (rc=$rc)"
+for shared in run-ds41-trellismx.sh switch-ds41-trellismx.sh build-ds41-trellismx-image.sh; do
+  contains "$SHARED/$shared" 'source "$SCRIPT_DIR/select-pins.sh"'
+done
+
+# --- the runtime env reaches docker run as --env flags ---------------------------------
+# run-ds41-trellismx.sh expands TRELLISMX_RUNTIME_ENV (empty for 1017, the card's env for 1214)
+# under set -u; the expansion must give no argument when empty and one --env=VALUE per entry.
+EXPANSION='${TRELLISMX_RUNTIME_ENV[@]+"${TRELLISMX_RUNTIME_ENV[@]/#/--env=}"}'
+contains "$SHARED/run-ds41-trellismx.sh" "$EXPANSION"
+expand_env() { bash -uc "TRELLISMX_RUNTIME_ENV=($1); for a in $EXPANSION; do printf '[%s]' \"\$a\"; done"; }
+[ "$(expand_env '')" = "" ] || fail "an empty TRELLISMX_RUNTIME_ENV must add no docker argument"
+[ "$(expand_env "A=1 'B=2 c'")" = "[--env=A=1][--env=B=2 c]" ] || fail "TRELLISMX_RUNTIME_ENV must give one --env= per entry"
 
 # --- catalogued; documented ------------------------------------------------------------
 [ "$(grep -cx "  $CONTAINER" "$CATALOG")" = 1 ] || fail "the catalog must list $CONTAINER exactly once"

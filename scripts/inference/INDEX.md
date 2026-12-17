@@ -31,12 +31,8 @@ The dotfiles own deployment: launchers, pins, runbooks, contracts, systemd bridg
 ## In preparation (catalogued, not yet a primary)
 
 A profile here has its launcher, contract and runbook, but no switch-primary entry or Pi model:
-it joins the primaries once it has served and been checked. None at present. WARMIND-1214 DUO
-(jcartu's re-export of 1214's TrellisMX package on Flare 0.7.5, `ds41-1214-flash-warmind-tp2`) was
-drafted on 2026-12-17 and dropped the same day, never downloaded or served: its WARMIND behaviour is
-per-request steering (`core_parameters.steering_scale`), which ARTEX does not send, so it could never
-be the WARMIND that ARTEX gets. WARMIND-1214 is the native engine's `warmind` primary instead
-(`ds41-1214-native-runbook-2026-12-14.md`), the edit in the weights.
+it joins the primaries once it has served and been checked. None at present (why the Flare
+WARMIND-1214 DUO package was dropped: `ds41-1214-native-runbook-2026-12-14.md`, *WARMIND-1214*).
 
 ## Retired 2026-12-16: every DeepSeek-V4.1-Flash-1017 profile
 

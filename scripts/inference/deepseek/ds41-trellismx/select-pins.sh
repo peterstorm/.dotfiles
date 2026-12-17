@@ -4,10 +4,12 @@
 # environment can make these scripts source an arbitrary file:
 #   1017 (default)  this directory: the `trellis` primary (since 2026-12-13)
 #   1214            deepseek/ds41-1214-trellismx, whose pins source these and override only
-#                   the package, its names and its root; its run and switch scripts are
-#                   wrappers that set TRELLISMX_PROFILE=1214
+#                   the package, the runtime image (Flare 0.7.5, its image tag and
+#                   TRELLISMX_RUNTIME_ENV), its names and its root; its run and switch scripts
+#                   are wrappers that set TRELLISMX_PROFILE=1214
 # Exported, so the run script the switch launches serves the same package. Sets
-# TRELLISMX_PINS_DIR (the pins' directory: its package.manifest and downloader).
+# TRELLISMX_PINS_DIR (the pins' directory: its package.manifest and downloader). The image
+# build (build-ds41-trellismx-image.sh) sources this too, so it builds the selected runtime.
 case "${TRELLISMX_PROFILE:-1017}" in
   1017) TRELLISMX_PINS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" ;;
   1214) TRELLISMX_PINS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../ds41-1214-trellismx" && pwd)" ;;
