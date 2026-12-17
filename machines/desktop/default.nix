@@ -466,7 +466,8 @@ in
   # So instead of fighting the chip's engine, this drives the cooler
   # (fan2/CPU_OPT) and the case fan (fan6) in MANUAL mode from userspace: a
   # long-running daemon (no timer unit) re-reads the CPU's PECI temp (temp8)
-  # every 20 s, interpolates the curves, and writes the duties.
+  # every 5 s and writes the duties its control law gives (fan-control/
+  # fan-law.sh, tested by tests/asus-fan-control-unit.sh).
   # Deterministic, immune to the EC re-asserting registers, and self-healing:
   # every cycle repairs an enable flip-back within seconds and
   # Restart=on-failure recovers from transient sysfs failures.
@@ -480,6 +481,16 @@ in
   # up to a minute (PECI spiked 77 °C while a stale 50 °C duty was applied).
   # Replaced 2026-09 by this daemon: the 20 s loop re-applies duties fast
   # enough to ride out the chip's register re-asserts without a timer unit.
+  #
+  # Hunting (2026-12-17): under bursty inference the GPUs swing 400 W <-> ~110 W
+  # every 10-30 s and PECI follows, 67 <-> 83 °C within seconds, across the
+  # 78-84 °C guard. The 20 s loop mapped each instantaneous sample to a duty,
+  # so the cooler hunted 130 -> 171 -> 213 -> 130 (~1750 <-> 2600 RPM). The
+  # loop now runs every 5 s on a smoothed PECI (~30 s EMA) and steps each duty
+  # toward its target (up 6 a loop at most, down 1/16 of the gap, at least 1),
+  # so a burst pattern settles on one held speed (replay: 148-156 against
+  # 130-234) and a load's end winds down in ~90 s. No raw-spike override:
+  # one 84 °C sample would surge the fans for no cooling (fan-law.sh).
   #
   # Curves (PECI temp → duty 0-255) — retuned 2026-09-15, then eased to the
   # midpoint the same day after the 150/205 step proved too audible: base
@@ -529,7 +540,7 @@ in
     # Idle-quiet curves in both profiles (headless too since 2026-12-15): the
     # daemon runs the gentler curves while no GPU is busy and switches to the
     # load-tuned ones as soon as either GPU passes 15 % for a sample, holding
-    # them ~60 s after. A burst can start on quiet curves for up to one 20 s
+    # them ~60 s after. A burst can start on quiet curves for up to one 5 s
     # loop, harmless here: the cooler's speed costs <1 °C (110 vs 255 duty).
     environment.FAN_AUTO = "1";
     description = "PECI-driven fan duty controller for the NCT6799D (ProArt X870E-CREATOR)";
@@ -542,7 +553,7 @@ in
       ExecStart = lib.getExe (pkgs.writeShellApplication {
         name = "asus-fan-control";
         runtimeInputs = [ pkgs.coreutils config.hardware.nvidia.package.bin ];
-        text = ''
+        text = builtins.readFile ./fan-control/fan-law.sh + ''
           # The /sys/class/hwmon index is probe-order dependent; find the
           # nct6799 chip by driver name instead.
           h=""
@@ -562,99 +573,60 @@ in
           set -e
           ed() { printf '%s\n' "$2" > "$h/$1"; }
 
-          # Linear interpolation between (t0,p0) and (t1,p1); temps in millidegrees.
-          interp() {
-            t=$1; t0=$2; p0=$3; t1=$4; p1=$5
-            if [ "$t" -le "$t0" ]; then echo "$p0"; return; fi
-            if [ "$t" -ge "$t1" ]; then echo "$p1"; return; fi
-            echo $(( p0 + (p1 - p0) * (t - t0) / (t1 - t0) ))
-          }
-
-          # Thermal guardrail, proportional (2026-12-15; replaces the binary
-          # release-to-255 at PECI >= 82 with 76 °C hysteresis): above PECI
-          # 78 °C (Tctl ~89.5) each fan rises from its cap toward 255,
-          # reaching it only at PECI 84 °C (Tctl ~95.5). The Arctic's
-          # PECI→Tctl offset is ~11.5 °C, so 84 is the CPU's own throttle
-          # point: full speed is reached only when the CPU is already holding
-          # itself back. A continuous ramp cannot flap, so no hysteresis
-          # state is kept.
-          guard() {
-            interp "$peci" 78000 "$1" 84000 255
-          }
-
-          # Auto mode (FAN_AUTO=1, set for both profiles): while no
-          # GPU has been busy (>= 15 % util) for ~60 s, run quiet curves
-          # instead of the load-tuned ones below. Quiet curves reach the same
-          # caps by PECI 72-75 °C, and the proportional 78-84 °C guard above
-          # is shared, so CPU-only load (compiles, Steam) still gets full
-          # cooling.
+          # Auto mode (FAN_AUTO=1, set for both profiles): while no GPU has
+          # been busy (>= 15 % util) for ~60 s, run the quiet curves instead of
+          # the load-tuned ones (fan-law.sh). Quiet curves reach the same caps
+          # by PECI 72-75 °C and share the 78-84 °C guard, so CPU-only load
+          # (compiles, Steam) still gets full cooling.
           auto=''${FAN_AUTO:-0}
           busy_hold=0
           mode=""
+          ema=""
+          p2=""
+          p3=""
+          p6=""
 
-          # Main loop — re-apply every 20 s. Fast enough to repair the
-          # chip/EC flipping pwm*_enable back within one cycle.
+          # Main loop, every FAN_PERIOD_S (5 s): read PECI, smooth it, map the
+          # smoothed value through the curves and step each duty toward its
+          # target (fan-law.sh). Writing pwm*_enable every loop also repairs
+          # the chip/EC flipping it back within seconds.
           while true; do
             peci=$(cat "$h/temp8_input")
+            ema=$(fan_smooth "$ema" "$peci")
 
-            # GPU activity (auto mode only). Hold "busy" for 3 loops after the
-            # last busy sample so bursty inference does not flap the curves.
+            # GPU activity (auto mode only). Hold "busy" for 12 loops (~60 s)
+            # after the last busy sample so bursty inference does not flap the
+            # curves.
             quiet=0
             if [ "$auto" = "1" ]; then
               umax=$(nvidia-smi --query-gpu=utilization.gpu \
                        --format=csv,noheader,nounits 2>/dev/null \
                      | sort -n | tail -n1 | tr -d ' ' || true)
               if [ "''${umax:-100}" -ge 15 ]; then
-                busy_hold=3
+                busy_hold=12
               elif [ "$busy_hold" -gt 0 ]; then
                 busy_hold=$((busy_hold - 1))
               fi
               if [ "$busy_hold" -eq 0 ]; then quiet=1; fi
               newmode=load; [ "$quiet" -eq 1 ] && newmode=quiet
               if [ "$newmode" != "$mode" ]; then
-                echo "fan mode: $newmode (peci=$peci gpu_util=''${umax:-?})"
+                echo "fan mode: $newmode (peci=$peci smoothed=$ema gpu_util=''${umax:-?})"
                 mode=$newmode
               fi
             fi
 
-            # Curves flattened 2026-12-15: each fan holds its floor until the
-            # CPU is actually working (PECI 50 °C load / 55 °C quiet; idle
-            # sits ~43 °C on the balance_performance EPP), ramps to its cap by
-            # 70 / 75 °C, and only the guard above the cap passes 78 °C.
-
-            # Cooler (fan2/CPU_OPT): Arctic AIO pump + rad fans on one cable.
-            # Load: flat duty 130 (~1750 RPM) — live-verified Tctl 90.6 °C at
-            # 110 vs 90.0 at 150/255 under full GPU load, so speed here is
-            # mostly a noise knob. Quiet: 90 (~1300 RPM) to 55 °C, 130 by 72.
-            d2=130
-            if [ "$quiet" -eq 1 ]; then
-              d2=$(interp "$peci" 55000 90 72000 130)
-            fi
-            if [ "$peci" -gt 78000 ]; then d2=$(guard 130); fi
+            read -r t2 t3 t6 <<<"$(fan_targets "$ema" "$quiet")"
+            p2=$(fan_step "$p2" "$t2")
+            p3=$(fan_step "$p3" "$t3")
+            p6=$(fan_step "$p6" "$t6")
             ed pwm2_enable 1
-            ed pwm2 "$d2"
-
-            # Case fan (fan6): cap 190 (~1560 RPM). Load: 115 (45 %) to
-            # 50 °C, 190 by 70. Quiet: 85 to 55 °C, 190 by 75.
-            d6=$(interp "$peci" 50000 115 70000 190)
-            if [ "$quiet" -eq 1 ]; then
-              d6=$(interp "$peci" 55000 85 75000 190)
-            fi
-            if [ "$peci" -gt 78000 ]; then d6=$(guard 190); fi
-            ed pwm6_enable 1
-            ed pwm6 "$d6"
-
-            # Case fan (fan3/CHA_FAN1): user-rewired during the swap, cap 235
-            # (~1440 RPM live-verified), the same shape as fan6.
-            d3=$(interp "$peci" 50000 115 70000 235)
-            if [ "$quiet" -eq 1 ]; then
-              d3=$(interp "$peci" 55000 85 75000 235)
-            fi
-            if [ "$peci" -gt 78000 ]; then d3=$(guard 235); fi
+            ed pwm2 "$p2"
             ed pwm3_enable 1
-            ed pwm3 "$d3"
+            ed pwm3 "$p3"
+            ed pwm6_enable 1
+            ed pwm6 "$p6"
 
-            sleep 20
+            sleep "$FAN_PERIOD_S"
           done
         '';
       });
