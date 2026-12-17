@@ -4,12 +4,14 @@
 # compiled and nothing is copied in, so the Dockerfile goes in on stdin with no build
 # context, and the image does not wait for the package download. ~120 MB (119.5 MB
 # built on desktop, 2026-12-13). No GPU
-# needed; safe while another profile serves.
+# needed; safe while another profile serves. It builds the selected profile's runtime
+# (select-pins.sh): 1017 and 1214 share the 0.7.4 image; TRELLISMX_PROFILE=warmind builds
+# the 0.7.5 one, tagged apart by version and digest.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/inference/deepseek/ds41-trellismx/pins.sh
-source "$SCRIPT_DIR/pins.sh"
+# shellcheck source=scripts/inference/deepseek/ds41-trellismx/select-pins.sh
+source "$SCRIPT_DIR/select-pins.sh"
 
 docker build --progress=plain -t "$TRELLISMX_IMAGE" \
   --build-arg "FLARE_IMAGE=$TRELLISMX_FLARE_IMAGE" \

@@ -30,8 +30,11 @@ The dotfiles own deployment: launchers, pins, runbooks, contracts, systemd bridg
 ## In preparation (catalogued, not yet a primary)
 
 A profile here has its launcher, contract and runbook, but no switch-primary entry or Pi model:
-it joins the primaries once it has served and been checked. None at present (DeepSeek-V4.1-Flash-1214
-TrellisMX became the `deepseek` primary on 2026-12-16).
+it joins the primaries once it has served and been checked.
+
+| profile | served id | engine | launcher | runbook | contract / unit tests | key pins |
+|---|---|---|---|---|---|---|
+| WARMIND-1214 DUO (`ds41-1214-flash-warmind-tp2`), drafted 2026-12-17: a candidate to replace `deepseek`, since its default is bit-exact stock 1214 | `deepseek-v4.1-flash-1214-warmind-tp2` (stock 1214 by default; WARMIND-1214 per request with `core_parameters.steering_scale: 1.0`) | jcartu's re-export of 1214's TrellisMX package on Flare 0.7.5, TP2, same card settings, `CUDA_DEVICE_MAX_CONNECTIONS=32` | `deepseek/ds41-1214-warmind/switch-ds41-1214-warmind.sh` → `run-ds41-1214-warmind.sh` (`TRELLISMX_PROFILE=warmind`); `seed-ds41-1214-warmind.sh` then `download-ds41-1214-warmind.sh`; image: `TRELLISMX_PROFILE=warmind ds41-trellismx/build-ds41-trellismx-image.sh` | [ds41-1214-warmind runbook](runbooks/ds41-1214-warmind-flare-runbook-2026-12-17.md) | `ds41-1214-warmind-contract.sh`, `ds41-trellismx-contract.sh`, `ds41-trellismx-unit.sh` | `deepseek/ds41-1214-warmind/pins.sh` (sources 1017's): `jcartu/WARMIND-1214-TrellisMX-2.35bpw-DUO-FLARE-gb202@0637088a` (v2.0; TP2 closure: 142 files, 359.81 GiB, 7.45 GiB not in core v3), Flare 0.7.5 `sha256:9316fad2…`, publisher `jcartu`, signing key `52bdd3a8…`; package under `/models/ds41/warmind-1214` (a clone of trellismx-1214) |
 
 ## Retired 2026-12-16: every DeepSeek-V4.1-Flash-1017 profile
 
@@ -66,7 +69,7 @@ the uncensored conversion). Rolling back now means exporting a core again (their
 | ds4-native | `ds41-1214-native-runbook-2026-12-14.md` (the `deepseek-1214` primary: DeepSeek-V4.1-Flash-1214 from its own Checkpoint), `ds41-1017-native-runbook-2026-11-19.md` (retired 2026-12-16 with its weights: warmind + the 1017 deepseek, the native engine's history) |
 | glm53 | `glm53-flash-hyperflare-tp2-v18-runbook-2026-12-08.md` (the `glm`/`uncensored` primaries since 2026-12-08: Hyperflare v0.7.2, NVFP4 MTP draft; the measured bench), `glm53-flash-hyperflare-tp2-v17-runbook-2026-11-27.md` (v17, their rollback since 2026-12-08; row-sharded prefill A/B), `glm53-flash-hyperflare-tp2-v16-runbook-2026-11-13.md` (v16 + uncensored variant, their rollback; v14/v15 rollback sections inside), `glm53-flash-spark-tp2-v14-runbook-2026-09-19.md`, `glm53-flash-qad2-tp2-v15-runbook-2026-10-16.md`, `glm53-flash-exl3-k4-vllm-sm120-v10-runbook-2026-08-31.md` (exl3 rollback pin) |
 | qwen38 | `qwen38-27b-runbook-2026-08-18.md`, dflash2 (runbook, official, vllm-official, tp1-bf16kv-v3), flash-next fp8 v1/v2, blackfrost bf16 |
-| deepseek | `ds4-infernal-invocation-r18-runbook-2026-08-22.md` (r18 rollback), `ds4-flash-vision-r21-v1-runbook-2026-09-01.md`, `ds4-flash-vision-karmic-kraken-v1-runbook-2026-09-21.md`, `ds41-1017-maya-exl35-runbook-2026-10-21.md` (EXL3 predecessor), `ds41-1214-trellismx-flare-runbook-2026-12-16.md` (the `deepseek` primary since 2026-12-16: 1214's TrellisMX package, the 16K dataset, measured speed), `ds41-trellismx-flare-runbook-2026-12-13.md` (the 1017 TrellisMX package, `trellis` 2026-12-13 to 12-16, retired with its weights; the paired bench method) |
+| deepseek | `ds4-infernal-invocation-r18-runbook-2026-08-22.md` (r18 rollback), `ds4-flash-vision-r21-v1-runbook-2026-09-01.md`, `ds4-flash-vision-karmic-kraken-v1-runbook-2026-09-21.md`, `ds41-1017-maya-exl35-runbook-2026-10-21.md` (EXL3 predecessor), `ds41-1214-trellismx-flare-runbook-2026-12-16.md` (the `deepseek` primary since 2026-12-16: 1214's TrellisMX package, the 16K dataset, measured speed), `ds41-1214-warmind-flare-runbook-2026-12-17.md` (WARMIND-1214 DUO on Flare 0.7.5, in preparation: the seed clone, steering per request), `ds41-trellismx-flare-runbook-2026-12-13.md` (the 1017 TrellisMX package, `trellis` 2026-12-13 to 12-16, retired with its weights; the paired bench method) |
 | ops | `new-desktop-install.md`, `gpu-inference-crash-triage.md` |
 | creative (out of inference scope, kept here for one home) | `comfyui-*`, `minimax-h3-*`, `muse-*`, `local-ai-video-script-runbook.md`, `qwen-image-*`, `gaming-desktop.md`, `h3-motion-context-resize-v1.1.md` |
 
