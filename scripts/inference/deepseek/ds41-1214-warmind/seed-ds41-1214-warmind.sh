@@ -24,9 +24,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/pins.sh"
 MANIFEST_FILE="$SCRIPT_DIR/package.manifest"
 
+die() { echo "error: $*" >&2; exit 1; }
+
+# The source is the 1214 TrellisMX package as its own pins name it (read in a clean shell), so a
+# re-pin of 1214 moves the marker and root here too. SOURCE_ROOT overrides the root for
+# tests/ds41-1214-warmind-contract.sh.
+# shellcheck disable=SC2016 # the inner script expands in the clean shell, on purpose
+read -r SOURCE_MARKER SOURCE_DEFAULT_ROOT < <(env -i PATH="$PATH" bash --norc --noprofile -euc \
+  'source "$1"; printf "%s %s\n" "$TRELLISMX_REPO@$TRELLISMX_REVISION" "$TRELLISMX_DEFAULT_ROOT"' \
+  _ "$SCRIPT_DIR/../ds41-1214-trellismx/pins.sh") && [ -n "${SOURCE_DEFAULT_ROOT:-}" ] ||
+  die "cannot read the 1214 TrellisMX pins (../ds41-1214-trellismx/pins.sh)"
 SOURCE_DATASET="rpool/models/ds41/trellismx-1214"
-SOURCE_ROOT="/models/ds41/trellismx-1214"
-SOURCE_MARKER="local-inference-lab/DeepSeek-V4.1-Flash-1214-TrellisMX-2.35bpw-FLARE@27ad8d125ca8a6641f1b10037323bb6db2f9190c"
+SOURCE_ROOT="${SOURCE_ROOT:-$SOURCE_DEFAULT_ROOT}"
 SNAPSHOT="$SOURCE_DATASET@warmind-seed"
 TARGET_DATASET="rpool/models/ds41/warmind-1214"
 TARGET_ROOT="$TRELLISMX_DEFAULT_ROOT"
@@ -37,30 +46,28 @@ case "$MODE" in
   *) echo "usage: ${0##*/} [--plan|--apply]" >&2; exit 2 ;;
 esac
 
-[ "$(sha256sum "$MANIFEST_FILE" | cut -d' ' -f1)" = "$TRELLISMX_MANIFEST_SHA256" ] || {
-  echo "error: $MANIFEST_FILE does not match TRELLISMX_MANIFEST_SHA256 (pins.sh)" >&2
-  exit 1
-}
-grep -Fxq "$SOURCE_MARKER" "$SOURCE_ROOT/package/.download-complete" 2>/dev/null || {
-  echo "error: $SOURCE_ROOT/package is not the verified 1214 core v3 package ($SOURCE_MARKER)" >&2
-  exit 1
-}
+[ "$(sha256sum "$MANIFEST_FILE" | cut -d' ' -f1)" = "$TRELLISMX_MANIFEST_SHA256" ] ||
+  die "$MANIFEST_FILE does not match TRELLISMX_MANIFEST_SHA256 (pins.sh)"
+grep -Fxq "$SOURCE_MARKER" "$SOURCE_ROOT/package/.download-complete" 2>/dev/null ||
+  die "$SOURCE_ROOT/package is not the verified 1214 TrellisMX package ($SOURCE_MARKER)"
 if zfs list -H -o name "$TARGET_DATASET" >/dev/null 2>&1; then
-  echo "error: $TARGET_DATASET already exists; run download-ds41-1214-warmind.sh, or destroy it to re-seed" >&2
-  exit 1
+  die "$TARGET_DATASET already exists; run download-ds41-1214-warmind.sh, or destroy it to re-seed"
 fi
 
-# extraneous_files: package files (outside hf's .cache) that WARMIND's manifest does not name.
+# extraneous_files PACKAGE: its files (outside hf's .cache) that WARMIND's manifest does not name,
+# one a line, or status 1 when either list cannot be made: a failed listing must never read as
+# "nothing to remove".
 extraneous_files() {
-  local package="$1"
-  LC_ALL=C comm -23 \
-    <(cd "$package" && find . -path ./.cache -prune -o -type f -printf '%P\n' | LC_ALL=C sort) \
-    <(cut -d' ' -f3 "$MANIFEST_FILE" | LC_ALL=C sort)
+  local on_disk wanted
+  on_disk="$(cd "$1" && find . -path ./.cache -prune -o -type f -printf '%P\n')" || { echo "error: cannot list $1" >&2; return 1; }
+  wanted="$(cut -d' ' -f3 "$MANIFEST_FILE")" && [ -n "$wanted" ] || { echo "error: no paths in $MANIFEST_FILE" >&2; return 1; }
+  LC_ALL=C comm -23 <(LC_ALL=C sort <<<"$on_disk") <(LC_ALL=C sort <<<"$wanted") | sed '/^$/d'
 }
 
+extras="$(extraneous_files "$SOURCE_ROOT/package")" || exit 1
 echo "SEED: clone $SNAPSHOT as $TARGET_DATASET, mounted at $TARGET_ROOT"
 echo "      then remove: package/.download-complete, flare-home/, .download-package.sh, and"
-extraneous_files "$SOURCE_ROOT/package" | sed -e '/^\.download-complete$/d' -e 's/^/        package\//'
+sed -e '/^\.download-complete$/d' -e '/^$/d' -e 's/^/        package\//' <<<"$extras"
 [ "$MODE" = --apply ] || { echo "(plan only: --apply to do it)"; exit 0; }
 
 zfs list -H -o name "$SNAPSHOT" >/dev/null 2>&1 || sudo zfs snapshot "$SNAPSHOT"
@@ -72,5 +79,8 @@ mountpoint -q "$TARGET_ROOT" || sudo mount -t zfs "$TARGET_DATASET" "$TARGET_ROO
 
 rm -rf "${TARGET_ROOT:?}/flare-home"
 rm -f "$TARGET_ROOT/.download-package.sh" "$TARGET_ROOT/package/.download-complete"
-extraneous_files "$TARGET_ROOT/package" | while read -r relative; do rm -f "$TARGET_ROOT/package/$relative"; done
+extras="$(extraneous_files "$TARGET_ROOT/package")" || exit 1
+while read -r relative; do [ -z "$relative" ] || rm -f -- "$TARGET_ROOT/package/$relative"; done <<<"$extras"
+left="$(extraneous_files "$TARGET_ROOT/package")" || exit 1
+[ -z "$left" ] || die "files outside WARMIND's manifest remain in $TARGET_ROOT/package: $left"
 echo "SEEDED: $TARGET_DATASET ($(zfs list -H -o used "$TARGET_DATASET") written). Next: download-ds41-1214-warmind.sh --wait"

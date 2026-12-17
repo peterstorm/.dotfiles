@@ -24,9 +24,11 @@ core v3 before retiring that.
 
 Compared by sha256 (the Hub's LFS oids against `ds41-1214-trellismx/package.manifest`), the TP2
 closure is 142 files, 359.81 GiB; **119 are byte-identical to core v3**, including all 8 Engram tables
-and both shards' expert extents. The 23 that differ, 7.45 GiB: `weights/tp2/*` and `weights/shared/*`
-(the per-TP shards the runtime builds), `deployments/gb202-tp2/*` (graphs, kernels, initial state),
-the signed `model.safetensors`, `publisher.json` (another publisher), `README.md` and `.gitattributes`.
+and both shards' expert extents. The 23 that differ, 7.45 GiB: 12 of the 22
+`weights/tp2/rank-*/group-*` files and 1 of the 5 `weights/shared/group-*` files (per-TP shards the
+runtime builds; `weights/tp2/shared/group-000` is identical), the 6 `deployments/gb202-tp2/*` files
+(each rank's graphs, kernels and initial state), the signed `model.safetensors`, `publisher.json`
+(another publisher), `README.md` and `.gitattributes`.
 The whole repo is 370.04 GiB; the TP1 and pool deployments are not fetched.
 
 | | 1214 core v3 | WARMIND v2.0 |
