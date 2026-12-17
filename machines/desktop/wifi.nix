@@ -7,6 +7,14 @@
 # associated). FreeBritney / FreeBritney5GHz remain imperative profiles in
 # /etc/NetworkManager/system-connections so the old router keeps working
 # unchanged when the box moves back; leave those files alone.
+#
+# The pin has no 2.4 GHz fallback: if the router's 5 GHz radio is off or out of
+# reach, this profile never associates. That shows as `nmcli -f
+# GENERAL.STATE dev show wlp10s0` stuck in "disconnected" with "No network with
+# SSID" in `journalctl -u NetworkManager`. Recover over wired (enp11s0/enp12s0,
+# always DHCP) or at the console: `nmcli con modify 3Bredband-1DD1 wifi.band ""`
+# then `nmcli con up 3Bredband-1DD1` holds until the next rebuild or reboot; drop `band`
+# below to make it permanent.
 { config, lib, util, ... }:
 
 (util.sops.mkSecretsAndTemplatesConfig
