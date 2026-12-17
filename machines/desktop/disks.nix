@@ -203,26 +203,6 @@ in
             primarycache = "all";
           };
         };
-
-        # jcartu's WARMIND-1214 DUO Flare package (scripts/inference/deepseek/
-        # ds41-1214-warmind): the same TrellisMX weights and Engram tables as
-        # trellismx-1214 (119 of its 142 files byte-identical), with the
-        # per-TP shards and core re-exported for Flare 0.7.5. Same reads, same
-        # tuning. On desktop it is a clone of a trellismx-1214 snapshot
-        # (seed-ds41-1214-warmind.sh), which shares the identical blocks, at
-        # their 16K, and costs only the 7.45 GiB the downloader rewrites. A
-        # fresh install creates it empty here and downloads all 360 GiB.
-        # Destroying trellismx-1214 first needs `zfs promote` of this one.
-        "models/ds41/warmind-1214" = {
-          type = "zfs_fs";
-          mountpoint = "/models/ds41/warmind-1214";
-          options = {
-            mountpoint = "legacy";
-            compression = "off";
-            recordsize = "16K";
-            primarycache = "all";
-          };
-        };
       };
     };
   };

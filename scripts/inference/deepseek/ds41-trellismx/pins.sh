@@ -87,7 +87,7 @@ TRELLISMX_CARD_ARGS=(
   --kv-cache-limit memory
 )
 # Environment the runtime's card asks for, as NAME=VALUE: none for 0.7.4. A package
-# whose card sets one (WARMIND on 0.7.5) overrides this in its own pins.
+# whose card sets one (1214 core v4 on 0.7.5) overrides this in its own pins.
 TRELLISMX_RUNTIME_ENV=()
 
 # --- host budgets ----------------------------------------------------------------
