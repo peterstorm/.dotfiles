@@ -44,8 +44,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../../shared/inference-api-key.sh"
 # shellcheck source=scripts/inference/shared/inference-profile-catalog.sh
 source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
-# The package's pins: 1017's by default, 1214's or WARMIND's under TRELLISMX_PROFILE=1214 or
-# warmind (select-pins.sh; the wrappers in deepseek/ds41-1214-trellismx and ds41-1214-warmind set it).
+# The package's pins: 1017's by default, 1214's under TRELLISMX_PROFILE=1214 (select-pins.sh;
+# deepseek/ds41-1214-trellismx/run-ds41-1214-trellismx.sh sets it).
 # shellcheck source=scripts/inference/deepseek/ds41-trellismx/select-pins.sh
 source "$SCRIPT_DIR/select-pins.sh"
 # shellcheck source=scripts/inference/glm53/hyperflare-workstation.sh

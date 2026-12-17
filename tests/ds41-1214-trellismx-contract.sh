@@ -25,7 +25,7 @@ INDEX="$ROOT/scripts/inference/INDEX.md"
 # The pins, restated: a re-pin is a deliberate edit of both files.
 REPO="local-inference-lab/DeepSeek-V4.1-Flash-1214-TrellisMX-2.35bpw-FLARE"
 REVISION="41a528b85c6770efbc7ac4ad46d53ba7a280fc6c"
-# Core v4 runs on stock Flare 0.7.5, the runtime the warmind profile pins (1017 stays on 0.7.4).
+# Core v4 runs on stock Flare 0.7.5 (1017 stays on 0.7.4).
 FLARE_IMAGE="ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d8993bd8d33f7f0aaf1ab893235866dbb65d57b1dd03c1e86b1"
 FLARE_REVISION="a8f43fb90b323970912f578ec298d5910bc25878"
 CONTAINER="ds41-1214-flash-trellismx-tp2"

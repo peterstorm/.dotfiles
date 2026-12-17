@@ -39,7 +39,6 @@ TRELLISMX_CORE_SHA256="9313f9315a7bcb6fdef4a14096d5caa8cc946146aec3fdad05da634df
 
 # --- the runtime image -----------------------------------------------------------
 # Core v4 is built for Flare 0.7.5: stock `flare:0.7.5` (= `release` on 2026-12-17), by digest,
-# the same runtime the warmind profile pins and has built (deepseek/ds41-1214-warmind/pins.sh),
 # with the card's CUDA_DEVICE_MAX_CONNECTIONS=32.
 TRELLISMX_FLARE_IMAGE="ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d8993bd8d33f7f0aaf1ab893235866dbb65d57b1dd03c1e86b1"
 TRELLISMX_FLARE_VERSION="0.7.5"
