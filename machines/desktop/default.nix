@@ -132,6 +132,7 @@ in
     ./blender-previz.nix
     ./shelly-plug.nix
     ./cloudflared-tunnel.nix
+    ./wifi.nix
     ./boot-default.nix
   ];
 
