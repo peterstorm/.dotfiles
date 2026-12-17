@@ -164,7 +164,10 @@
         # claude-sonnet-5.5 (RECLAW_PI_PROVIDER / RECLAW_PI_MODEL below). A
         # conversation that fell back to Claude stays there until /new (reclaw
         # ADR 0015), so /new is what moves chat onto the new pin.
-        AGENT_BACKEND = "pi";
+        # 2026-12-17: back on the Claude Code backend per user request (CLI
+        # default: claude-opus-5.5 at effortLevel medium, ~/.claude/settings.json).
+        # Pi pins below stay for skills declaring `backend: pi`.
+        AGENT_BACKEND = "claude";
         # 2026-11-28: chat falls back to Claude when the pi provider cannot
         # serve (unreachable, rate limited, quota, auth — the same trigger set
         # as a skill's `fallback:`), like the scheduled skills already do. The
