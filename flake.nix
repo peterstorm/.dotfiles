@@ -57,6 +57,7 @@
       in {
 
         checks.with-secrets = import ./tests/with-secrets.nix { inherit pkgs lib; };
+        checks.asus-fan-control = import ./tests/asus-fan-control-check.nix { inherit pkgs; };
 
         legacyPackages.homeManagerConfigurations = {
 
