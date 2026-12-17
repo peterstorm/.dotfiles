@@ -39,6 +39,13 @@ in
     # for reading containers, env and logs. Portainer takes it as X-API-Key.
     (util.sops.userSecret "portainer-url" "portainer.yaml" "url")
     (util.sops.userSecret "portainer-api-token" "portainer.yaml" "api_token")
+    # Azure AI Foundry test project (Hi3G-Infra-Tools / rg-infra-tools-ai): the
+    # `fugue` Application Insights resource that Foundry's Tracing tab reads,
+    # and the OpenAI-Infra-PH model endpoint and key, for running fugue against
+    # Foundry locally.
+    (util.sops.userSecret "azure-foundry-appinsights-connection-string" "azure-foundry.yaml" "appinsights_connection_string")
+    (util.sops.userSecret "azure-foundry-openai-endpoint" "azure-foundry.yaml" "openai_endpoint")
+    (util.sops.userSecret "azure-foundry-openai-api-key" "azure-foundry.yaml" "openai_api_key")
     # Classic PAT of peterstorm-oi-flex with ONLY the read:packages scope (GitHub
     # Packages' Maven registry takes no fine-grained tokens). It can download
     # oister-flexii packages and nothing else: git and gh keep using the gh
@@ -95,6 +102,16 @@ in
       CF_ACCESS_CLIENT_ID = "cf-access-vllm-id";
       CF_ACCESS_CLIENT_SECRET = "cf-access-vllm-secret";
     })
+    # Loaded per command: `with-secrets azure-foundry -- <cmd>`. Names match
+    # what fugue reads (LLM_PROVIDER=azure, Foundry trace backend); the
+    # deployment is the cheap model on OpenAI-Infra-PH, not a secret.
+    (util.sops.configTemplate "azure-foundry-env" ''
+      export APPLICATIONINSIGHTS_CONNECTION_STRING='${config.sops.placeholder."azure-foundry-appinsights-connection-string"}'
+      export AZURE_OPENAI_ENDPOINT='${config.sops.placeholder."azure-foundry-openai-endpoint"}'
+      export AZURE_OPENAI_API_KEY='${config.sops.placeholder."azure-foundry-openai-api-key"}'
+      export AZURE_OPENAI_DEPLOYMENT='gpt-4o-mini'
+      export AZURE_OPENAI_MODEL='gpt-4o-mini'
+    '')
     # OpenAI-compatible client env, loaded per command: with `vllm-forward`
     # running, `with-secrets vllm -- <client>` needs no further flags.
     (util.sops.configTemplate "vllm-env" ''
@@ -137,6 +154,7 @@ in
       jira = "jira-env";
       jira-cloud = "jira-cloud-env";
       portainer = "portainer-env";
+      azure-foundry = "azure-foundry-env";
     };
     secretSetNames = lib.concatStringsSep ", " (lib.attrNames secretSets);
 
