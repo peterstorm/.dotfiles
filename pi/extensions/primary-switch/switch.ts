@@ -15,7 +15,7 @@ import type { ArtexMode, ArtexSync } from "./artex.js";
 export const PRIMARY_PROVIDER = "desktop-vllm";
 
 /** The primaries switch-primary.sh can report (it owns which served id each has). */
-export const PRIMARIES = ["glm", "uncensored", "deepseek", "deepseek-1214"] as const;
+export const PRIMARIES = ["glm", "uncensored", "deepseek", "deepseek-1214", "warmind"] as const;
 export type Primary = (typeof PRIMARIES)[number];
 
 /** The script's vocabulary (`switch-primary.sh [toggle|PRIMARY|status]`). */
@@ -25,11 +25,12 @@ export type SwitchRequest = (typeof SWITCH_REQUESTS)[number];
 const isPrimary = (word: string): word is Primary => (PRIMARIES as readonly string[]).includes(word);
 
 const REQUEST_HELP: Readonly<Record<SwitchRequest, string>> = {
-	toggle: "stock <-> uncensored on the engine that serves: GLM <-> uncensored (none for the DeepSeek primaries)",
+	toggle: "stock <-> uncensored on the engine that serves: GLM <-> uncensored, deepseek-1214 <-> WARMIND (none on Flare)",
 	glm: "GLM-5.3 Flash v18 on Hyperflare (upstream v0.7.2, pipelined prefill, NVFP4 MTP draft)",
 	uncensored: "GLM-5.3 Flash uncensored v18 on Hyperflare (dealignai's UNCENSORED build in v16's storage)",
 	deepseek: "DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare (8 slots, 400K context cap)",
 	"deepseek-1214": "stock DeepSeek-V4.1-Flash-1214 on ds4-native (exact MXFP4), built from its own Checkpoint",
+	warmind: "WARMIND-1214 (jcartu's abliterated 1214) on ds4-native: deepseek-1214 with WARMIND's Backbone",
 	status: "what serves now, what toggle would do, and whether ARTEX matches",
 };
 

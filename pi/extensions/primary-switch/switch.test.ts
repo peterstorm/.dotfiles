@@ -29,13 +29,14 @@ const SERVED: Readonly<Record<Primary, string>> = {
 	uncensored: UNCENSORED,
 	deepseek: DEEPSEEK,
 	"deepseek-1214": "deepseek-v4.1-flash-1214-native",
+	warmind: "warmind-1214-native",
 };
 /**
  * Retired primaries: no word, report or status line may name one again. The GLM-5.3 full
- * primaries (2026-12-08) and every 1017 primary (2026-12-16: WARMIND, and `trellis`, whose 1214
- * TrellisMX successor is now `deepseek`).
+ * primaries (2026-12-08) and the 1017 `trellis` (2026-12-16; its 1214 TrellisMX successor is now
+ * `deepseek`). `warmind` retired with 1017 and returned on 2026-12-17 as WARMIND-1214.
  */
-const RETIRED = ["glm-native", "uncensored-native", "cyber-native", "warmind", "trellis"] as const;
+const RETIRED = ["glm-native", "uncensored-native", "cyber-native", "trellis"] as const;
 const SCRIPT = join(import.meta.dir, "../../../scripts/inference/switch-primary.sh");
 const CATALOG = join(import.meta.dir, "../../models.json");
 
@@ -133,7 +134,7 @@ describe("parsing the /switch request", () => {
 		expect(switchCompletions("deepseek-").map((item) => item.value)).toEqual(["deepseek-1214"]);
 		expect(switchCompletions("t").map((item) => item.value)).toEqual(["toggle"]);
 		expect(switchCompletions("tr")).toEqual([]);
-		expect(switchCompletions("w")).toEqual([]);
+		expect(switchCompletions("w").map((item) => item.value)).toEqual(["warmind"]);
 		expect(switchCompletions("glm-")).toEqual([]);
 		expect(switchCompletions("c")).toEqual([]);
 		expect(switchCompletions("x")).toEqual([]);

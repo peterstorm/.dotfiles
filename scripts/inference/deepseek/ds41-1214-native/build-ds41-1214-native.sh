@@ -4,7 +4,7 @@
 #
 #   build-ds41-1214-native.sh --plan   each step's state and the space it needs; changes nothing
 #   build-ds41-1214-native.sh --all    every step not yet done, in order
-#   build-ds41-1214-native.sh STEP     one step: layout, store, backbone, prune or engram
+#   build-ds41-1214-native.sh STEP     one step: layout, store, backbone, prune, engram or warmind
 #
 # The steps, each done once and marked done only after it is checked:
 #   layout    the Engram layout file, derived from config.json and the tokenizer (ds4-native
@@ -18,8 +18,12 @@
 #             store is verified; config, index, tokenizer and shards 44-48 stay
 #   engram    the Engram copy (ds4n-engram-copy, which compares every row it writes), then the check
 #             the engine makes at each open: ENGRAM, ~203 GB on the second NVMe
+#   warmind   WARMIND-1214's Backbone (pins.sh), fetched like DeepSeek's from jcartu's revision, then
+#             compared with DeepSeek's Backbone tensor by tensor (verify-derivative-backbone.py):
+#             the 132 declared tensors differ, every other byte is DeepSeek's.
+#             NATIVE/warmind/backbone.safetensors, ~10 GB; the `warmind` primary serves it
 #
-# Every product names the Checkpoint: the store's header and the layout file carry REPO@REV, and
+# Every product names its source: the store's header and the layout file carry REPO@REV, and
 # the engine refuses a store and a layout file that name different ones. Each step refuses to start
 # without room for what it writes plus DS41_1214_FREE_MARGIN_BYTES. The engine and its tools come
 # from run-ds41-1214-native.sh --install. Re-running is safe: a done step is skipped, and an
@@ -42,16 +46,18 @@ ENGRAM_COPY="$NATIVE/bin/ds4n-engram-copy-$C12"
 LAYOUT="$NATIVE/engram-layout.safetensors"
 STORE="$NATIVE/experts.ds4n"
 BACKBONE="$NATIVE/backbone.safetensors"
+WARMIND="$DS41_1214_WARMIND_SOURCE"
+WARMIND_BACKBONE="$NATIVE/warmind/backbone.safetensors"
 MANIFEST_FILE="$SCRIPT_DIR/checkpoint.manifest"
 THREADS="${THREADS:-16}"
-STEPS=(layout store backbone prune engram)
+STEPS=(layout store backbone prune engram warmind)
 MODE="${1:---plan}"
 
 die() { echo "error: $*" >&2; exit 1; }
 
 case "$MODE" in
-  --plan | --all | layout | store | backbone | prune | engram) ;;
-  *) echo "usage: ${0##*/} [--plan|--all|layout|store|backbone|prune|engram]" >&2; exit 2 ;;
+  --plan | --all | layout | store | backbone | prune | engram | warmind) ;;
+  *) echo "usage: ${0##*/} [--plan|--all|layout|store|backbone|prune|engram|warmind]" >&2; exit 2 ;;
 esac
 
 # --- what every step stands on ----------------------------------------------------------------
@@ -63,11 +69,13 @@ for path in "$NATIVE" "$HF" "$(dirname "$ENGRAM")"; do
   [ ! -L "$path" ] || die "$path must not be a symbolic link"
 done
 
-# Each step's mark: the Checkpoint it was done for, written only after the step's check passed.
+# Each step's mark: the source it was done for (the Checkpoint; WARMIND's REPO@REV for warmind),
+# written only after the step's check passed.
 mark() { echo "$NATIVE/.built-$1"; }
-done_step() { [ "$(cat "$(mark "$1")" 2>/dev/null)" = "$CHECKPOINT" ]; }
+source_of_step() { if [ "$1" = warmind ]; then echo "$WARMIND"; else echo "$CHECKPOINT"; fi; }
+done_step() { [ "$(cat "$(mark "$1")" 2>/dev/null)" = "$(source_of_step "$1")" ]; }
 set_done() {
-  printf '%s\n' "$CHECKPOINT" >"$(mark "$1").tmp"
+  source_of_step "$1" >"$(mark "$1").tmp"
   mv -f "$(mark "$1").tmp" "$(mark "$1")"
   echo "== $1: done"
 }
@@ -128,17 +136,39 @@ step_store() {
   set_done store
 }
 
-step_backbone() {
-  require_room backbone "$NATIVE" "$DS41_1214_BACKBONE_BYTES"
-  local bun
+# fetch_backbone REPO REVISION OUT: the dense tensors at REPO@REVISION by HTTP range requests
+# (hf-backbone), into OUT.part, which must name REPO@REVISION in its header.
+fetch_backbone() {
+  local bun dir
+  dir="$(dirname "$3")"
   bun="$(PATH="$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH" command -v bun)" || die "bun is not installed"
   (cd "$TOOLS" &&
-    "$bun" hf-backbone/cli.ts plan "$DS41_1214_REPO" "$DS41_1214_REVISION" "$NATIVE/backbone-plan.json" &&
-    "$bun" hf-backbone/cli.ts download "$NATIVE/backbone-plan.json" "$BACKBONE.part")
-  [ "$(backbone_source "$BACKBONE.part")" = "$CHECKPOINT" ] || die "$BACKBONE.part does not name $CHECKPOINT"
+    "$bun" hf-backbone/cli.ts plan "$1" "$2" "$dir/backbone-plan.json" &&
+    "$bun" hf-backbone/cli.ts download "$dir/backbone-plan.json" "$3.part")
+  [ "$(backbone_source "$3.part")" = "$1@$2" ] || die "$3.part does not name $1@$2"
+}
+
+step_backbone() {
+  require_room backbone "$NATIVE" "$DS41_1214_BACKBONE_BYTES"
+  fetch_backbone "$DS41_1214_REPO" "$DS41_1214_REVISION" "$BACKBONE"
   mv -f "$BACKBONE.part" "$BACKBONE"
   sha256sum "$BACKBONE" >"$BACKBONE.sha256"
   set_done backbone
+  # WARMIND's Backbone was checked against the one just replaced: it must be checked again.
+  rm -f "$(mark warmind)"
+}
+
+step_warmind() {
+  done_step backbone || die "warmind is checked against DeepSeek's Backbone: build backbone first"
+  require_room warmind "$NATIVE" "$DS41_1214_BACKBONE_BYTES"
+  mkdir -p "$(dirname "$WARMIND_BACKBONE")"
+  fetch_backbone "$DS41_1214_WARMIND_REPO" "$DS41_1214_WARMIND_REVISION" "$WARMIND_BACKBONE"
+  tool -v "$SCRIPT_DIR/verify-derivative-backbone.py:/verify.py:ro" "$IMAGE" python3 -I /verify.py \
+    --edited "$DS41_1214_WARMIND_EDITED_RE" --count "$DS41_1214_WARMIND_EDITED" "$BACKBONE" "$WARMIND_BACKBONE.part" ||
+    die "$WARMIND_BACKBONE.part is not DeepSeek's Backbone with WARMIND's $DS41_1214_WARMIND_EDITED declared edits"
+  mv -f "$WARMIND_BACKBONE.part" "$WARMIND_BACKBONE"
+  sha256sum "$WARMIND_BACKBONE" >"$WARMIND_BACKBONE.sha256"
+  set_done warmind
 }
 
 step_prune() {
@@ -185,7 +215,7 @@ if [ "$MODE" = --all ]; then
   for s in "${STEPS[@]}"; do
     if done_step "$s"; then echo "== $s: already done"; else echo "== $s"; "step_$s"; fi
   done
-  echo "built: $CHECKPOINT (store, Backbone, layout file and Engram copy); serve with run-ds41-1214-native.sh"
+  echo "built: $CHECKPOINT (store, Backbone, layout file and Engram copy) and $WARMIND's Backbone; serve with run-ds41-1214-native.sh"
 else
   echo "== $MODE"
   "step_$MODE"

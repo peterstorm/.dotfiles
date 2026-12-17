@@ -6,10 +6,15 @@ served by ds4-native on the desktop's two RTX PRO 6000s, as `deepseek-v4.1-flash
 released safetensors (the **Checkpoint**). No GGUF is used: none exists for 1214, and the engine
 no longer needs one.
 
+**Status (2026-12-17):** the launcher also serves the `warmind` primary: jcartu's WARMIND-1214
+with everything else of this profile (`WEIGHTS=warmind`, its own container; *WARMIND-1214* below).
+Built and checked the same day (1261 Backbone tensors, the 132 declared ones edited, every other byte
+DeepSeek's), then served once as a test switch, which answered, before `deepseek` came back.
+
 **Status (2026-12-15):** the `deepseek-1214` primary: `switch-primary.sh deepseek-1214` (or
 `/switch deepseek-1214` in Pi) starts it through this launcher on the ds4-native path, and Pi
-offers `desktop-vllm/deepseek-v4.1-flash-1214-native` (262,144-token context). It has no toggle
-counterpart: WARMIND is a 1017 derivative.
+offers `desktop-vllm/deepseek-v4.1-flash-1214-native` (262,144-token context). It had no toggle
+counterpart until WARMIND-1214 (2026-12-17).
 
 **Status (2026-12-14):** not yet a primary. The Checkpoint is downloading. A one-off pipeline on
 the desktop (`ds41-1214-build.service`, below) waits for the download, then:
@@ -52,8 +57,8 @@ served artifact is built again from 1214's Checkpoint, with nothing shared with 
 The engine enforces this. The Expert store's header and the Engram layout file each name their
 Checkpoint as `REPO@REV`, and `ds4n-serve` refuses to start when they differ.
 
-**WARMIND does not apply here.** It is jcartu's abliteration of 1017's Backbone, so this profile
-serves DeepSeek's release only.
+**WARMIND-1017 does not apply here**: it is jcartu's abliteration of 1017's Backbone. WARMIND-1214,
+the same edit made to 1214, does (below).
 
 **The native path was gated before 1214 used it** (ds4-native `tools/native-gate/README.md`). Built
 from a sample of 1017's Checkpoint, each native artifact was byte-identical to the 1017 artifact
@@ -76,7 +81,8 @@ The 1017 profile's Exactness results therefore carry over to this path.
 | `/models/ds41/native-1214/experts.ds4n` | The Expert store, 289,911,341,056 bytes on the pool (the primary NVMe) |
 | `/models/ds41/native-1214/backbone.safetensors` | The dense tensors at the pinned revision; its header names `REPO@REV` |
 | `/models/ds41/native-1214/engram-layout.safetensors` | The Engram hashing layout, derived from `config.json` and the tokenizer |
-| `/models/ds41/native-1214/.built-{layout,store,backbone,prune,engram}` | Each build step's mark: the `REPO@REV` it was done and checked for |
+| `/models/ds41/native-1214/warmind/backbone.safetensors` | WARMIND-1214's Backbone; its header names jcartu's `REPO@REV` |
+| `/models/ds41/native-1214/.built-{layout,store,backbone,prune,engram,warmind}` | Each build step's mark: the `REPO@REV` it was done and checked for (WARMIND's for `warmind`) |
 | `/models/ds41/native-1214/bin/*-0162e1208155` | The engine, `ds4n-store-build` and `ds4n-engram-copy` at the pinned commit |
 | `/models/ds41/native-1214/tools-0162e1208155/` | The commit's `engram-layout` and `hf-backbone` tools |
 | `/models/ds41/native-1214/serve/` | Tokenizer, server config and log |
@@ -95,11 +101,13 @@ cd ~/.dotfiles/scripts/inference/deepseek/ds41-1214-native
 
 # Everything served, from the verified Checkpoint (no GPU; serving may go on beside it):
 ./build-ds41-1214-native.sh --plan        # each step's state and the space it needs
-./build-ds41-1214-native.sh --all         # layout, store, backbone, prune, engram: what is left
+./build-ds41-1214-native.sh --all         # layout, store, backbone, prune, engram, warmind: what is left
+./build-ds41-1214-native.sh warmind       # WARMIND-1214's Backbone alone (~10 GB), checked against DeepSeek's
 
 ./run-ds41-1214-native.sh --preflight     # every pin, every build mark, the copy checked
 ./run-ds41-1214-native.sh --launch        # stop the active primary first; switch-primary.sh deepseek-1214 does both
 ./run-ds41-1214-native.sh --stop
+WEIGHTS=warmind ./run-ds41-1214-native.sh --preflight | --launch | --stop   # switch-primary.sh warmind
 ```
 
 ### The build's steps
@@ -126,6 +134,7 @@ room for what it writes plus a 32 GiB margin, measured with `df`, never `zpool l
    - To rebuild the store, re-download: `--detach` fetches only what is missing.
 5. **engram.** `ds4n-engram-copy` writes the copy, comparing every row as it writes, and then runs
    `--check`, the check the engine makes at each open.
+6. **warmind.** WARMIND-1214's Backbone (*WARMIND-1214* below). Refuses until **backbone** is done.
 
 ### Disk
 
@@ -160,6 +169,39 @@ replica (`STORE_REPLICAS` empty). A replica needs another 290 G on a drive other
 - **Log:** `~/.local/state/ds41/ds41-1214-build.log` (`PIPELINE DONE` at the end).
 - **Status:** `systemctl status ds41-1214-build`.
 - **If it fails:** a failed step can be re-run by hand from where it stopped.
+
+## WARMIND-1214 (the `warmind` primary, 2026-12-17)
+
+[`jcartu/WARMIND-1214`](https://huggingface.co/jcartu/WARMIND-1214) (`d0b47064`, weights of 2026-12-14)
+is DeepSeek's `8108c1f4` with a norm-preserving subspace abliteration of 132 dense tensors:
+`attn.wo_b` and `ffn.shared_experts.w2`, weights and block scales, in layers 4-36. By its
+`DERIVATIVE.json` and card, every other tensor is DeepSeek's: the routed Experts, the Engram
+tables, the DSpark head, the vision tower, the embeddings and the tokenizer. Its Hub listing agrees:
+of the 48 shards only 7-39, which hold layers 4-36, differ from DeepSeek's.
+
+So, as WARMIND-1017 did, it is this profile with another Backbone. `WEIGHTS=warmind` serves 1214's
+Checkpoint, Expert store, layout file and Engram copy with `NATIVE/warmind/backbone.safetensors`,
+as `warmind-1214-native` from its own container (`ds41-1214-warmind-native`), so
+`switch-primary.sh` knows the primary by container as for every other. It toggles with
+`deepseek-1214`. ARTEX follows: `/switch warmind` points its managed profile at
+`warmind-1214-native`, which is what makes WARMIND ARTEX's model with no request parameter
+(the Flare DUO package, PR #77, steers per request, which ARTEX cannot send).
+
+**The check.** 1017's `DERIVATIVE.json` listed every edited tensor's digests, which
+`hf-backbone verify` checks. 1214's lists only the families and layers. The build step therefore
+compares bytes instead (`verify-derivative-backbone.py`, in the engine image's python):
+
+- the two Backbones hold the same tensors with the same dtypes, shapes and lengths;
+- exactly 132 names match the edit rule (`DS41_1214_WARMIND_EDITED_RE`, pins.sh), and each differs;
+- every other tensor is byte-identical to the Backbone fetched from DeepSeek's own revision.
+
+The download is the Backbone alone, ~10 GB by range requests, like DeepSeek's. Nothing else is fetched
+or built.
+
+To serve it: `switch-primary.sh warmind` (or `/switch warmind`); it refuses to start until
+`build-ds41-1214-native.sh warmind` has fetched and checked its Backbone. **Open:** no refusal or quality measurement of 1214's edit
+on this engine yet; the card's (refusals 89 → 1 of 100, SQuAD 2.0 answerable 92.0 → 91.0 %) are from
+its own DUO steering, not from these weights.
 
 ## Gotchas
 
