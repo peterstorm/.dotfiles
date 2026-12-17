@@ -98,10 +98,12 @@ done
 [ "$TRELLISMX_FLARE_VERSION" = "$FLARE_VERSION" ] || fail "WARMIND must pin Flare $FLARE_VERSION"
 [[ "$TRELLISMX_FLARE_IMAGE" =~ ^ghcr\.io/local-inference-lab/flare@sha256:[0-9a-f]{64}$ ]] || fail "the Flare image must be pinned by digest"
 [ "$TRELLISMX_IMAGE" = "peterstorm/flare-ds41-trellismx:flare-$FLARE_VERSION-${TRELLISMX_FLARE_IMAGE: -64:12}" ] || fail "TRELLISMX_IMAGE is not derived from the 0.7.5 pin"
-[ "$TRELLISMX_IMAGE" != "${B[F_IMAGE]}" ] && [ "$TRELLISMX_IMAGE" != "${S[F_IMAGE]}" ] || fail "WARMIND shares another profile's image tag"
+# 1214 core v4 runs the same stock 0.7.5 (its pins); the tag derives from the digest, so sharing it is
+# sharing the runtime. Only 1017 (0.7.4) must differ.
+[ "$TRELLISMX_IMAGE" != "${B[F_IMAGE]}" ] || fail "WARMIND shares 1017's image tag"
 [ "${TRELLISMX_RUNTIME_ENV[*]}" = "CUDA_DEVICE_MAX_CONNECTIONS=32" ] || fail "WARMIND must set the card's CUDA_DEVICE_MAX_CONNECTIONS=32"
 # ${…:-}: an empty last field is dropped by the command substitution's trailing-newline strip.
-[ -z "${B[F_RUNTIME_ENV]:-}" ] && [ -z "${S[F_RUNTIME_ENV]:-}" ] || fail "1017 and 1214 must keep an empty runtime environment"
+[ -z "${B[F_RUNTIME_ENV]:-}" ] || fail "1017 must keep an empty runtime environment"
 
 # --- inherited where the package is the same shape -------------------------------------
 [ "$TRELLISMX_DEPLOYMENT" = "${B[F_DEPLOYMENT]}" ] && [ "${TRELLISMX_CARD_ARGS[*]}" = "${B[F_CARD_ARGS]}" ] || fail "WARMIND must keep 1017's deployment and card arguments"
