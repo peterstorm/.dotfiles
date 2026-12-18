@@ -10,12 +10,13 @@ secrets/
 │   └── github-org.yaml
 ├── hosts/{hostname}/ # Host-specific secrets (NixOS)
 │   ├── desktop/
-│   │   ├── router.yaml           # 3Bredband Zyxel NR5111 (192.168.1.1) admin login (zyxel_user, zyxel_admin_password), for its DAL API; not used by any service
-│   │   └── shelly.yaml           # Shelly Plug login, sealed to the desktop's own age key (/var/lib/sops-nix/keys.txt) so desktop services can read it
+│   │   ├── router.yaml           # both home routers' admin logins: nr5111_user/nr5111_admin_password (3Bredband NR5111, 192.168.1.1), ex3600_user/ex3600_admin_password (FreeBritney EX3600-T0, 192.168.0.1), for the router-state tool (scripts/network/routers.json; machines/desktop/router-state.nix checks hourly)
+│   │   ├── shelly.yaml           # Shelly Plug login, sealed to the desktop's own age key (/var/lib/sops-nix/keys.txt) so desktop services can read it
+│   │   └── wifi.yaml             # bredband-psk, freebritney-psk: the desktop's NetworkManager profiles (machines/desktop/wifi.nix) and the router-state tool
 │   ├── homelab/
 │   │   ├── cloudflare.yaml       # Terraform's Cloudflare API token (api_token only; read ephemerally)
 │   │   ├── cloudflare-ids.yaml   # zone and account ids (identifiers; Terraform may keep these in state)
-│   │   ├── router.yaml           # FreeBritney Zyxel EX3600-T0 admin login (zyxel_user, zyxel_admin_password), for the OPAL API ops script
+│   │   ├── router.yaml           # FreeBritney Zyxel EX3600-T0 admin login (zyxel_user, zyxel_admin_password); the router-state tool reads its copy in secrets/hosts/desktop/router.yaml
 │   │   └── shelly.yaml           # Shelly Plug (ai-workstation, shellyplugmg3-9070696e53ac.local) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
 │   └── laptop-xps/
 │       └── example.yaml
