@@ -131,6 +131,7 @@ in
     ./comfyui.nix
     ./blender-previz.nix
     ./shelly-plug.nix
+    ./electricity-price.nix
     ./cloudflared-tunnel.nix
     ./wifi.nix
     ./boot-default.nix
@@ -709,7 +710,7 @@ in
   # reset with every container restart or runtime switch. To keep a true lifetime stat, record
   # per-interval token deltas into an append-only CSV on this box's disk
   # (/var/lib/vllm-stats/stats.csv) every 15 minutes, and render a
-  # period-scoped stats page from it (tokens, models, energy, cloud-equivalent cost).
+  # period-scoped stats page from it (tokens, models, energy, electricity price, cloud-equivalent cost).
   # The CSV survives everything except the disk.
   systemd.services.vllm-stats-record = {
     description = "Append local inference token usage deltas to the durable ledger";
@@ -733,11 +734,16 @@ in
     ];
     serviceConfig = {
       Type = "oneshot";
-      EnvironmentFile = config.sops.templates."shelly-plug-env".path;
+      EnvironmentFile = [
+        config.sops.templates."shelly-plug-env".path
+        config.sops.templates."electricity-alert-env".path # see electricity-price.nix
+      ];
       ExecStart = [
         "${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-record.py}"
         # The leading "-" lets a missing or unreachable plug fail this step without stopping the page render.
         "-${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-power-record.py}"
+        # Prices (fetched only when a needed day is missing) and Telegram warnings; offline must not stop the page either.
+        "-${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/electricity-price.py} tick"
         "${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-page.py} --write"
       ];
     };

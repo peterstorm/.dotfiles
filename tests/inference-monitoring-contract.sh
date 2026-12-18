@@ -19,6 +19,9 @@ PAGE="$ROOT/scripts/inference/shared/vllm-stats-page.py"
 PAGE_ASSETS="$ROOT/scripts/inference/shared/stats-page"
 PAGE_TEST="$ROOT/tests/test_vllm_stats_page.py"
 PAGE_JS_TEST="$ROOT/tests/stats-page-core.test.mjs"
+ELPRICE="$ROOT/scripts/inference/shared/electricity-price.py"
+ELPRICE_TEST="$ROOT/tests/test_electricity_price.py"
+ELPRICE_NIX="$ROOT/machines/desktop/electricity-price.nix"
 DESKTOP="$ROOT/machines/desktop/default.nix"
 PROMETHEUS="$ROOT/k8s/argocd-homelab/monitoring/values.yaml"
 
@@ -199,12 +202,27 @@ NODE="$(nix build --no-link --print-out-paths nixpkgs#nodejs)/bin/node"
 "$NODE" --check "$PAGE_ASSETS/view.js" || fail "stats page view.js does not parse"
 "$NODE" --test "$PAGE_JS_TEST" >/dev/null 2>&1 || fail "stats page core tests failed"
 
+# Electricity prices: the fetcher/alerter's suite, its place in the 15-minute run, and its sealed bot token.
+"$PYTHON" -m py_compile "$ELPRICE"
+"$PYTHON" "$ELPRICE_TEST" >/dev/null 2>&1 || fail "electricity price unit tests failed"
+grep -Fq -- 'electricity-price.py} tick' "$DESKTOP" || fail "desktop does not run the electricity price tick"
+grep -Fq -- '"electricity-alert-env"' "$DESKTOP" || fail "the price tick is not given its Telegram login"
+grep -Fq -- './electricity-price.nix' "$DESKTOP" || fail "desktop does not import electricity-price.nix"
+for marker in 'ELPRICE_AREA = "DK2"' 'ELPRICE_GRID_CODE = "DT_C_01"' 'telegram.yaml' 'TELEGRAM_CHAT_ID'; do
+  grep -Fq -- "$marker" "$ELPRICE_NIX" || fail "electricity-price.nix missing: $marker"
+done
+# The price tick must run before the page render, or the page draws the previous tick's prices.
+[ "$(grep -n 'electricity-price.py} tick' "$DESKTOP" | cut -d: -f1)" -lt "$(grep -n 'vllm-stats-page.py} --write' "$DESKTOP" | cut -d: -f1)" ] ||
+  fail "the price tick runs after the page render"
+
 for marker in \
   'defaultSpec' \
   'Tokens generated per' \
   'Cloud equivalent' \
   'Last 24 hours' \
   'with no traffic' \
+  'energyCost' \
+  'Electricity' \
   'kWh'; do
   grep -Fq -- "$marker" "$PAGE_ASSETS/core.js" "$PAGE_ASSETS/view.js" || fail "stats page missing: $marker"
 done

@@ -241,7 +241,90 @@ test('property: cloud ratios scale inversely with the tariff and agree with the 
   }
 });
 
+// ---- electricity ----------------------------------------------------------------
+const T0 = 1797548400; // 2026-12-18 00:00 in Copenhagen
+const slot = (start, total, spot = 1, grid = 0.3) => [start, 900, total, spot, grid, 0.043, 0.072, 0.008, 0];
+const electricity = {
+  area: 'DK2', supplier: 'Altid Energi', gridOwner: 'Radius Elnet A/S', markup: 0, vat: 0.25, factor: 1.5, updatedTs: T0,
+  fx: { date: '2026-12-17', usdPerDkk: 0.15 },
+  days: {
+    '2026-12-18': { bounds: [T0, T0 + 86400], median: 2, windows: [[T0 + 17 * 3600, T0 + 21 * 3600, 3.2, 3.1]], cheapest: null },
+    '2026-12-19': { bounds: [T0 + 86400, T0 + 2 * 86400], median: 2, windows: [[T0 + 86400 + 8 * 3600, T0 + 86400 + 10 * 3600, 3.5, 3.4]], cheapest: null },
+  },
+  slots: [slot(T0, 1.79), slot(T0 + 900, 2.0)],
+  costByDay: { '2026-12-01': 3, '2026-12-08': 1.2 },
+  pricedKwhByDay: { '2026-12-01': 1.5, '2026-12-08': 0.4 },
+};
+const withPrices = { ...data, tariff: 0.3, electricity };
+
+test('energyCost: without prices the flat tariff prices everything', () => {
+  const c = C.energyCost({ ...data, tariff: 0.3, electricity: null }, '2026-12-01', '2026-12-08');
+  assert.deepEqual([c.priced, c.dkk, c.avgDkk], [false, null, null]);
+  close(c.usd, 2 * 0.3);
+  assert.equal(c.tariff, 0.3);
+});
+
+test('energyCost: priced energy counts at what it cost, the rest at the flat tariff', () => {
+  const c = C.energyCost(withPrices, '2026-12-01', '2026-12-08');
+  close(c.dkk, 4.2);
+  close(c.pricedKwh, 1.9);
+  close(c.avgDkk, 4.2 / 1.9);
+  close(c.usd, 4.2 * 0.15 + (2 - 1.9) * 0.3); // 0.1 kWh on 8 Dec had no price
+  close(c.tariff, c.usd / 2);
+  assert.equal(C.energyCost(withPrices, '2026-12-02', '2026-12-07').tariff, 0.3); // no energy: the fallback
+});
+
+test('energyCost: no exchange rate yet means the flat tariff, but the kroner still show', () => {
+  const c = C.energyCost({ ...withPrices, electricity: { ...electricity, fx: null } }, '2026-12-01', '2026-12-08');
+  assert.equal(c.priced, false);
+  assert.equal(c.tariff, 0.3);
+  close(c.dkk, 4.2);
+});
+
+test('property: efficiency at the blended tariff puts the power bill at the priced cost', () => {
+  const next = rng(1218);
+  for (let i = 0; i < 200; i++) {
+    const rate = 0.05 + next() * 0.2;
+    const costs = { '2026-12-01': next() * 10, '2026-12-08': next() * 10 };
+    const d = { ...withPrices, electricity: { ...electricity, fx: { date: 'x', usdPerDkk: rate }, costByDay: costs, pricedKwhByDay: { '2026-12-01': 1.5, '2026-12-08': 0.5 } } };
+    const cost = C.energyCost(d, '2026-12-01', '2026-12-08');
+    const e = C.efficiency(d, '2026-12-01', '2026-12-08', { pricing: PRICING, tariff: cost.tariff, cacheHit: 0.5 });
+    close(e.powerCost, (costs['2026-12-01'] + costs['2026-12-08']) * rate); // every kWh priced: exactly the bill
+  }
+});
+
+test('slotAt and dayAt find what is in force, and nothing outside the data', () => {
+  assert.equal(C.slotAt(electricity, T0 + 899)[2], 1.79);
+  assert.equal(C.slotAt(electricity, T0 + 900)[2], 2.0);
+  assert.equal(C.slotAt(electricity, T0 + 1800), null);
+  assert.equal(C.slotAt(null, T0), null);
+  assert.equal(C.dayAt(electricity, T0 + 86400)[0], '2026-12-19');
+  assert.equal(C.dayAt(electricity, T0 - 1), null);
+});
+
+test('property: a slot\'s parts add up to its total, VAT included', () => {
+  const next = rng(42);
+  for (let i = 0; i < 300; i++) {
+    const net = [next() * 4 - 0.5, next(), next() * 0.1, next() * 0.1, next() * 0.01, next() * 0.1];
+    const sl = [T0, 900, net.reduce((a, b) => a + b, 0) * 1.25, ...net];
+    const parts = C.slotParts(electricity, sl);
+    close(parts.reduce((a, p) => a + p.value, 0), sl[2]);
+  }
+  assert.deepEqual(C.slotParts(electricity, slot(T0, 1.79)).map((p) => p.key), ['spot', 'grid', 'energinet', 'tax', 'vat']); // no markup: no row
+});
+
+test('nextWindow: the one in force, else the next, across days', () => {
+  assert.equal(C.nextWindow(electricity, T0)[0], T0 + 17 * 3600);
+  assert.equal(C.nextWindow(electricity, T0 + 18 * 3600)[0], T0 + 17 * 3600); // under way
+  assert.equal(C.nextWindow(electricity, T0 + 21 * 3600)[0], T0 + 86400 + 8 * 3600);
+  assert.equal(C.nextWindow(electricity, T0 + 2 * 86400), null);
+  assert.equal(C.nextWindow(null, T0), null);
+});
+
 test('formatters', () => {
+  assert.equal(C.fmt.dkk(2.134), '2.13 kr');
+  assert.equal(C.fmt.dkk(22.64), '22.6 kr');
+  assert.equal(C.fmt.dkk(1234.5), '1,235 kr');
   assert.equal(C.fmt.compact(176_700_000), '177M');
   assert.equal(C.fmt.compact(18_260_000_000), '18.3B');
   assert.equal(C.fmt.compact(34_600_000), '34.6M');

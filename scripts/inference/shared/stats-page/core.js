@@ -267,6 +267,54 @@ const StatsCore = (() => {
     };
   }
 
+  // ---- electricity -----------------------------------------------------------------
+  // data.electricity (electricity-price.py, may be null): slots are [start, seconds, total, spot, grid,
+  // transmission, system, tax, markup], start in epoch seconds, prices in DKK/kWh, total incl. VAT and
+  // the parts excl. VAT; days are keyed by Danish date with their [start, end) bounds.
+
+  /**
+   * What the energy of days [start, end] cost. Priced energy counts at what it cost slot by slot; energy
+   * on days without prices counts at the flat fallback tariff (USD). `tariff` is the blended USD per kWh
+   * the cloud comparison divides by; `avgDkk` is null when no energy in the range was priced.
+   */
+  function energyCost(data, start, end) {
+    const el = data.electricity;
+    const kwh = energyRange(data, start, end);
+    const inRange = (map) => Object.entries(map || {}).reduce((sum, [day, v]) => (day >= start && day <= end ? sum + v : sum), 0);
+    const dkk = el ? inRange(el.costByDay) : 0;
+    const pricedKwh = el ? Math.min(kwh, inRange(el.pricedKwhByDay)) : 0;
+    const rate = el && el.fx ? el.fx.usdPerDkk : null;
+    const priced = rate != null && pricedKwh > 0;
+    const usd = priced ? dkk * rate + (kwh - pricedKwh) * data.tariff : kwh * data.tariff;
+    return { kwh, pricedKwh, dkk: pricedKwh > 0 ? dkk : null, avgDkk: pricedKwh > 0 ? dkk / pricedKwh : null,
+      usd, tariff: priced && kwh > 0 ? usd / kwh : data.tariff, priced };
+  }
+
+  /** The price slot in force at `ts` (epoch seconds), or null. */
+  const slotAt = (el, ts) => (el ? el.slots.find((s) => s[0] <= ts && ts < s[0] + s[1]) || null : null);
+
+  /** The Danish day containing `ts`, as [date, entry], or null when that day is not fully priced. */
+  const dayAt = (el, ts) => (el ? Object.entries(el.days).find(([, d]) => d.bounds[0] <= ts && ts < d.bounds[1]) || null : null);
+
+  /** A slot's total as the bill splits it. VAT is its own part, so the parts add up to the total. */
+  function slotParts(el, slot) {
+    const [, , total, spot, grid, transmission, system, tax, markup] = slot;
+    const net = spot + grid + transmission + system + tax + markup;
+    return [
+      { key: 'spot', label: 'Spot', value: spot },
+      { key: 'grid', label: 'Grid tariff', value: grid },
+      { key: 'energinet', label: 'Energinet', value: transmission + system },
+      { key: 'tax', label: 'Elafgift', value: tax },
+      { key: 'markup', label: 'Supplier markup', value: markup },
+      { key: 'vat', label: 'VAT', value: total - net },
+    ].filter((p) => p.key !== 'markup' || markup !== 0);
+  }
+
+  /** The expensive window in force at `ts` or the next to start, among the days carried; null if none. */
+  const nextWindow = (el, ts) => (el
+    ? Object.values(el.days).flatMap((d) => d.windows).sort((a, b) => a[0] - b[0]).find((w) => w[1] > ts) || null
+    : null);
+
   // ---- calendar ------------------------------------------------------------------
   /** 53 weeks x 7 days ending at the week containing `today`, with a 0..4 intensity per day. */
   function calendarCells(data, today) {
@@ -300,6 +348,7 @@ const StatsCore = (() => {
     return String(n);
   };
   const kwh = (v) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+  const dkk = (v) => `${Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en-US') : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2)} kr`;
   const usd = (v) => (v >= 1000 ? `$${Math.round(v).toLocaleString('en-US')}` : v >= 1 ? `$${v.toFixed(2)}` : `$${v.toFixed(3)}`);
   const percent = (v) => `${v >= 0 ? '+' : '−'}${Math.abs(v) >= 10 ? Math.abs(v).toFixed(0) : Math.abs(v).toFixed(1)}%`;
   const ago = (seconds) => {
@@ -315,7 +364,8 @@ const StatsCore = (() => {
     sumRange, energyRange, buckets, costEstimate, modelBreakdown,
     niceScale, perKwh, activeHourRate, change, calendarCells,
     MIN_METERED_DAYS, energyCoverage, energySplit, efficiency,
-    fmt: { compact, kwh, usd, percent, ago },
+    energyCost, slotAt, dayAt, slotParts, nextWindow,
+    fmt: { compact, kwh, usd, dkk, percent, ago },
   };
 })();
 

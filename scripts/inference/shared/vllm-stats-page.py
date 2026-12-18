@@ -4,6 +4,7 @@
 Inputs (``VLLM_STATS_DIR``, default /var/lib/vllm-stats):
   stats.csv   token deltas per endpoint/model (vllm-stats-record.py)
   power.csv   wall-socket energy per interval (vllm-stats-power-record.py), optional
+  electricity.json  Danish full prices and what each day's energy cost (electricity-price.py), optional
 
 Output: ``heatmap/index.html`` (the path the HTTP unit serves), a static page whose
 data is embedded as JSON and whose views (period, models, charts, cost) are drawn
@@ -38,7 +39,8 @@ LEGACY_COLUMNS = ["ts", "when", "prompt_tokens", "generation_tokens", "requests"
 PRICING_SOURCE = "LiteLLM model DB"
 PRICING_AS_OF = "15 Sep 2026"
 DEFAULT_CACHE_HIT = 0.95
-# Electricity price per kWh, USD, for the energy cost shown next to the cloud equivalent.
+# Electricity price per kWh, USD, for energy on days electricity-price.py has not priced (before it ran, or
+# when its file is missing). Priced days use what the power actually cost, slot by slot.
 DEFAULT_TARIFF = 0.30
 # Intervals longer than this span downtime inside the observation gap; they
 # deflate the rate and are excluded from the active-hour computation.
@@ -197,6 +199,43 @@ def load_power(path):
     with open(path, newline="") as stream:
         parsed = [parse_power_row(row) for row in csv.DictReader(stream)]
     return sorted((row for row in parsed if row is not None), key=lambda row: row["ts"])
+
+
+ELECTRICITY_KEYS = {"area", "supplier", "gridOwner", "markup", "vat", "factor", "updatedTs", "fx", "days", "slots",
+                    "costByDay", "pricedKwhByDay"}
+
+
+def parse_electricity(raw):
+    """electricity.json -> the part the page draws, or None if it is missing or not that shape.
+    A malformed file must cost the page its price panel, never the whole page."""
+    if not isinstance(raw, dict) or not ELECTRICITY_KEYS <= raw.keys():
+        return None
+    slots = raw["slots"]
+    if not (isinstance(slots, list) and all(isinstance(r, list) and len(r) == 9 for r in slots)):
+        return None
+    if not all(isinstance(raw[k], dict) for k in ("days", "costByDay", "pricedKwhByDay")):
+        return None
+    if not all(_is_price_day(d) for d in raw["days"].values()):
+        return None
+    fx = raw["fx"]
+    if fx is not None and not (isinstance(fx, dict) and isinstance(fx.get("usdPerDkk"), (int, float))):
+        return None
+    return {k: raw[k] for k in sorted(ELECTRICITY_KEYS)}
+
+
+def _is_price_day(day):
+    return (isinstance(day, dict) and isinstance(day.get("bounds"), list) and len(day["bounds"]) == 2
+            and isinstance(day.get("median"), (int, float)) and isinstance(day.get("windows"), list)
+            and all(isinstance(w, list) and len(w) == 4 for w in day["windows"])
+            and (day.get("cheapest") is None or (isinstance(day["cheapest"], list) and len(day["cheapest"]) == 3)))
+
+
+def load_electricity(path):
+    try:
+        with open(path) as stream:
+            return parse_electricity(json.load(stream))
+    except (OSError, ValueError):
+        return None
 
 
 # --- Payload (functional core) -----------------------------------------------
@@ -387,7 +426,7 @@ def build_latest(rows, models, model_index):
     return {"ts": row["ts"], "model": model_index[row["model"]]}
 
 
-def build_payload(rows, power_rows, now_ts):
+def build_payload(rows, power_rows, now_ts, electricity=None):
     """Everything the page draws, as plain JSON-serialisable data. Pure."""
     models = build_models(rows)
     model_index = {m["name"]: i for i, m in enumerate(models)}
@@ -407,6 +446,7 @@ def build_payload(rows, power_rows, now_ts):
         "pricingSource": PRICING_SOURCE,
         "pricingAsOf": PRICING_AS_OF,
         "tariff": DEFAULT_TARIFF,
+        "electricity": electricity,
         "defaultCacheHit": DEFAULT_CACHE_HIT,
     }
 
@@ -453,7 +493,8 @@ def main(argv=None):
     if not rows:
         print("no ledger data yet — first run only seeds the baseline")
         return 0
-    payload = build_payload(rows, load_power(os.path.join(DIR, "power.csv")), int(time.time()))
+    payload = build_payload(rows, load_power(os.path.join(DIR, "power.csv")), int(time.time()),
+                            load_electricity(os.path.join(DIR, "electricity.json")))
     gen = sum(sum(u[2] for u in day["u"]) for day in payload["days"])
     print(
         f"{len(payload['models'])} builds in {len(payload['families'])} families · "
