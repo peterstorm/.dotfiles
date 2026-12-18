@@ -284,7 +284,8 @@ export const exitCodeOf = (verdict: Verdict): number => {
 
 const env = (name: string): string => {
   const value = process.env[name];
-  if (value === undefined || value === '') throw new Error(`${name} is not set`);
+  if (value === undefined || value === '')
+    throw new Error(`${name} is not set (routers.json \`secrets\` names its sops key; the homelab passes on only keys sealed in secrets/hosts/homelab/)`);
   return value;
 };
 const secretsFor = (router: Router): Secrets => ({

@@ -35,11 +35,17 @@
 # router that is on (`scripts/network/router-state.sh renumber 3bredband
 # https://192.168.1.1`, run from the desktop, a DHCP client): on its factory
 # 192.168.1.0/24 these static addresses have no gateway.
+#
+# homelab-wifi-bredband exists only once bredband-psk is sealed in
+# secrets/hosts/homelab/wifi.yaml (until then every rebuild warns): sops-nix
+# would fail the whole activation on the missing key.
 # See vault: homelab/network/zyxel-ex3600-router-migration.
 { config, lib, util, ... }:
 
 let
   gateway = "192.168.0.1";
+  # The path names the host literally: the secret list shapes this module's attributes, so it cannot depend on config.
+  bredbandSealed = builtins.elem "bredband-psk" (util.sops.sealedKeys "secrets/hosts/homelab/wifi.yaml");
 
   wifiProfile = { id, ssid, priority, psk }: {
     connection = {
@@ -70,30 +76,34 @@ let
   };
 in
 (util.sops.mkSecretsAndTemplatesConfig
-  [
+  ([
     (util.sops.hostSecret "freebritney-psk" "wifi.yaml" "freebritney-psk" { owner = null; group = null; })
-    (util.sops.hostSecret "bredband-psk" "wifi.yaml" "bredband-psk" { owner = null; group = null; })
   ]
+  ++ lib.optional bredbandSealed
+    (util.sops.hostSecret "bredband-psk" "wifi.yaml" "bredband-psk" { owner = null; group = null; }))
   [
     {
       # systemd EnvironmentFile for NetworkManager-ensure-profiles.
       name = "networkmanager-wifi-env";
-      content = ''
-        FREEBRITNEY_PSK=${config.sops.placeholder."freebritney-psk"}
-        BREDBAND_PSK=${config.sops.placeholder."bredband-psk"}
-      '';
+      content = "FREEBRITNEY_PSK=${config.sops.placeholder."freebritney-psk"}\n"
+        + lib.optionalString bredbandSealed "BREDBAND_PSK=${config.sops.placeholder."bredband-psk"}\n";
       owner = "root";
       group = "root";
       mode = "0400";
     }
   ]
   {
+    warnings = lib.optional (!bredbandSealed)
+      "homelab-wifi-bredband left out: bredband-psk is not sealed in secrets/hosts/homelab/wifi.yaml (copy it in with the peterstorm key, secrets/README.md).";
+
     networking.networkmanager.ensureProfiles = {
       environmentFiles = [ config.sops.templates."networkmanager-wifi-env".path ];
       profiles = {
         homelab-wifi-5g = wifiProfile { id = "homelab-wifi-5g"; ssid = "FreeBritney5GHz"; priority = 10; psk = "$FREEBRITNEY_PSK"; };
-        homelab-wifi-bredband = wifiProfile { id = "homelab-wifi-bredband"; ssid = "3Bredband-1DD1"; priority = 10; psk = "$BREDBAND_PSK"; };
         homelab-wifi-2g = wifiProfile { id = "homelab-wifi-2g"; ssid = "FreeBritney"; priority = 0; psk = "$FREEBRITNEY_PSK"; };
+      } // lib.optionalAttrs bredbandSealed {
+        homelab-wifi-bredband = wifiProfile { id = "homelab-wifi-bredband"; ssid = "3Bredband-1DD1"; priority = 10; psk = "$BREDBAND_PSK"; };
+      } // {
 
         homelab-wired = {
           connection = {

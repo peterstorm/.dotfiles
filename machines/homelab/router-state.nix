@@ -14,19 +14,25 @@
 #   scripts/network/router-state.sh apply <router>
 #
 # Secrets: routers.json `secrets` names each environment variable's sops file and key under
-# secrets/hosts/homelab/; this module seals exactly those, so the list lives in one place.
+# secrets/hosts/homelab/, so the list lives in one place. This module passes on those that are sealed there and
+# warns on every rebuild about the rest; a router whose login or PSK is left out cannot be checked, and `check`
+# exits 2 ("NR5111_USER is not set") if it is the router that is on.
 { config, lib, pkgs, util, ... }:
 
 let
   tool = ../../scripts/network;
   desired = builtins.fromJSON (builtins.readFile ../../scripts/network/routers.json);
-  sealed = lib.mapAttrsToList
+  host = "homelab"; # literal: the secret list shapes this module's attributes, so it cannot depend on config
+  named = lib.mapAttrsToList
     (env: source: {
       inherit env;
       inherit (source) file key;
       name = "router-state-${lib.toLower env}";
     })
     desired.secrets;
+  isSealed = s: builtins.elem s.key (util.sops.sealedKeys "secrets/hosts/${host}/${s.file}");
+  sealed = builtins.filter isSealed named;
+  unsealed = builtins.filter (s: !isSealed s) named;
 in
 (util.sops.mkSecretsAndTemplatesConfig
   (map (s: util.sops.hostSecret s.name s.file s.key { owner = null; group = null; }) sealed)
@@ -40,6 +46,12 @@ in
     })
   ]
   {
+    warnings = lib.optional (unsealed != [ ]) (
+      "router-state-check: not sealed in secrets/hosts/${host}/, so left out: "
+      + lib.concatMapStringsSep ", " (s: "${s.env} (${s.file}#${s.key})") unsealed
+      + ". A router that needs them cannot be checked; copy them in with the peterstorm key (secrets/README.md)."
+    );
+
     systemd.services.router-state-check = {
       description = "Compare the home router that is on with scripts/network/routers.json";
       wants = [ "network-online.target" ];
