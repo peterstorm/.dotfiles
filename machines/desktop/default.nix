@@ -131,6 +131,7 @@ in
     ./comfyui.nix
     ./blender-previz.nix
     ./shelly-plug.nix
+    ./electricity-price.nix
     ./cloudflared-tunnel.nix
     ./wifi.nix
     ./boot-default.nix
@@ -709,7 +710,7 @@ in
   # reset with every container restart or runtime switch. To keep a true lifetime stat, record
   # per-interval token deltas into an append-only CSV on this box's disk
   # (/var/lib/vllm-stats/stats.csv) every 15 minutes, and render a
-  # period-scoped stats page from it (tokens, models, energy, cloud-equivalent cost).
+  # period-scoped stats page from it (tokens, models, energy, electricity price, cloud-equivalent cost).
   # The CSV survives everything except the disk.
   systemd.services.vllm-stats-record = {
     description = "Append local inference token usage deltas to the durable ledger";

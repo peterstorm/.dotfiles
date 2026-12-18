@@ -12,6 +12,7 @@ secrets/
 │   ├── desktop/
 │   │   ├── router.yaml           # nr5111_user, nr5111_admin_password (3Bredband NR5111): the source to copy into homelab/router.yaml (below), then delete; nothing reads it any more
 │   │   ├── shelly.yaml           # Shelly Plug login, sealed to the desktop's own age key (/var/lib/sops-nix/keys.txt) so desktop services can read it
+│   │   ├── telegram.yaml         # telegram_token: reclaw's bot token (the same value as homelab/reclaw.yaml), for the electricity-price warnings (machines/desktop/electricity-price.nix). Copied without being written out: `sops -d --extract '["telegram_token"]' secrets/hosts/homelab/reclaw.yaml | jq -Rs '{telegram_token: .}' | sops -e --input-type json --output-type yaml --filename-override secrets/hosts/desktop/telegram.yaml /dev/stdin > secrets/hosts/desktop/telegram.yaml`; repeat it when the bot token is rotated
 │   │   └── wifi.yaml             # bredband-psk, freebritney-psk: the desktop's NetworkManager profiles (machines/desktop/wifi.nix)
 │   ├── homelab/
 │   │   ├── cloudflare.yaml       # Terraform's Cloudflare API token (api_token only; read ephemerally)
