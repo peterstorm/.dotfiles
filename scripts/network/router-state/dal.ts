@@ -6,7 +6,9 @@
 //
 // Both: writes go to /cgi-bin/DAL?oid=<oid>&sessionkey=<sk> with the verb the page uses (PUT modifies, POST adds,
 // DELETE removes with the row's Index as a query parameter and no body). The session key can rotate on a write,
-// so each adapter carries forward a key the reply returns.
+// so each adapter carries forward a key the reply returns. A session ends with the page's own logout (POST
+// /cgi-bin/UserLogout, no body): the firmware caps concurrent logins ("Maxium number of login account has
+// reached") and refuses a second login of a user it thinks is still in ("Duplicated login").
 import {
   constants,
   type KeyObject,
@@ -24,9 +26,11 @@ export type Dal = Readonly<{
   remove: (oid: string, index: number) => Promise<Json>;
   /** A raw GET of any path, for reading the router's own UI code. */
   fetchPath: (path: string) => Promise<string>;
+  /** Log out. The session is unusable afterwards. */
+  close: () => Promise<void>;
 }>;
 
-export type Login = Readonly<{ host: string; user: string; password: string }>;
+export type Login = Readonly<{ origin: string; user: string; password: string }>;
 
 const parseRecord = (text: string): Json => {
   const raw: unknown = JSON.parse(text);
@@ -35,16 +39,22 @@ const parseRecord = (text: string): Json => {
 };
 
 /** One HTTP client per session: the cookie it holds is the session. */
-const httpClient = (host: string) => {
+const httpClient = (origin: string) => {
   let cookie = '';
   return async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, body?: string, extra: Record<string, string> = {}): Promise<string> => {
     const headers: Record<string, string> = { 'If-Modified-Since': 'Thu, 01 Jun 1970 00:00:00 GMT', ...extra };
     if (cookie) headers.Cookie = cookie;
-    const res = await fetch(`${host}${url}`, { method, headers, body, signal: AbortSignal.timeout(20_000) });
+    const res = await fetch(`${origin}${url}`, { method, headers, body, signal: AbortSignal.timeout(20_000) });
     const setCookie = res.headers.get('set-cookie');
     if (setCookie) cookie = setCookie.split(';')[0] ?? cookie;
     return await res.text();
   };
+};
+
+/** A DAL read the router refused: an ended session reads `{"result":"Invalid Username or Password"}`, no Object. */
+const readReply = (oid: string, reply: Json): Json => {
+  if (reply.result !== 'ZCFG_SUCCESS') throw new Error(`the router refused the ${oid} read: ${String(reply.result)}`);
+  return reply;
 };
 
 const sessionKeyOf = (reply: Json, previous: string): string =>
@@ -59,8 +69,8 @@ const loginFields = (user: string, password: string) => ({
 
 // ---------------------------------------------------------------- plain (NR5111) ----------------------------
 
-const plainSession = async ({ host, user, password }: Login): Promise<Dal> => {
-  const request = httpClient(host);
+const plainSession = async ({ origin, user, password }: Login): Promise<Dal> => {
+  const request = httpClient(origin);
   const reply = parseRecord(
     await request('POST', '/UserLogin', JSON.stringify({ ...loginFields(user, password), RememberPassword: 0 }), {
       'Content-Type': 'application/json',
@@ -68,17 +78,20 @@ const plainSession = async ({ host, user, password }: Login): Promise<Dal> => {
   );
   let key = sessionKeyOf(reply, '');
   if (key === '') throw new Error(`login failed: ${String(reply.result ?? 'no session key')}`);
-  const headers = (): Record<string, string> => ({ 'Content-Type': 'application/json', CSRFToken: key, Origin: host, Referer: `${host}/` });
+  const headers = (): Record<string, string> => ({ 'Content-Type': 'application/json', CSRFToken: key, Origin: origin, Referer: `${origin}/` });
   const carry = (text: string): Json => {
     const r = parseRecord(text);
     key = sessionKeyOf(r, key);
     return r;
   };
   return {
-    get: async (oid) => parseRecord(await request('GET', `/cgi-bin/DAL?oid=${oid}`, undefined, { CSRFToken: key })),
+    get: async (oid) => readReply(oid, parseRecord(await request('GET', `/cgi-bin/DAL?oid=${oid}`, undefined, { CSRFToken: key }))),
     write: async (verb, oid, obj) => carry(await request(verb, `/cgi-bin/DAL?oid=${oid}&sessionkey=${key}`, JSON.stringify(obj), headers())),
     remove: async (oid, index) => carry(await request('DELETE', `/cgi-bin/DAL?oid=${oid}&Index=${index}&sessionkey=${key}`, undefined, headers())),
     fetchPath: (path) => request('GET', path),
+    close: async () => {
+      await request('POST', '/cgi-bin/UserLogout', undefined, headers());
+    },
   };
 };
 
@@ -113,9 +126,9 @@ const opalLoginBody = (pub: KeyObject, key: Buffer, user: string, password: stri
   });
 };
 
-const opalSession = async ({ host, user, password }: Login): Promise<Dal> => {
-  const request = httpClient(host);
-  const form = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Origin: host, Referer: `${host}/` };
+const opalSession = async ({ origin, user, password }: Login): Promise<Dal> => {
+  const request = httpClient(origin);
+  const form = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Origin: origin, Referer: `${origin}/` };
   await request('GET', '/GetInfoNoLogin');
   const pem = parseRecord(await request('GET', '/getRSAPublickKey')).RSAPublicKey;
   if (typeof pem !== 'string' || pem === '' || pem === 'None') throw new Error('the router sent no RSA public key (not an OPAL-encrypted router?)');
@@ -138,12 +151,15 @@ const opalSession = async ({ host, user, password }: Login): Promise<Dal> => {
     return r;
   };
   return {
-    get: async (oid) => decryptResponse(await request('GET', `/cgi-bin/DAL?oid=${oid}`), aesKey),
+    get: async (oid) => readReply(oid, decryptResponse(await request('GET', `/cgi-bin/DAL?oid=${oid}`), aesKey)),
     write: async (verb, oid, obj) =>
       carry(await request(verb, `/cgi-bin/DAL?oid=${oid}&sessionkey=${key}`, encryptedBody(obj, aesKey), { ...form, CSRFToken: key })),
     remove: async (oid, index) =>
       carry(await request('DELETE', `/cgi-bin/DAL?oid=${oid}&Index=${index}&sessionkey=${key}`, undefined, { ...form, CSRFToken: key })),
     fetchPath: (path) => request('GET', path),
+    close: async () => {
+      await request('POST', '/cgi-bin/UserLogout', undefined, { ...form, CSRFToken: key });
+    },
   };
 };
 
@@ -159,23 +175,35 @@ export const connect = (transport: Transport, login: Login): Promise<Dal> => {
   }
 };
 
-/** Does anything answer at the host? Used to find which router this machine is behind. */
-export const reachable = async (host: string): Promise<boolean> => {
+/** Whether anything answers at an origin, and the model it names itself before any login. */
+export type Probe = Readonly<{ kind: 'absent'; why: string }> | Readonly<{ kind: 'present'; model: string | undefined }>;
+
+const modelFrom = async (origin: string, path: string): Promise<string | undefined> => {
+  const res = await fetch(`${origin}${path}`, { signal: AbortSignal.timeout(6_000) });
+  const text = await res.text();
   try {
-    await fetch(`${host}/GetInfoNoLogin`, { signal: AbortSignal.timeout(4_000) });
-    return true;
+    const r: unknown = JSON.parse(text);
+    return isRecord(r) && typeof r.ModelName === 'string' && r.ModelName !== '' ? r.ModelName : undefined;
   } catch {
-    return false;
+    return undefined; // an HTML page: the firmware's UI answers paths it has no API for
   }
 };
 
-/** The model the router names itself, when its firmware says (the NR5111 does, without login). */
-export const reportedModel = async (host: string): Promise<string | undefined> => {
+/**
+ * Probe an origin. The model comes from /GetInfoNoLogin (the EX3600 names itself there, read 2026-12-18) or else
+ * /getBasicInformation (the NR5111 does). Nothing answering at all is `absent`, with the reason.
+ */
+export const probe = async (origin: string): Promise<Probe> => {
+  let first: string | undefined;
   try {
-    const res = await fetch(`${host}/getBasicInformation`, { signal: AbortSignal.timeout(6_000) });
-    const r: unknown = JSON.parse(await res.text());
-    return isRecord(r) && typeof r.ModelName === 'string' ? r.ModelName : undefined;
+    first = await modelFrom(origin, '/GetInfoNoLogin');
+  } catch (e) {
+    return { kind: 'absent', why: String(e).slice(0, 120) };
+  }
+  if (first !== undefined) return { kind: 'present', model: first };
+  try {
+    return { kind: 'present', model: await modelFrom(origin, '/getBasicInformation') };
   } catch {
-    return undefined;
+    return { kind: 'present', model: undefined }; // it answered the first probe, so it is there; it named no model
   }
 };

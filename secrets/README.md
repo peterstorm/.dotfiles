@@ -10,14 +10,15 @@ secrets/
 │   └── github-org.yaml
 ├── hosts/{hostname}/ # Host-specific secrets (NixOS)
 │   ├── desktop/
-│   │   ├── router.yaml           # both home routers' admin logins: nr5111_user/nr5111_admin_password (3Bredband NR5111, 192.168.1.1), ex3600_user/ex3600_admin_password (FreeBritney EX3600-T0, 192.168.0.1), for the router-state tool (scripts/network/routers.json; machines/desktop/router-state.nix checks hourly)
 │   │   ├── shelly.yaml           # Shelly Plug login, sealed to the desktop's own age key (/var/lib/sops-nix/keys.txt) so desktop services can read it
-│   │   └── wifi.yaml             # bredband-psk, freebritney-psk: the desktop's NetworkManager profiles (machines/desktop/wifi.nix) and the router-state tool
+│   │   └── wifi.yaml             # bredband-psk, freebritney-psk: the desktop's NetworkManager profiles (machines/desktop/wifi.nix)
 │   ├── homelab/
 │   │   ├── cloudflare.yaml       # Terraform's Cloudflare API token (api_token only; read ephemerally)
 │   │   ├── cloudflare-ids.yaml   # zone and account ids (identifiers; Terraform may keep these in state)
-│   │   ├── router.yaml           # FreeBritney Zyxel EX3600-T0 admin login (zyxel_user, zyxel_admin_password); the router-state tool reads its copy in secrets/hosts/desktop/router.yaml
-│   │   └── shelly.yaml           # Shelly Plug (ai-workstation, shellyplugmg3-9070696e53ac.local) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
+│   │   ├── reclaw.yaml           # reclaw's tokens and logins (roles/reclaw); telegram_token also sends failed-unit alerts (machines/homelab/failure-alert.nix)
+│   │   ├── router.yaml           # both home routers' admin logins: ex3600_user/ex3600_admin_password (FreeBritney EX3600-T0), nr5111_user/nr5111_admin_password (3Bredband NR5111); both answer at 192.168.0.1, never at once. For the router-state tool: scripts/network/routers.json `secrets` names every key it reads, machines/homelab/router-state.nix checks hourly
+│   │   ├── shelly.yaml           # Shelly Plug (ai-workstation, shellyplugmg3-9070696e53ac.local) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
+│   │   └── wifi.yaml             # freebritney-psk, bredband-psk: the homelab's NetworkManager profiles (machines/homelab/network.nix) and the router-state tool
 │   └── laptop-xps/
 │       └── example.yaml
 └── users/{username}/ # User-specific secrets (home-manager)

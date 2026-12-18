@@ -12,9 +12,10 @@
 #     keeps 192.168.0.0/24; the more specific /32 wins for this one address.
 #   - The desktop holds 192.168.0.80/32 on a dummy interface (desktop-vip), so
 #     cloudflared's dial to 192.168.0.80:22 lands on the local sshd (via lo,
-#     which the firewall trusts) even when the LAN address is 192.168.1.x.
-#   - Back on the home LAN (FreeBritney), the router's reservation for the
-#     Wi-Fi card's MAC puts 192.168.0.80/24 on wlp10s0 too. Same host, two
+#     which the firewall trusts) even when the LAN address is a foreign one.
+#   - On the home LAN, behind either home router (both serve the one address
+#     plan in scripts/network/routers.json), the reservation for the Wi-Fi
+#     card's MAC puts 192.168.0.80/24 on wlp10s0 too. Same host, two
 #     interfaces, no conflict: each address gets its own local route, and a
 #     DHCP release or link-down removes only the NIC's (checked 2026-12-16 in
 #     a netns), so the tunnel's target never goes away. NetworkManager's
