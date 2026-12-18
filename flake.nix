@@ -95,7 +95,12 @@
           };
         };
 
-        legacyPackages.nixosConfigurations = {
+        # x86_64-linux only. The nix CLI resolves `.#nixosConfigurations.<host>` against
+        # legacyPackages.<current system> before the top-level output, so a copy under
+        # aarch64-darwin made every host evaluate against darwin packages from the Mac (and
+        # nixos-anywhere / nixos-rebuild --target-host fail there). Absent on darwin, the lookup
+        # falls through to the top-level nixosConfigurations (flake = { ... } below).
+        legacyPackages.nixosConfigurations = lib.optionalAttrs (system == "x86_64-linux") {
 
           laptop-xps = host.mkHost {
             name = "laptop-xps";
@@ -208,6 +213,34 @@
               }
             ];
             cpuCores = 8;
+          };
+
+          # The chatbot's node on Scaleway (Amsterdam). Terraform creates it
+          # (k8s/terraform-scaleway); scripts/install-scaleway-node.sh installs this
+          # config over the bootstrap image with nixos-anywhere. Later changes:
+          #   nixos-rebuild switch --flake .#scaleway --target-host peterstorm@<ip> --use-remote-sudo --build-host peterstorm@<ip>
+          scaleway = host.mkHost {
+            name = "scaleway";
+            # No `core`: a public server, not a workstation (machines/scaleway). k3s as on
+            # the homelab; Cilium, Argo CD and the apps in machines/scaleway/k3s.nix.
+            roles = [ "ssh" "k3s" ];
+            hmUsers = [ ];
+            machine = [ "scaleway" ];
+            # NetworkManager takes both NICs (public and private network).
+            NICs = [ ];
+            initrdAvailableMods = [ "virtio_pci" "virtio_scsi" "virtio_blk" "sd_mod" "ahci" ];
+            initrdMods = [ ];
+            kernelMods = [ ];
+            kernelPatches = [ ];
+            kernelParams = [ "console=ttyS0,115200" ]; # Scaleway's serial console
+            kernelPackage = pkgs.linuxPackages;
+            users = [{
+              name = "peterstorm";
+              groups = [ "wheel" ];
+              uid = 1000;
+              ssh_keys = builtins.readFile ./authorized_keys.txt;
+            }];
+            cpuCores = 4; # DEV1-L
           };
 
         };
