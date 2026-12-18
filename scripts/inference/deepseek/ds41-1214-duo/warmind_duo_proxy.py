@@ -14,19 +14,22 @@ Where it differs, on purpose:
 
   - It answers 503 unless :8000 serves the DUO id. Upstream forwards to whatever serves, so
     after a switch to another primary its port kept answering as "WARMIND" from a model that
-    never saw the steering field. The check is a GET /v1/models with the caller's own key; a
-    positive verdict is cached for a few seconds per key, a 401/403 is passed through.
+    never saw the steering field. The check is a GET /v1/models with the caller's own key, on
+    every request (no cache: a cached verdict would outlive a switch); a 401/403 is passed
+    through.
   - A body it cannot steer (not JSON, not an object, core_parameters not an object) is a 400.
     Upstream forwarded it unchanged, which is a stock answer on the WARMIND port, silently.
   - It advertises its own model id (`--alias`) in /v1/models, and rewrites that id to the
     served one in requests, so Pi's one-model-per-provider probe and ARTEX's profile name the
     model they get.
+  - An upstream failure after a stream has begun is logged and ends the stream with an SSE
+    error frame, so a cut answer is not mistaken for a complete one.
 
-The decisions (steer a request, rewrite a models listing, judge what :8000 serves) are pure
-functions over bytes; the HTTP handler below is the only code doing I/O.
+The decisions (steer a request, rewrite a models listing, judge and admit what :8000 serves,
+which headers cross, the error frame) are pure functions; the HTTP handler below is the only
+code doing I/O.
 
   warmind_duo_proxy.py --listen 0.0.0.0:8002 --upstream 127.0.0.1:8000
-  warmind_duo_proxy.py --self-test
 
 Plan: docs/plans/2026-12-18-warmind-duo-switching.md. Tests: tests/warmind-duo-proxy-unit.py.
 """
@@ -35,16 +38,13 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
-import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import socket
 import sys
-import threading
-import time
-from typing import Any, Union
+from typing import Any, Iterable, Union
 from urllib.parse import urlsplit
 
 DEFAULT_SERVED_ID = "deepseek-v4.1-flash-1214-duo-tp2"
@@ -64,15 +64,21 @@ HOP_BY_HOP = frozenset((
     "accept-encoding",
 ))
 
-VERDICT_TTL_SECONDS = 5.0
 VERDICT_TIMEOUT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
 class Config:
+    """What the endpoint serves. Invalid values cannot be constructed."""
     served_id: str
     alias: str
     scale: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.scale, (int, float)) or not math.isfinite(self.scale) or not 0.0 <= self.scale <= 1.0:
+            raise ValueError(f"steering scale must be finite and within [0, 1], got {self.scale!r}")
+        if not self.served_id or not self.alias or self.served_id == self.alias:
+            raise ValueError("served id and alias must be non-empty and differ")
 
 
 # --- functional core ---------------------------------------------------------------
@@ -168,7 +174,7 @@ def rewrite_models(body: bytes, cfg: Config) -> bytes:
 
 @dataclass(frozen=True)
 class Duo:
-    """:8000 serves the DUO id: forward."""
+    """:8000 serves the DUO id."""
 
 
 @dataclass(frozen=True)
@@ -179,14 +185,14 @@ class OtherModel:
 
 @dataclass(frozen=True)
 class Denied:
-    """:8000 refused the caller's key: pass its answer through."""
+    """:8000 refused the caller's key."""
     status: int
     body: bytes
 
 
 @dataclass(frozen=True)
 class Broken:
-    """:8000 gave an answer that says nothing about what it serves."""
+    """:8000 gave an answer that says nothing about what it serves, or none at all."""
     detail: str
 
 
@@ -209,20 +215,74 @@ def judge_upstream(status: int, body: bytes, served_id: str) -> Verdict:
     return Duo() if ids == (served_id,) else OtherModel(ids)
 
 
-def verdict_rejection(verdict: Verdict, served_id: str) -> Union[Reject, None]:
-    """The answer for a verdict that is not DUO (None for DUO). A Denied verdict is passed through by the shell."""
+@dataclass(frozen=True)
+class Proceed:
+    """Forward the request."""
+
+
+@dataclass(frozen=True)
+class PassThrough:
+    """Answer with :8000's own refusal (its status and body)."""
+    status: int
+    body: bytes
+
+
+Admission = Union[Proceed, PassThrough, Reject]
+
+
+def admit(verdict: Verdict, served_id: str) -> Admission:
+    """What to do with a request, given what :8000 serves. Total over the four verdicts."""
     if isinstance(verdict, Duo):
-        return None
+        return Proceed()
+    if isinstance(verdict, Denied):
+        return PassThrough(verdict.status, verdict.body or error_body("unauthorized"))
     if isinstance(verdict, OtherModel):
         serving = ", ".join(verdict.ids) or "no model"
         return Reject(503, f"the WARMIND endpoint answers only while the DUO primary serves {served_id}; :8000 serves {serving}")
     if isinstance(verdict, Broken):
         return Reject(502, f"cannot tell what :8000 serves: {verdict.detail}")
-    raise ValueError(f"no rejection for {verdict!r}")
+    raise TypeError(f"not a verdict: {verdict!r}")
+
+
+def connection_tokens(values: Iterable[str]) -> frozenset:
+    """The header names a Connection header lists (lowercased): hop-by-hop for this message."""
+    return frozenset(token.strip().lower() for value in values for token in value.split(",") if token.strip())
+
+
+def _crosses(name: str, dropped: frozenset) -> bool:
+    return name.lower() not in HOP_BY_HOP and name.lower() not in dropped
+
+
+def forward_headers(items: Iterable[tuple], body_length: int) -> dict:
+    """The headers sent upstream: the caller's end-to-end headers (repeats joined), the
+    rewritten body's length, and Connection: close."""
+    items = list(items)
+    dropped = connection_tokens(value for name, value in items if name.lower() == "connection")
+    headers: dict = {}
+    for name, value in items:
+        if _crosses(name, dropped):
+            headers[name] = f"{headers[name]}, {value}" if name in headers else value
+    if body_length:
+        headers["Content-Length"] = str(body_length)
+    headers["Connection"] = "close"
+    return headers
+
+
+def response_headers(items: Iterable[tuple]) -> list:
+    """The upstream response headers passed back to the caller (end-to-end ones only)."""
+    items = list(items)
+    dropped = connection_tokens(value for name, value in items if name.lower() == "connection")
+    return [(name, value) for name, value in items if _crosses(name, dropped)]
 
 
 def error_body(message: str) -> bytes:
     return json.dumps({"error": {"message": message, "type": "warmind_duo_proxy"}}).encode("utf-8")
+
+
+def sse_error_frame(message: str) -> bytes:
+    """A final SSE event for a stream cut upstream. The leading blank line closes any event the
+    cut left half-written, so the error arrives as its own event."""
+    return b"\n\ndata: " + error_body(message) + b"\n\n"
 
 
 def parse_listen(listen: str) -> tuple:
@@ -237,28 +297,6 @@ def parse_listen(listen: str) -> tuple:
 
 
 # --- imperative shell ----------------------------------------------------------------
-
-
-class VerdictCache:
-    """Positive verdicts per caller key (a hash, never the key), for VERDICT_TTL_SECONDS."""
-
-    def __init__(self, ttl: float = VERDICT_TTL_SECONDS, clock=time.monotonic):
-        self._ttl = ttl
-        self._clock = clock
-        self._until: dict = {}
-        self._lock = threading.Lock()
-
-    @staticmethod
-    def key(authorization: str) -> str:
-        return hashlib.sha256(authorization.encode("utf-8", "surrogatepass")).hexdigest()
-
-    def fresh(self, authorization: str) -> bool:
-        with self._lock:
-            return self._until.get(self.key(authorization), 0.0) > self._clock()
-
-    def remember(self, authorization: str) -> None:
-        with self._lock:
-            self._until[self.key(authorization)] = self._clock() + self._ttl
 
 
 @dataclass(frozen=True)
@@ -294,22 +332,28 @@ def read_verdict(upstream: Upstream, authorization: Union[str, None], served_id:
         conn.close()
 
 
+class UpstreamCut(Exception):
+    """Reading from :8000 failed after the response to the caller had begun."""
+
+
 def make_handler(
     upstream_url: str,
     cfg: Config,
     timeout: float = 1800.0,
     max_body_bytes: int = 64 * 1024 * 1024,
     client_read_timeout: float = 60.0,
-    cache: Union[VerdictCache, None] = None,
 ):
     upstream = Upstream.parse(upstream_url)
-    verdicts = cache if cache is not None else VerdictCache()
 
     class WarmindDuoProxyHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
+
+        def _log(self, status: Union[int, str], message: str) -> None:
+            # Method, path and outcome only: never a body or a key.
+            print(f"[warmind-duo-proxy] {self.command} {urlsplit(self.path).path} -> {status}: {message}", file=sys.stderr, flush=True)
 
         def _send(self, status: int, body: bytes, content_type: str = "application/json") -> None:
             self.send_response(status)
@@ -321,8 +365,7 @@ def make_handler(
                 self.wfile.write(body)
 
         def _refuse(self, status: int, message: str) -> None:
-            # Method, path and status only: never a body or a key.
-            print(f"[warmind-duo-proxy] {self.command} {urlsplit(self.path).path} -> {status}: {message}", file=sys.stderr, flush=True)
+            self._log(status, message)
             self._send(status, error_body(message))
 
         def _read_body(self) -> Union[bytes, None]:
@@ -346,25 +389,24 @@ def make_handler(
                 return None
             try:
                 self.connection.settimeout(client_read_timeout)
-                return self.rfile.read(size) if size else b""
+                body = self.rfile.read(size) if size else b""
             except (TimeoutError, socket.timeout, OSError):
                 self._refuse(408, "timed out reading the request body")
                 return None
+            if len(body) != size:
+                self._refuse(400, "the request body ended before its Content-Length")
+                return None
+            return body
 
         def _guard(self) -> bool:
             """Whether :8000 serves the DUO id for this caller; False once an answer has been sent."""
-            authorization = self.headers.get("Authorization")
-            if verdicts.fresh(authorization or ""):
+            admission = admit(read_verdict(upstream, self.headers.get("Authorization"), cfg.served_id), cfg.served_id)
+            if isinstance(admission, Proceed):
                 return True
-            verdict = read_verdict(upstream, authorization, cfg.served_id)
-            if isinstance(verdict, Duo):
-                verdicts.remember(authorization or "")
-                return True
-            if isinstance(verdict, Denied):
-                self._send(verdict.status, verdict.body or error_body("unauthorized"))
-                return False
-            rejection = verdict_rejection(verdict, cfg.served_id)
-            self._refuse(rejection.status, rejection.message)
+            if isinstance(admission, PassThrough):
+                self._send(admission.status, admission.body)
+            else:
+                self._refuse(admission.status, admission.message)
             return False
 
         def _forward(self) -> None:
@@ -386,44 +428,28 @@ def make_handler(
             path = upstream_path(parts.path, cfg)
             target = f"{upstream.prefix}{path}" + (f"?{parts.query}" if parts.query else "")
 
-            dropped = {
-                token.strip().lower()
-                for value in (self.headers.get_all("Connection") or [])
-                for token in value.split(",")
-                if token.strip()
-            }
-            headers: dict = {}
-            for name, value in self.headers.items():
-                if name.lower() in HOP_BY_HOP or name.lower() in dropped:
-                    continue
-                headers[name] = f"{headers[name]}, {value}" if name in headers else value
-            if body:
-                headers["Content-Length"] = str(len(body))
-            headers["Connection"] = "close"
-
             conn = upstream.connect(timeout)
-            sent = False
+            sent = streaming = False
             try:
                 self.connection.settimeout(timeout)
-                conn.request(method, target, body=body or None, headers=headers)
+                conn.request(method, target, body=body or None, headers=forward_headers(self.headers.items(), len(body)))
                 resp = conn.getresponse()
-                resp_dropped = {
-                    token.strip().lower()
-                    for name, value in resp.getheaders()
-                    if name.lower() == "connection"
-                    for token in value.split(",")
-                    if token.strip()
-                }
-                passed = [(n, v) for n, v in resp.getheaders() if n.lower() not in HOP_BY_HOP and n.lower() not in resp_dropped]
+                passed = response_headers(resp.getheaders())
                 if "text/event-stream" in (resp.getheader("Content-Type") or "").lower():
                     self.send_response(resp.status, resp.reason)
                     for name, value in passed:
                         self.send_header(name, value)
                     self.send_header("Connection", "close")
                     self.end_headers()
-                    sent = True
+                    sent = streaming = True
                     if method != "HEAD":
-                        while chunk := resp.read1(4096):
+                        while True:
+                            try:
+                                chunk = resp.read1(4096)
+                            except (OSError, http.client.HTTPException) as exc:
+                                raise UpstreamCut(f"{exc.__class__.__name__}: {exc}") from exc
+                            if not chunk:
+                                break
                             self.wfile.write(chunk)
                             self.wfile.flush()
                     return
@@ -445,14 +471,31 @@ def make_handler(
                 if data:
                     self.wfile.write(data)
                     self.wfile.flush()
+            except UpstreamCut as exc:
+                # The caller already has a 200 and part of a stream: say so, in the log and the stream.
+                message = f"upstream failed mid-stream: {exc}"
+                self._log("cut", message)
+                try:
+                    self.wfile.write(sse_error_frame(message))
+                    self.wfile.flush()
+                except OSError:
+                    pass
             except (BrokenPipeError, ConnectionResetError):
-                return
-            except (OSError, http.client.HTTPException) as exc:
                 if not sent:
+                    # Before anything was sent, a reset is :8000's, not the caller's leaving.
                     try:
-                        self._refuse(502, f"upstream error: {exc.__class__.__name__}: {exc}")
+                        self._refuse(502, "upstream reset the connection")
                     except OSError:
                         pass
+            except (OSError, http.client.HTTPException) as exc:
+                message = f"upstream error: {exc.__class__.__name__}: {exc}"
+                if not sent:
+                    try:
+                        self._refuse(502, message)
+                    except OSError:
+                        pass
+                elif not streaming:
+                    self._log("cut", message)
             finally:
                 conn.close()
 
@@ -472,60 +515,6 @@ def serve(host: str, port: int, handler) -> ThreadingHTTPServer:
     return Server((host, port), handler)
 
 
-def self_test() -> None:
-    """A quick end-to-end check against a mock Flare: steering added, a wrong upstream refused."""
-    import urllib.error
-    import urllib.request
-
-    cfg = Config(DEFAULT_SERVED_ID, DEFAULT_ALIAS, 1.0)
-    serving = {"id": DEFAULT_SERVED_ID}
-
-    class MockFlare(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            return
-
-        def _json(self, payload: dict) -> None:
-            data = json.dumps(payload).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def do_GET(self) -> None:  # noqa: N802
-            self._json({"object": "list", "data": [{"id": serving["id"], "object": "model"}]})
-
-        def do_POST(self) -> None:  # noqa: N802
-            self._json(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-
-    backend = serve("127.0.0.1", 0, MockFlare)
-    proxy = serve("127.0.0.1", 0, make_handler(f"127.0.0.1:{backend.server_address[1]}", cfg, cache=VerdictCache(ttl=0.0)))
-    for server in (backend, proxy):
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{proxy.server_address[1]}"
-    try:
-        request = urllib.request.Request(
-            f"{base}/v1/chat/completions",
-            data=json.dumps({"model": DEFAULT_ALIAS, "messages": []}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
-        echoed = json.loads(urllib.request.urlopen(request).read())
-        assert echoed["core_parameters"] == {STEERING_PARAMETER: 1.0}, echoed
-        assert echoed["model"] == DEFAULT_SERVED_ID, echoed
-        models = json.loads(urllib.request.urlopen(f"{base}/v1/models").read())
-        assert [m["id"] for m in models["data"]] == [DEFAULT_ALIAS], models
-        serving["id"] = "glm-5.3-flash-hyperflare-tp2-v18"
-        try:
-            urllib.request.urlopen(request)
-            raise AssertionError("a non-DUO upstream was not refused")
-        except urllib.error.HTTPError as exc:
-            assert exc.code == 503, exc.code
-        print("WARMIND_DUO_PROXY_SELF_TEST_PASS")
-    finally:
-        proxy.shutdown()
-        backend.shutdown()
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description="The WARMIND endpoint of a WARMIND-1214 DUO Flare server.")
     ap.add_argument("--listen", default="127.0.0.1:8002", help="host:port to bind (default 127.0.0.1:8002)")
@@ -535,18 +524,12 @@ def main() -> None:
     ap.add_argument("--steering-scale", dest="scale", type=float, default=1.0, help="steering_scale added when absent, in [0, 1]")
     ap.add_argument("--timeout", type=float, default=1800.0, help="upstream socket timeout, seconds")
     ap.add_argument("--max-body-bytes", type=int, default=64 * 1024 * 1024, help="largest request body (default 64 MiB)")
-    ap.add_argument("--self-test", action="store_true", help="run a quick end-to-end check against a mock and exit")
     args = ap.parse_args()
 
-    if args.self_test:
-        self_test()
-        return
-    if not math.isfinite(args.scale) or not 0.0 <= args.scale <= 1.0:
-        raise SystemExit(f"error: --steering-scale must be finite and within [0, 1], got {args.scale}")
-    if not args.served_id or not args.alias or args.served_id == args.alias:
-        raise SystemExit("error: --served-id and --alias must be non-empty and differ")
-
-    cfg = Config(args.served_id, args.alias, args.scale)
+    try:
+        cfg = Config(args.served_id, args.alias, args.scale)
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from exc
     host, port = parse_listen(args.listen)
     server = serve(host, port, make_handler(args.upstream, cfg, args.timeout, args.max_body_bytes))
     print(f"[warmind-duo-proxy] http://{args.listen} -> {args.upstream}: {cfg.alias} = {cfg.served_id} at steering_scale {cfg.scale}", flush=True)

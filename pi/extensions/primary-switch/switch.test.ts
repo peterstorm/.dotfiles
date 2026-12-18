@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Result } from "../model-routing/policy";
 import type { ArtexMode, ArtexSync } from "./artex";
+import { catalogModels, catalogProvider } from "./catalog.testkit";
 import {
 	DUO_SERVED,
 	DUO_WARMIND_PROVIDER,
@@ -15,7 +16,7 @@ import {
 	parseStatusActive,
 	parseSwitchReport,
 	parseSwitchRequest,
-	resolveRequest,
+	resolveToggle,
 	runPrimarySwitch,
 	type SessionModel,
 	statusTarget,
@@ -53,29 +54,10 @@ const ON_GLM: SessionModel = { provider: PRIMARY_PROVIDER, id: GLM };
  */
 const RETIRED = ["glm-native", "uncensored-native", "cyber-native", "trellis"] as const;
 const SCRIPT = join(import.meta.dir, "../../../scripts/inference/switch-primary.sh");
-const CATALOG = join(import.meta.dir, "../../models.json");
 
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-	typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** The model ids Pi's catalog offers under one provider, parsed from the file, never cast. */
-function catalogModelIds(providerName: string): readonly string[] {
-	const root: unknown = JSON.parse(readFileSync(CATALOG, "utf8"));
-	const providers = isRecord(root) ? root.providers : undefined;
-	const provider = isRecord(providers) ? providers[providerName] : undefined;
-	const models: unknown = isRecord(provider) ? provider.models : undefined;
-	return Array.isArray(models)
-		? models.flatMap((model: unknown) => (isRecord(model) && typeof model.id === "string" ? [model.id] : []))
-		: [];
-}
-
-/** A provider's baseUrl in Pi's catalog. */
-function catalogBaseUrl(providerName: string): unknown {
-	const root: unknown = JSON.parse(readFileSync(CATALOG, "utf8"));
-	const providers = isRecord(root) ? root.providers : undefined;
-	const provider = isRecord(providers) ? providers[providerName] : undefined;
-	return isRecord(provider) ? provider.baseUrl : undefined;
-}
+/** The model ids Pi's catalog offers under one provider. */
+const catalogModelIds = (providerName: string): readonly string[] =>
+	catalogModels(providerName).flatMap((model) => (typeof model.id === "string" ? [model.id] : []));
 
 const reportOf = (primary: string, served: string, extra = "", port = 8000, provider = PRIMARY_PROVIDER): string =>
 	`switching: deepseek-1214 -> ${primary}\nPRIMARY: ${primary} (${served} on :${port})\npi:      pi --model ${provider}/${served}\n${extra}`;
@@ -90,9 +72,10 @@ const scriptFn = (fn: string, ...args: string[]): string => {
 /** What the fake ARTEX port answers unless a test says otherwise. */
 const ARTEX_SYNCED: ArtexSync = { kind: "skipped", reason: "fake ARTEX" };
 
-/** Plain fakes: a scripted run, a queue of probe answers, a fake clock that sleep advances. */
+/** Plain fakes: a scripted run (or one per request word), a queue of probe answers, a fake clock that sleep advances. */
 function fakePorts(options: Readonly<{
 	run?: ScriptRun;
+	runs?: Partial<Record<SwitchRequest, ScriptRun>>;
 	probes?: ReadonlyArray<Result<string, string>>;
 	select?: Result<string, string>;
 	artex?: ArtexSync;
@@ -116,7 +99,7 @@ function fakePorts(options: Readonly<{
 	const ports: SwitchPorts = {
 		runScript: async (request) => {
 			calls.scripts.push(request);
-			return options.run ?? { code: 0, stdout: reportOf("glm", GLM), stderr: "", killed: false };
+			return options.runs?.[request] ?? options.run ?? { code: 0, stdout: reportOf("glm", GLM), stderr: "", killed: false };
 		},
 		probeServed: async (provider) => {
 			calls.probes++;
@@ -243,7 +226,7 @@ describe("parsing the switch-primary.sh report", () => {
 		for (const primary of PRIMARIES) {
 			expect(scriptFn("provider_of_primary", primary)).toBe(PROVIDER_OF[primary]);
 			const port = scriptFn("port_of_primary", primary);
-			expect(catalogBaseUrl(PROVIDER_OF[primary])).toBe(`http://192.168.0.80:${port}/v1`);
+			expect(catalogProvider(PROVIDER_OF[primary])?.baseUrl).toBe(`http://192.168.0.80:${port}/v1`);
 		}
 		for (const primary of ["duo", "duo-warmind"] as const) expect(scriptFn("served_of_primary", primary)).toBe(DUO_SERVED[primary]);
 	});
@@ -298,18 +281,18 @@ describe("the DUO pair", () => {
 		expect(duoPrimaryOf({ provider: PRIMARY_PROVIDER, id: DUO_WARMIND })).toBeUndefined();
 	});
 
-	it("turns toggle from a DUO session into the other DUO model, and leaves every other request alone", () => {
-		expect(resolveRequest("toggle", "duo")).toBe("duo-warmind");
-		expect(resolveRequest("toggle", "duo-warmind")).toBe("duo");
-		for (const request of SWITCH_REQUESTS) {
-			expect(resolveRequest(request, undefined)).toBe(request);
-			if (request !== "toggle") {
-				expect(resolveRequest(request, "duo")).toBe(request);
-				expect(resolveRequest(request, "duo-warmind")).toBe(request);
-			}
-		}
+	it("turns a DUO session's toggle into the other DUO model only while the DUO container serves", () => {
+		const duoServes = { primary: "duo", servedId: DUO } as const;
+		expect(resolveToggle("duo", duoServes)).toBe("duo-warmind");
+		expect(resolveToggle("duo-warmind", duoServes)).toBe("duo");
 		// Two toggles come back.
-		expect(resolveRequest("toggle", resolveRequest("toggle", "duo") as "duo-warmind")).toBe("duo");
+		expect(resolveToggle("duo-warmind", duoServes)).toBe("duo");
+		// A stale DUO session (another primary serves, or nothing does) gets plain toggle: never a DUO start.
+		for (const primary of PRIMARIES.filter((p) => p !== "duo" && p !== "duo-warmind")) {
+			expect(resolveToggle("duo", { primary, servedId: SERVED[primary] })).toBe("toggle");
+			expect(resolveToggle("duo-warmind", { primary, servedId: SERVED[primary] })).toBe("toggle");
+		}
+		expect(resolveToggle("duo", undefined)).toBe("toggle");
 	});
 
 	it("holds ARTEX in status to the session's DUO model only while the DUO container serves", () => {
@@ -502,27 +485,66 @@ describe("running a switch", () => {
 		expect(calls.artex).toEqual([["duo-warmind", DUO_WARMIND, "apply"]]);
 	});
 
-	it("toggles a DUO session to the other DUO model by name, since desktop cannot tell which a client uses", async () => {
+	it("toggles a DUO session to the other DUO model by name, after status shows DUO serving", async () => {
+		const duoStatus: ScriptRun = { code: 0, stdout: `active:     duo (${DUO})\nlast:       deepseek\n`, stderr: "", killed: false };
 		const toWarmind = fakePorts({
 			session: ON_DUO,
-			run: { code: 0, stdout: reportOf("duo-warmind", DUO_WARMIND, "", 8002, DUO_WARMIND_PROVIDER), stderr: "", killed: false },
+			runs: { status: duoStatus, "duo-warmind": { code: 0, stdout: reportOf("duo-warmind", DUO_WARMIND, "", 8002, DUO_WARMIND_PROVIDER), stderr: "", killed: false } },
 			probes: [{ ok: true, value: DUO_WARMIND }],
 		});
 		await runPrimarySwitch("toggle", toWarmind.ports, timing);
-		expect(toWarmind.calls.scripts).toEqual(["duo-warmind"]);
+		expect(toWarmind.calls.scripts).toEqual(["status", "duo-warmind"]);
 		const toStock = fakePorts({
 			session: ON_DUO_WARMIND,
-			run: { code: 0, stdout: reportOf("duo", DUO), stderr: "", killed: false },
+			runs: { status: duoStatus, duo: { code: 0, stdout: reportOf("duo", DUO), stderr: "", killed: false } },
 			probes: [{ ok: true, value: DUO }],
 		});
 		const outcome = await runPrimarySwitch("toggle", toStock.ports, timing);
-		expect(toStock.calls.scripts).toEqual(["duo"]);
+		expect(toStock.calls.scripts).toEqual(["status", "duo"]);
 		expect(toStock.calls.probed).toEqual([PRIMARY_PROVIDER]);
 		expect(outcome.kind === "switched" && outcome.model).toBe(`${PRIMARY_PROVIDER}/${DUO}`);
-		// Any other session's toggle is the script's to decide.
+		// Any other session's toggle is the script's to decide, with no status round trip.
 		const elsewhere = fakePorts({ session: ON_GLM });
 		await runPrimarySwitch("toggle", elsewhere.ports, timing);
 		expect(elsewhere.calls.scripts).toEqual(["toggle"]);
+	});
+
+	it("sends a stale DUO session's toggle to the script as plain toggle, never starting DUO", async () => {
+		const glmStatus: ScriptRun = { code: 0, stdout: `active:     glm (${GLM})\nlast:       duo\n`, stderr: "", killed: false };
+		const { ports, calls } = fakePorts({ session: ON_DUO_WARMIND, runs: { status: glmStatus, toggle: { code: 0, stdout: reportOf("uncensored", UNCENSORED), stderr: "", killed: false } }, probes: [{ ok: true, value: UNCENSORED }] });
+		await runPrimarySwitch("toggle", ports, timing);
+		expect(calls.scripts).toEqual(["status", "toggle"]);
+	});
+
+	it("stops at a failed status before toggling a DUO session", async () => {
+		const { ports, calls } = fakePorts({ session: ON_DUO, runs: { status: { code: 1, stdout: "", stderr: "error: cannot inspect the primary containers\n", killed: false } } });
+		const outcome = await runPrimarySwitch("toggle", ports, timing);
+		expect(outcome).toEqual({ kind: "failed", stage: "script", message: "switch-primary.sh exited 1:\nerror: cannot inspect the primary containers" });
+		expect(calls.scripts).toEqual(["status"]);
+	});
+
+	it("fails duo-warmind at the serve stage through its own provider when the proxy never serves it", async () => {
+		const { ports, calls } = fakePorts({
+			run: { code: 0, stdout: reportOf("duo-warmind", DUO_WARMIND, "", 8002, DUO_WARMIND_PROVIDER), stderr: "", killed: false },
+			probes: [{ ok: false, error: "desktop-warmind answered 503" }],
+		});
+		const outcome = await runPrimarySwitch("duo-warmind", ports, timing);
+		expect(outcome).toEqual({ kind: "failed", stage: "serve", message: `${DUO_WARMIND} was not served within 30 s (desktop-warmind answered 503)` });
+		expect(new Set(calls.probed)).toEqual(new Set([DUO_WARMIND_PROVIDER]));
+		expect(calls.selected).toEqual([]);
+		expect(calls.artex).toEqual([]);
+	});
+
+	it("fails duo-warmind at the model stage when desktop-warmind's model cannot be selected", async () => {
+		const { ports, calls } = fakePorts({
+			run: { code: 0, stdout: reportOf("duo-warmind", DUO_WARMIND, "", 8002, DUO_WARMIND_PROVIDER), stderr: "", killed: false },
+			probes: [{ ok: true, value: DUO_WARMIND }],
+			select: { ok: false, error: `${DUO_WARMIND_PROVIDER}/${DUO_WARMIND} is served but missing from pi/models.json` },
+		});
+		const outcome = await runPrimarySwitch("duo-warmind", ports, timing);
+		expect(outcome).toEqual({ kind: "failed", stage: "model", message: `${DUO_WARMIND_PROVIDER}/${DUO_WARMIND} is served but missing from pi/models.json` });
+		expect(calls.selectedFrom).toEqual([DUO_WARMIND_PROVIDER]);
+		expect(calls.artex).toEqual([]);
 	});
 
 	it("checks ARTEX in status against the DUO model this session uses", async () => {

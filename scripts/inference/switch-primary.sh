@@ -15,9 +15,8 @@
 # two nothing on desktop changes: asking for either while the DUO container serves is a no-op,
 # and what moves is the client (Pi's model, ARTEX's profile). Toggle is refused on DUO here,
 # since which of the two a client uses is the client's state, not desktop's; Pi's /switch
-# resolves it from the session's model. The DUO profile awaits jcartu's 2.60 bpw DUO release:
-# until its switcher exists both are refused before anything stops
-# (docs/plans/2026-12-18-warmind-duo-switching.md).
+# resolves it from the session's model. While the DUO switcher is missing, both are refused
+# before anything stops (the profile's status: docs/plans/2026-12-18-warmind-duo-switching.md).
 #
 # The GLM pair moved from v16 (the AzallazA fork) to v17 (upstream Hyperflare v0.5.0, pipelined
 # prefill) on 2026-12-01, and to v18 (Hyperflare v0.7.2, every core exported with the NVFP4 MTP
@@ -39,7 +38,9 @@
 # Usage: switch-primary.sh [toggle|PRIMARY|status]   (default: toggle)
 #   toggle    stock <-> uncensored on the engine that serves: GLM <-> uncensored (Hyperflare),
 #             deepseek-1214 <-> warmind (ds4-native); refused on `deepseek` (Flare), which has no
-#             uncensored build; with nothing running, bring back whichever primary stopped last
+#             uncensored build, and on duo/duo-warmind, which one container serves at once (name
+#             one, or toggle from Pi, which resolves it from the session's model); with nothing
+#             running, bring back whichever primary stopped last
 #   PRIMARY   glm, uncensored, deepseek, deepseek-1214, warmind, duo or duo-warmind: make that one
 #             the primary (no-op if its container already serves it)
 #   status    what serves now, and what toggle would do
@@ -66,7 +67,7 @@ PRIMARY_CONTAINERS=("$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DEEPSEEK_CONTAINE
 GLM_SWITCH="$SCRIPT_DIR/glm53/switch-glm53-hyperflare-tp2-v18.sh"
 DEEPSEEK_SWITCH="$SCRIPT_DIR/deepseek/ds41-1214-trellismx/switch-ds41-1214-trellismx.sh"
 DS41_1214_RUN="$SCRIPT_DIR/deepseek/ds41-1214-native/run-ds41-1214-native.sh"
-# Absent until the 2.60 bpw DUO is pinned: preflight_primary refuses both DUO primaries until then.
+# preflight_primary refuses both DUO primaries while this switcher is missing.
 DUO_SWITCH="$SCRIPT_DIR/deepseek/ds41-1214-duo/switch-ds41-1214-duo.sh"
 SERVING_HOST="desktop"
 
@@ -192,7 +193,9 @@ primary_decide() {
       echo "error:$active has no uncensored counterpart on its engine to toggle to; name one: $PRIMARY_NAMES"
     fi
   elif is_primary "$request"; then
-    if [ "$active" = "$request" ] || [ "$(container_of_primary "$active")" = "$(container_of_primary "$request")" ]; then
+    # Already served when its container serves: for the DUO pair, either name. (active is a
+    # primary or none here; none has no container, so it never matches.)
+    if [ "$(container_of_primary "$active")" = "$(container_of_primary "$request")" ]; then
       echo "noop:$request"
     else
       echo "start:$request"
@@ -342,15 +345,15 @@ start_primary() {
 
 # A target's own preflight, run by switch_to before anything stops, so a target that cannot start
 # is refused while the current primary keeps serving, rather than stopped and then restored. For
-# ds4-native: every pin and build mark (no GPU). For DUO: that its profile exists at all, since the
-# package is not released yet; once it is, the TrellisMX transaction runs its own preflight first.
+# ds4-native: every pin and build mark (no GPU). For DUO: that its switcher exists; past that, the
+# TrellisMX transaction runs its own preflight before it stops anything.
 preflight_primary() {
   case "$1" in
     deepseek-1214) WEIGHTS=deepseek "$DS41_1214_RUN" --preflight ;;
     warmind) WEIGHTS=warmind "$DS41_1214_RUN" --preflight ;;
     duo | duo-warmind)
       [ -x "$DUO_SWITCH" ] || {
-        echo "error: the WARMIND-1214 DUO profile is not pinned yet ($DUO_SWITCH is absent; it awaits jcartu's 2.60 bpw DUO)" >&2
+        echo "error: the WARMIND-1214 DUO profile has no switcher ($DUO_SWITCH is absent; see docs/plans/2026-12-18-warmind-duo-switching.md)" >&2
         return 1
       } ;;
   esac

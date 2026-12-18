@@ -13,6 +13,7 @@ import importlib.util
 import json
 import pathlib
 import random
+import socket
 import sys
 import threading
 import urllib.error
@@ -161,7 +162,24 @@ check("non-JSON models body unchanged", proxy.rewrite_models(b"<html>", CFG) == 
 check("/v1/models/<alias> goes upstream as the served id", proxy.upstream_path(f"/v1/models/{ALIAS}", CFG) == f"/v1/models/{SERVED}")
 check("other paths unchanged", proxy.upstream_path("/v1/chat/completions", CFG) == "/v1/chat/completions")
 
-# --- judge_upstream / verdict_rejection --------------------------------------------------
+# --- Config ------------------------------------------------------------------------------
+
+for name, args in [
+    ("a NaN scale", (SERVED, ALIAS, float("nan"))),
+    ("a scale above 1", (SERVED, ALIAS, 5.0)),
+    ("a negative scale", (SERVED, ALIAS, -0.1)),
+    ("an empty served id", ("", ALIAS, 1.0)),
+    ("an empty alias", (SERVED, "", 1.0)),
+    ("an alias equal to the served id", (SERVED, SERVED, 1.0)),
+]:
+    try:
+        proxy.Config(*args)
+        check(f"Config refuses {name}", False)
+    except ValueError:
+        check(f"Config refuses {name}", True)
+check("Config takes the scale bounds", proxy.Config(SERVED, ALIAS, 0.0).scale == 0.0 and proxy.Config(SERVED, ALIAS, 1).scale == 1)
+
+# --- judge_upstream / admit ----------------------------------------------------------------
 
 check("DUO when it lists exactly the served id", isinstance(proxy.judge_upstream(200, json.dumps(listing).encode(), SERVED), proxy.Duo))
 verdict = proxy.judge_upstream(200, other, SERVED)
@@ -172,25 +190,38 @@ check("403 is Denied", isinstance(proxy.judge_upstream(403, b"", SERVED), proxy.
 check("500 is Broken", isinstance(proxy.judge_upstream(500, b"", SERVED), proxy.Broken))
 check("garbage is Broken", isinstance(proxy.judge_upstream(200, b"nope", SERVED), proxy.Broken))
 check("no data list is Broken", isinstance(proxy.judge_upstream(200, b"{}", SERVED), proxy.Broken))
-rejection = proxy.verdict_rejection(verdict, SERVED)
-check("OtherModel answers 503 naming what serves", rejection.status == 503 and "glm" in rejection.message)
-check("Broken answers 502", proxy.verdict_rejection(proxy.Broken("x"), SERVED).status == 502)
-check("Duo needs no rejection", proxy.verdict_rejection(proxy.Duo(), SERVED) is None)
+rejection = proxy.admit(verdict, SERVED)
+check("admit: OtherModel answers 503 naming what serves", isinstance(rejection, proxy.Reject) and rejection.status == 503 and "glm" in rejection.message)
+check("admit: an empty listing says no model", "no model" in proxy.admit(proxy.OtherModel(()), SERVED).message)
+check("admit: Broken answers 502", proxy.admit(proxy.Broken("x"), SERVED) == proxy.Reject(502, "cannot tell what :8000 serves: x"))
+check("admit: Duo proceeds", proxy.admit(proxy.Duo(), SERVED) == proxy.Proceed())
+check("admit: Denied passes :8000's own answer through", proxy.admit(proxy.Denied(401, b"no"), SERVED) == proxy.PassThrough(401, b"no"))
+check("admit: an empty Denied body gets one", json.loads(proxy.admit(proxy.Denied(403, b""), SERVED).body)["error"]["message"] == "unauthorized")
 
 check("parse_listen ipv4", proxy.parse_listen("0.0.0.0:8002") == ("0.0.0.0", 8002))
 check("parse_listen ipv6", proxy.parse_listen("[::1]:8002") == ("::1", 8002))
 
-clock = [100.0]
-cache = proxy.VerdictCache(ttl=5.0, clock=lambda: clock[0])
-cache.remember("Bearer a")
-check("cache: fresh within the TTL", cache.fresh("Bearer a"))
-check("cache: per key", not cache.fresh("Bearer b"))
-clock[0] = 105.5
-check("cache: stale after the TTL", not cache.fresh("Bearer a"))
+# --- header policy ---------------------------------------------------------------------------
+
+check("connection_tokens: comma lists, trimmed, lowercased", proxy.connection_tokens(["Keep-Alive, X-Trace ", "close"]) == frozenset({"keep-alive", "x-trace", "close"}))
+sent_up = proxy.forward_headers([
+    ("Authorization", "Bearer k"), ("Host", "x"), ("Content-Length", "99"), ("Accept-Encoding", "gzip"),
+    ("Connection", "X-Trace"), ("X-Trace", "1"), ("X-Tag", "a"), ("X-Tag", "b"), ("Transfer-Encoding", "chunked"),
+], 12)
+check("forward_headers: end-to-end headers kept, repeats joined", sent_up["Authorization"] == "Bearer k" and sent_up["X-Tag"] == "a, b")
+check("forward_headers: hop-by-hop and Connection-listed dropped", not {"Host", "Accept-Encoding", "X-Trace", "Transfer-Encoding"} & set(sent_up))
+check("forward_headers: the rewritten body's length, and close", sent_up["Content-Length"] == "12" and sent_up["Connection"] == "close")
+check("forward_headers: no length for no body", "Content-Length" not in proxy.forward_headers([("Content-Length", "5")], 0))
+back = proxy.response_headers([("Content-Type", "text/event-stream"), ("Connection", "X-Up"), ("X-Up", "1"), ("Transfer-Encoding", "chunked"), ("X-Request-Id", "r")])
+check("response_headers: only end-to-end headers return", back == [("Content-Type", "text/event-stream"), ("X-Request-Id", "r")])
+
+frame = proxy.sse_error_frame("cut")
+check("sse_error_frame: closes a half-written event, then one data event", frame.startswith(b"\n\ndata: ") and frame.endswith(b"\n\n"))
+check("sse_error_frame: carries the message as JSON", json.loads(frame.strip()[len(b"data: "):])["error"]["message"] == "cut")
 
 # --- end to end against a mock Flare --------------------------------------------------------
 
-state = {"serving": SERVED, "key": "Bearer good", "seen": []}
+state = {"serving": SERVED, "key": "Bearer good", "seen": [], "models_gets": 0}
 
 
 class MockFlare(BaseHTTPRequestHandler):
@@ -219,6 +250,7 @@ class MockFlare(BaseHTTPRequestHandler):
         if self.path.startswith("/v1/models/"):
             self._send(200, json.dumps({"id": self.path.rsplit("/", 1)[1], "object": "model"}).encode())
             return
+        state["models_gets"] += 1
         self._send(200, json.dumps({"object": "list", "data": [{"id": state["serving"], "object": "model"}]}).encode())
 
     def do_POST(self):  # noqa: N802
@@ -226,6 +258,18 @@ class MockFlare(BaseHTTPRequestHandler):
             return
         doc = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
         state["seen"].append((self.path, doc, self.headers.get("Accept-Encoding")))
+        if doc.get("cut"):
+            # One chunk of a chunked SSE stream, then the connection drops: Flare dying mid-answer.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            part = b'data: {"partial": true}\n\n'
+            self.wfile.write(f"{len(part):x}\r\n".encode() + part + b"\r\n")
+            self.wfile.flush()
+            self.close_connection = True
+            self.connection.shutdown(2)
+            return
         if doc.get("stream"):
             events = f"data: {json.dumps(doc)}\n\ndata: [DONE]\n\n".encode()
             self._send(200, events, "text/event-stream")
@@ -236,11 +280,24 @@ class MockFlare(BaseHTTPRequestHandler):
 backend = proxy.serve("127.0.0.1", 0, MockFlare)
 server = proxy.serve(
     "127.0.0.1", 0,
-    proxy.make_handler(f"127.0.0.1:{backend.server_address[1]}", CFG, 30.0, max_body_bytes=4096, cache=proxy.VerdictCache(ttl=0.0)),
+    proxy.make_handler(f"127.0.0.1:{backend.server_address[1]}", CFG, 30.0, max_body_bytes=4096, client_read_timeout=0.5),
 )
 for srv in (backend, server):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 PORT = server.server_address[1]
+
+
+def raw_status(lines, body=b"", hang_up=False):
+    """Send a hand-built request (headers the HTTP client would refuse to send), return the status.
+    `hang_up` closes the sending side after the body, so the proxy sees the body end early."""
+    sock = socket.create_connection(("127.0.0.1", PORT), timeout=10)
+    try:
+        sock.sendall(("\r\n".join(["POST /v1/chat/completions HTTP/1.1", "Host: x", "Authorization: Bearer good", *lines]) + "\r\n\r\n").encode() + body)
+        if hang_up:
+            sock.shutdown(socket.SHUT_WR)
+        return int(sock.makefile("rb").readline().split()[1])
+    finally:
+        sock.close()
 BASE = f"http://127.0.0.1:{PORT}"
 
 
@@ -305,10 +362,28 @@ try:
     check("e2e: oversized body refused (413)", conn.getresponse().status == 413)
     conn.close()
 
+    check("e2e: two Content-Length headers refused (400)", raw_status(["Content-Length: 2", "Content-Length: 2"], b"{}") == 400)
+    check("e2e: a non-numeric Content-Length refused (400)", raw_status(["Content-Length: abc"]) == 400)
+    check("e2e: a body that never arrives times out (408)", raw_status(["Content-Length: 50"], b"{}") == 408)
+    before = len(state["seen"])
+    check("e2e: a body cut short of its Content-Length refused (400)", raw_status(["Content-Length: 50"], b"{}", hang_up=True) == 400)
+    check("e2e: nothing forwarded for a short body", len(state["seen"]) == before)
+
+    # A stream Flare cuts mid-answer: the caller gets what came, then an error event, not a clean end.
+    status, data = call("POST", "/v1/chat/completions", {"model": ALIAS, "stream": True, "cut": True})
+    check("e2e: a cut stream keeps what arrived", status == 200 and b'"partial": true' in data)
+    check("e2e: a cut stream ends with an error event", b"upstream failed mid-stream" in data and b"[DONE]" not in data)
+
+    # No verdict cache: every request asks :8000 what it serves, so a switch away from DUO is
+    # refused on the very next request.
+    gets = state["models_gets"]
+    call("POST", "/v1/chat/completions", {"model": ALIAS})
+    call("POST", "/v1/chat/completions", {"model": ALIAS})
+    check("e2e: each request checks :8000 afresh", state["models_gets"] == gets + 2)
     state["serving"] = "glm-5.3-flash-hyperflare-tp2-v18"
     before = len(state["seen"])
     status, data = call("POST", "/v1/chat/completions", {"model": ALIAS})
-    check("e2e: 503 when :8000 serves another model", status == 503 and b"glm-5.3-flash-hyperflare-tp2-v18" in data)
+    check("e2e: 503 on the first request after :8000 switches away", status == 503 and b"glm-5.3-flash-hyperflare-tp2-v18" in data)
     check("e2e: nothing forwarded on 503", len(state["seen"]) == before)
     status, _ = call("GET", "/v1/models")
     check("e2e: /v1/models is a 503 too", status == 503)

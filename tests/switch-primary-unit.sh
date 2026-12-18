@@ -245,7 +245,7 @@ check "duo and duo-warmind share one container, apart from every other primary's
 check "every primary has a container, and only the DUO pair shares one" \
   '[ "$(for p in "${PRIMARIES[@]}"; do c="$(container_of_primary "$p")"; echo "${c:-MISSING:$p}"; done | sort | uniq -d)" = "$DUO_CONTAINER" ]'
 check "the DUO container reads as duo" '[ "$(primary_of_container "$DUO_CONTAINER")" = duo ]'
-check "the DUO primaries run the DUO switch (absent until the 2.60 bpw DUO is pinned)" \
+check "the DUO primaries run the DUO switch" \
   '[ "$DUO_SWITCH" = "$ROOT/scripts/inference/deepseek/ds41-1214-duo/switch-ds41-1214-duo.sh" ]'
 check "warmind-duo-proxy serves duo-warmind on :8002 in front of duo on :8000" \
   '( nix="$ROOT/machines/desktop/warmind-duo-proxy.nix"
@@ -326,7 +326,7 @@ printf '#!/usr/bin/env bash\necho "duo-switch PCIE=${PCIE_PERF_CHECK-unset} KNOB
   >"$dispatch_dir/duo-switch"
 DUO_SWITCH="$dispatch_dir/duo-switch"
 check "a DUO profile without its switcher fails preflight, naming why" \
-  '! preflight_primary duo 2>/dev/null && [[ "$(preflight_primary duo-warmind 2>&1)" == *"not pinned yet"* ]]'
+  '! preflight_primary duo 2>/dev/null && [[ "$(preflight_primary duo-warmind 2>&1)" == *"has no switcher"* ]]'
 chmod +x "$dispatch_dir/duo-switch"
 check "a DUO profile with its switcher passes preflight here (its transaction preflights itself)" \
   'preflight_primary duo && preflight_primary duo-warmind'

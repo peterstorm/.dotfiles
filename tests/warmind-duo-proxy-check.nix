@@ -8,6 +8,5 @@ pkgs.runCommand "warmind-duo-proxy-check" { nativeBuildInputs = [ pkgs.python3 ]
   cp ${../scripts/inference/deepseek/ds41-1214-duo/warmind_duo_proxy.py} \
     tree/scripts/inference/deepseek/ds41-1214-duo/warmind_duo_proxy.py
   python3 -I tree/tests/warmind-duo-proxy-unit.py
-  python3 -I tree/scripts/inference/deepseek/ds41-1214-duo/warmind_duo_proxy.py --self-test
   touch $out
 ''

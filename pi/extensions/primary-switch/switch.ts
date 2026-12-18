@@ -42,19 +42,22 @@ export const PROVIDER_OF: Readonly<Record<Primary, string>> = Object.freeze({
 // --- the DUO pair ------------------------------------------------------------------
 // One container serves stock (duo, :8000) and WARMIND (duo-warmind, :8002) at once, so moving
 // between them changes only the client. Desktop cannot toggle it (switch-primary.sh refuses):
-// which of the two a client uses is the client's state. So Pi resolves toggle from its session.
+// which of the two a client uses is the client's state. So Pi resolves toggle from its session,
+// while the DUO container serves.
 
-export type DuoPrimary = "duo" | "duo-warmind";
-
-/** Their served ids: switch-primary.sh's served_of_primary, held equal by switch.test.ts. */
-export const DUO_SERVED: Readonly<Record<DuoPrimary, string>> = Object.freeze({
+/** The pair and their served ids (switch-primary.sh's served_of_primary, held equal by switch.test.ts). */
+export const DUO_SERVED = Object.freeze({
 	duo: "deepseek-v4.1-flash-1214-duo-tp2",
 	"duo-warmind": "warmind-1214-duo-tp2",
-});
+} as const satisfies Partial<Record<Primary, string>>);
+
+export type DuoPrimary = keyof typeof DUO_SERVED;
+
+const DUO_PRIMARIES = Object.keys(DUO_SERVED) as readonly DuoPrimary[];
 
 const DUO_COUNTERPART: Readonly<Record<DuoPrimary, DuoPrimary>> = Object.freeze({ duo: "duo-warmind", "duo-warmind": "duo" });
 
-const isDuo = (primary: Primary): primary is DuoPrimary => primary === "duo" || primary === "duo-warmind";
+const isDuo = (primary: Primary): primary is DuoPrimary => (DUO_PRIMARIES as readonly string[]).includes(primary);
 
 /** A model as the session names it. */
 export type SessionModel = Readonly<{ provider: string; id: string }>;
@@ -62,14 +65,16 @@ export type SessionModel = Readonly<{ provider: string; id: string }>;
 /** Which DUO model a session uses, from its provider and id; undefined for any other model. */
 export function duoPrimaryOf(model: SessionModel | undefined): DuoPrimary | undefined {
 	if (model === undefined) return undefined;
-	return (["duo", "duo-warmind"] as const).find(
-		(primary) => model.provider === PROVIDER_OF[primary] && model.id === DUO_SERVED[primary],
-	);
+	return DUO_PRIMARIES.find((primary) => model.provider === PROVIDER_OF[primary] && model.id === DUO_SERVED[primary]);
 }
 
-/** Toggle from a session on a DUO model names the other one; every other request is the script's. */
-export const resolveRequest = (request: SwitchRequest, sessionDuo: DuoPrimary | undefined): SwitchRequest =>
-	request === "toggle" && sessionDuo !== undefined ? DUO_COUNTERPART[sessionDuo] : request;
+/**
+ * Toggle for a session on a DUO model, given what status says serves: the other DUO model while
+ * the DUO container serves; otherwise plain toggle, the script's to decide (a stale DUO session
+ * must not start the DUO container by toggling).
+ */
+export const resolveToggle = (sessionDuo: DuoPrimary, active: ServedPrimary | undefined): SwitchRequest =>
+	active !== undefined && isDuo(active.primary) ? DUO_COUNTERPART[sessionDuo] : "toggle";
 
 /** A primary with the id it is served under. */
 export type ServedPrimary = Readonly<{ primary: Primary; servedId: string }>;
@@ -84,7 +89,7 @@ export const statusTarget = (active: ServedPrimary, sessionDuo: DuoPrimary | und
 const isPrimary = (word: string): word is Primary => (PRIMARIES as readonly string[]).includes(word);
 
 const REQUEST_HELP: Readonly<Record<SwitchRequest, string>> = {
-	toggle: "stock <-> uncensored on the engine that serves: GLM <-> uncensored, deepseek-1214 <-> WARMIND, duo <-> duo-warmind (none on deepseek)",
+	toggle: "stock <-> uncensored on the engine that serves: GLM <-> uncensored, deepseek-1214 <-> WARMIND (none on deepseek); duo <-> duo-warmind only from a session on a DUO model, while DUO serves",
 	glm: "GLM-5.3 Flash v18 on Hyperflare (upstream v0.7.2, pipelined prefill, NVFP4 MTP draft)",
 	uncensored: "GLM-5.3 Flash uncensored v18 on Hyperflare (dealignai's UNCENSORED build in v16's storage)",
 	deepseek: "DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare (8 slots, 400K context cap)",
@@ -214,6 +219,13 @@ export async function waitUntilServed(
 	}
 }
 
+/** A run that did not finish cleanly, as the switch's failure; undefined for a clean run. */
+function scriptFailure(run: ScriptRun): SwitchOutcome | undefined {
+	if (!run.killed && run.code === 0) return undefined;
+	const why = run.killed ? "switch-primary.sh was stopped (timeout)" : `switch-primary.sh exited ${run.code}`;
+	return { kind: "failed", stage: "script", message: `${why}:\n${failureTail(run.stdout, run.stderr)}` };
+}
+
 export async function runPrimarySwitch(
 	request: SwitchRequest,
 	ports: SwitchPorts,
@@ -221,13 +233,19 @@ export async function runPrimarySwitch(
 ): Promise<SwitchOutcome> {
 	try {
 		const sessionDuo = duoPrimaryOf(ports.sessionModel());
-		const word = resolveRequest(request, sessionDuo);
+		let word: SwitchRequest = request;
+		if (request === "toggle" && sessionDuo !== undefined) {
+			// Only status knows whether the DUO container still serves this session's model.
+			ports.progress("reading primary status");
+			const status = await ports.runScript("status");
+			const failed = scriptFailure(status);
+			if (failed !== undefined) return failed;
+			word = resolveToggle(sessionDuo, parseStatusActive(status.stdout));
+		}
 		ports.progress(word === "status" ? "reading primary status" : `switching primary (${word})`);
 		const run = await ports.runScript(word);
-		if (run.killed || run.code !== 0) {
-			const why = run.killed ? "switch-primary.sh was stopped (timeout)" : `switch-primary.sh exited ${run.code}`;
-			return { kind: "failed", stage: "script", message: `${why}:\n${failureTail(run.stdout, run.stderr)}` };
-		}
+		const failed = scriptFailure(run);
+		if (failed !== undefined) return failed;
 		if (word === "status") {
 			const active = parseStatusActive(run.stdout);
 			// The script prints `active:     none` when nothing serves; any other unparseable

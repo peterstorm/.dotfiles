@@ -12,7 +12,6 @@ import {
 	contextWindowK,
 	describeArtexSync,
 	type Engine,
-	isRecord,
 	ENGINE_LANES,
 	ENGINE_OF,
 	MANAGED_PROFILE,
@@ -27,6 +26,7 @@ import {
 } from "./artex";
 import { profileBody } from "./artex-http";
 import { desktopRow, type FakeRow, type FakeSettings, fakeArtex, fakeArtexPort } from "./artex.testkit";
+import { catalogModels } from "./catalog.testkit";
 import { PRIMARIES, PROVIDER_OF, type Primary } from "./switch";
 
 const REPO = join(import.meta.dir, "../../..");
@@ -35,21 +35,13 @@ const BASE = "http://192.168.0.80:8000/v1";
 /** A profile id as the parser mints it. */
 const pid = (id: number): ProfileId => id as ProfileId;
 
-/** Pi's catalog entries under one provider: id -> contextWindow, parsed, never cast. */
-function catalogWindows(providerName: string): ReadonlyMap<string, number> {
-	const root: unknown = JSON.parse(read("pi/models.json"));
-	const providers = isRecord(root) ? root.providers : undefined;
-	const provider = isRecord(providers) ? providers[providerName] : undefined;
-	const models: unknown = isRecord(provider) ? provider.models : undefined;
-	const entries = Array.isArray(models)
-		? models.flatMap((model: unknown) =>
-				isRecord(model) && typeof model.id === "string" && typeof model.contextWindow === "number"
-					? [[model.id, model.contextWindow] as const]
-					: [],
-			)
-		: [];
-	return new Map(entries);
-}
+/** Pi's catalog entries under one provider: id -> contextWindow. */
+const catalogWindows = (providerName: string): ReadonlyMap<string, number> =>
+	new Map(
+		catalogModels(providerName).flatMap((model) =>
+			typeof model.id === "string" && typeof model.contextWindow === "number" ? [[model.id, model.contextWindow] as const] : [],
+		),
+	);
 
 const SERVED: Readonly<Record<Primary, string>> = {
 	glm: "glm-5.3-flash-hyperflare-tp2-v18",

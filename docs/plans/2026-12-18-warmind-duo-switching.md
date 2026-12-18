@@ -48,13 +48,16 @@ Each port lists one id, so that invariant holds unchanged.
 
 1. **503 unless :8000 is DUO.** Upstream forwards to whatever serves: after `/switch glm` its port
    would answer from GLM, unsteered, as "WARMIND". Ours checks `GET /v1/models` with the caller's
-   own key (positive verdict cached 5 s per key hash); 401/403 pass through.
+   own key on every request (no cache: a cached verdict outlived a switch, review 2026-12-18);
+   401/403 pass through.
 2. **400 on a body it cannot steer.** Upstream forwards it unchanged: a silent *stock* answer.
 3. **Port 8002, all interfaces.** 8001 is Muse's; ARTEX (homelab k3s) and Pi reach the desktop over
    the LAN. ARTEX's pod has no NetworkPolicy and `192.168.0.0/24` is in its NO_PROXY, so only the
    desktop firewall needed the port.
 4. **Its own model id.** `/v1/models` on :8002 lists `warmind-1214-duo-tp2`; requests naming it are
    rewritten to the served id.
+5. **A stream cut upstream says so.** It is logged, and the stream ends with an SSE error event,
+   so a truncated answer is not mistaken for a complete one.
 
 Not `serve/warmind_gateway.py`: 2,350 lines plus aiohttp; its `warmind-auto` mode runs a second
 judge request on the GPU and inserts escalation markers into the output. Revisit if "WARMIND only
@@ -66,14 +69,16 @@ when stock refuses" is ever wanted.
 container already serves is a no-op, so moving between them touches nothing on desktop; only the
 client moves (Pi's model, ARTEX's `desktop-primary` profile, whose `base_url` comes from the
 primary's provider: `desktop-vllm` :8000 or `desktop-warmind` :8002). Desktop cannot know which of
-the two a client uses, so the script refuses `toggle` on DUO and Pi's `/switch` resolves it from
-the session's model (`resolveRequest`). `status` checks ARTEX against the session's DUO model.
+the two a client uses, so the script refuses `toggle` on DUO. Pi's `/switch` resolves it for a
+session on a DUO model: it runs `status` first and names the other DUO model only while the DUO
+container serves; a stale DUO session gets plain toggle, so toggling never starts DUO
+(`resolveToggle`). `status` checks ARTEX against the session's DUO model.
 Both share the container's 8 Flare slots (`ENGINE_OF` → `flare`).
 
 ## Steps
 
-1. ✅ **Proxy** + `tests/warmind-duo-proxy-unit.py` (62 checks: pure core table and randomized
-   tests, end-to-end against a mock Flare) and flake check `warmind-duo-proxy`.
+1. ✅ **Proxy** + `tests/warmind-duo-proxy-unit.py` (pure core by table and randomized tests,
+   end to end against a mock Flare) and flake check `warmind-duo-proxy`.
 2. ✅ **NixOS** — `machines/desktop/warmind-duo-proxy.nix`: `warmind-duo-proxy.service`,
    `DynamicUser`, full hardening, `Restart=always`, always up (it 503s until DUO serves); 8002 in
    `allowedTCPPorts`; not in `VLLM_METRICS_URLS` (`/metrics` passes through: double count).
@@ -83,10 +88,10 @@ Both share the container's 8 Flare slots (`ENGINE_OF` → `flare`).
 3. ✅ **Primaries** — `switch-primary.sh` (`duo`, `duo-warmind`, `container_of_primary`,
    `port_of_primary`, `provider_of_primary`, DUO preflight that refuses before anything stops while
    the DUO switcher is absent), catalog entry `ds41-1214-flash-duo-tp2`,
-   `tests/switch-primary-unit.sh` (9,438 checks, incl. the proxy's ids and port agreeing with the
-   script). Pi: `switch.ts` (`PROVIDER_OF`, `DUO_SERVED`, report on any port, toggle/status
-   resolution, per-provider probe and select), `artex-http.ts` (the primary's own provider's
-   baseUrl and key), `artex.ts` (`ENGINE_OF`), tests (426 pass).
+   `tests/switch-primary-unit.sh` (incl. the proxy's ids and port agreeing with the script). Pi:
+   `switch.ts` (`PROVIDER_OF`, `DUO_SERVED`, report on any port, toggle/status resolution,
+   per-provider probe and select), `artex-http.ts` (the primary's own provider's baseUrl and
+   key), `artex.ts` (`ENGINE_OF`), the `primary-switch` tests. All pass as of 2026-12-18.
 4. ✅ **Pi catalog** — `desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2`, provider `desktop-warmind`
    (`http://192.168.0.80:8002/v1`, same key) with `warmind-1214-duo-tp2`; `desktop-warmind/*` is in
    routing's `local` class (a WARMIND session's children inherit it).
