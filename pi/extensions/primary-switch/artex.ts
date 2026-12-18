@@ -24,6 +24,9 @@ export const ENGINE_OF: Readonly<Record<Primary, Engine>> = Object.freeze({
 	deepseek: "flare",
 	"deepseek-1214": "ds4-native",
 	warmind: "ds4-native",
+	// One Flare container for both: its 8 slots are shared by whoever uses either model.
+	duo: "flare",
+	"duo-warmind": "flare",
 });
 
 /**

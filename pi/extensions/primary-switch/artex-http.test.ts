@@ -210,6 +210,30 @@ describe("syncing over HTTP", () => {
 		});
 		expect(fake.writes).toEqual([]);
 	});
+
+	it("points ARTEX at the proxy for duo-warmind, from desktop-warmind's own catalog entry and key", async () => {
+		const warmindBase = "http://192.168.0.80:8002/v1";
+		const keyed: string[] = [];
+		const sync = await syncArtexToPrimary("duo-warmind", "warmind-1214-duo-tp2", "apply", {
+			registry: {
+				find: (provider, id) =>
+					provider === "desktop-warmind" && id === "warmind-1214-duo-tp2" ? { baseUrl: warmindBase, contextWindow: 400_000 } : undefined,
+				getApiKeyForProvider: async (provider) => {
+					keyed.push(provider);
+					return "warmind-key";
+				},
+			},
+			credentialsPath: goodCredentials(),
+		});
+		expect(sync).toMatchObject({ kind: "synced", target: { model: "warmind-1214-duo-tp2", baseUrl: warmindBase, shape: { workers: 3, tasks: 2 } } });
+		expect(fake.rows().find((row) => row.name === MANAGED_PROFILE)).toMatchObject({
+			model: "warmind-1214-duo-tp2",
+			base_url: warmindBase,
+			api_key: "warmind-key",
+			is_default: true,
+		});
+		expect(keyed).toEqual(["desktop-warmind"]);
+	});
 });
 
 describe("the HTTP port's timeout", () => {

@@ -20,8 +20,10 @@ check() {
   fi
 }
 
-PRIMARIES=(glm uncensored deepseek deepseek-1214 warmind)
-PRIMARY_RE='(glm|uncensored|deepseek|deepseek-1214|warmind)'
+PRIMARIES=(glm uncensored deepseek deepseek-1214 warmind duo duo-warmind)
+PRIMARY_RE='(glm|uncensored|deepseek|deepseek-1214|warmind|duo|duo-warmind)'
+# The DUO pair: one container serving stock (:8000) and WARMIND (:8002) at once.
+is_duo() { [ "$1" = duo ] || [ "$1" = duo-warmind ]; }
 # Retired names, no longer primaries: the GLM-5.3 full primaries (2026-12-08, with their model
 # stores) and the 1017 primaries (2026-12-16: TrellisMX's `trellis`, whose 1214 successor is now
 # `deepseek`). `warmind` retired with 1017 and came back on 2026-12-17 as WARMIND-1214, so it is a
@@ -35,7 +37,7 @@ LASTS=("${PRIMARIES[@]}" "${RETIRED[@]}" none "")
 engine() {
   case "$1" in
     glm | uncensored) echo hyperflare ;;
-    deepseek) echo flare ;;
+    deepseek | duo | duo-warmind) echo flare ;;
     deepseek-1214 | warmind) echo ds4-native ;;
     *) echo none ;;
   esac
@@ -44,25 +46,28 @@ engine() {
 model() {
   case "$1" in
     glm | uncensored) echo glm-5.3-flash ;;
-    deepseek | deepseek-1214 | warmind) echo ds41-1214 ;;
+    deepseek | deepseek-1214 | warmind | duo | duo-warmind) echo ds41-1214 ;;
     *) echo none ;;
   esac
 }
 # Whether a primary is its model's stock release or a dealigned build (dealignai's GLM, jcartu's
-# WARMIND).
+# WARMIND, by weights or by steering).
 alignment() {
   case "$1" in
-    glm | deepseek | deepseek-1214) echo stock ;;
-    uncensored | warmind) echo uncensored ;;
+    glm | deepseek | deepseek-1214 | duo) echo stock ;;
+    uncensored | warmind | duo-warmind) echo uncensored ;;
     *) echo none ;;
   esac
 }
-# Whether another primary serves the same model release on the same engine with the other
-# alignment: only then can toggle go anywhere. deepseek-1214 and warmind are 1214 on ds4-native,
-# stock and abliterated; `deepseek` is stock 1214 alone on Flare, so it has no partner.
+# Whether another primary, in another container, serves the same model release on the same engine
+# with the other alignment: only then can toggle go anywhere. deepseek-1214 and warmind are 1214 on
+# ds4-native, stock and abliterated; `deepseek` is stock 1214 alone on Flare. The DUO pair is both
+# alignments in one container: nothing to toggle on desktop (primary_decide refuses it).
 has_pair() {
   local q
+  is_duo "$1" && return 1
   for q in "${PRIMARIES[@]}"; do
+    is_duo "$q" && continue
     [ "$q" != "$1" ] && [ "$(engine "$q")" = "$(engine "$1")" ] && [ "$(model "$q")" = "$(model "$1")" ] &&
       [ "$(alignment "$q")" != "$(alignment "$1")" ] && return 0
   done
@@ -84,13 +89,23 @@ for request in "${REQUESTS[@]}"; do
       fi
       if [[ "$active" =~ ^${PRIMARY_RE}$ ]] || [ "$active" = none ]; then
         case "$request" in
-          glm | uncensored | deepseek | deepseek-1214 | warmind)
+          glm | uncensored | deepseek | deepseek-1214 | warmind | duo | duo-warmind)
             # An explicit request lands on exactly that primary.
             check "explicit: $ctx" '[ "$d" = "noop:$request" ] || [ "$d" = "start:$request" ]'
             check "noop iff already: $ctx" '[ "$active" != "$request" ] || [ "$d" = "noop:$request" ]'
+            # Either DUO primary while the DUO container serves: already served, nothing to start.
+            if is_duo "$active" && is_duo "$request"; then
+              check "the DUO pair never starts the other: $ctx" '[ "$d" = "noop:$request" ]'
+            elif [ "$active" != "$request" ]; then
+              check "another container starts: $ctx" '[ "$d" = "start:$request" ]'
+            fi
             ;;
           toggle)
-            if [ "$active" != none ] && has_pair "$active"; then
+            if is_duo "$active"; then
+              # Which DUO model a client uses is the client's state: desktop refuses, naming both.
+              check "toggle on DUO is refused, naming the pair: $ctx" \
+                '[[ "$d" == error:* ]] && [[ "$d" == *"name duo or duo-warmind" ]]'
+            elif [ "$active" != none ] && has_pair "$active"; then
               # Toggle stays on the engine that serves and flips stock <-> uncensored: the counterpart.
               check "toggle stays on its engine: $ctx" \
                 '[[ "$d" == start:* ]] && [ "$(engine "${d#start:}")" = "$(engine "$active")" ]'
@@ -170,10 +185,15 @@ rm -rf "$guard_bin"
 # through parseSwitchReport; these pin the shell side.
 for primary in "${PRIMARIES[@]}"; do
   served="$(served_of_primary "$primary")"
+  # duo-warmind is the proxy's port under Pi's desktop-warmind provider; every other primary :8000.
+  # shellcheck disable=SC2034 # read by the check() eval strings below
+  if [ "$primary" = duo-warmind ]; then port=8002 provider=desktop-warmind; else port=8000 provider=desktop-vllm; fi
   check "report $primary" \
-    '[ "$(report "$primary")" = "PRIMARY: $primary ($served on :8000)"$'"'"'\n'"'"'"pi:      pi --model desktop-vllm/$served" ]'
+    '[ "$(report "$primary")" = "PRIMARY: $primary ($served on :$port)"$'"'"'\n'"'"'"pi:      pi --model $provider/$served" ]'
   check "report $primary noop" '[ "$(report "$primary" noop | tail -1)" = "(already the primary; nothing to do)" ]'
 done
+check "report duo-warmind, exactly" \
+  '[ "$(report duo-warmind)" = "PRIMARY: duo-warmind (warmind-1214-duo-tp2 on :8002)"$'"'"'\n'"'"'"pi:      pi --model desktop-warmind/warmind-1214-duo-tp2" ]'
 check "report refuses an unknown primary" '! report qwen >/dev/null 2>&1'
 check "report refuses a retired primary" '! report trellis >/dev/null 2>&1'
 
@@ -218,6 +238,23 @@ check "the deepseek-1214 and warmind containers and ids are the 1214 launcher's"
 check "the ds4-native primaries serve no Hyperflare variant" '[ -z "$(variant_of_primary deepseek-1214)$(variant_of_primary warmind)" ]'
 check "deepseek, deepseek-1214 and warmind are separate containers" \
   '[ "$(printf "%s\n" "$DEEPSEEK_CONTAINER" "$DS41_1214_CONTAINER" "$WARMIND_CONTAINER" | sort -u | wc -l)" = 3 ]'
+# The DUO pair: one container, two ids, two ports; the proxy that serves the second must agree.
+check "duo and duo-warmind share one container, apart from every other primary's" \
+  '[ "$(container_of_primary duo)" = "$DUO_CONTAINER" ] && [ "$(container_of_primary duo-warmind)" = "$DUO_CONTAINER" ] &&
+   for p in glm uncensored deepseek deepseek-1214 warmind; do [ "$(container_of_primary "$p")" != "$DUO_CONTAINER" ] || exit 1; done'
+check "every primary has a container, and only the DUO pair shares one" \
+  '[ "$(for p in "${PRIMARIES[@]}"; do c="$(container_of_primary "$p")"; echo "${c:-MISSING:$p}"; done | sort | uniq -d)" = "$DUO_CONTAINER" ]'
+check "the DUO container reads as duo" '[ "$(primary_of_container "$DUO_CONTAINER")" = duo ]'
+check "the DUO primaries run the DUO switch (absent until the 2.60 bpw DUO is pinned)" \
+  '[ "$DUO_SWITCH" = "$ROOT/scripts/inference/deepseek/ds41-1214-duo/switch-ds41-1214-duo.sh" ]'
+check "warmind-duo-proxy serves duo-warmind on :8002 in front of duo on :8000" \
+  '( nix="$ROOT/machines/desktop/warmind-duo-proxy.nix"
+     grep -Fq "\"--listen 0.0.0.0:$(port_of_primary duo-warmind)\"" "$nix" &&
+     grep -Fq "\"--upstream 127.0.0.1:$(port_of_primary duo)\"" "$nix" &&
+     grep -Fq "\"--served-id $(served_of_primary duo)\"" "$nix" &&
+     grep -Fq "\"--alias $(served_of_primary duo-warmind)\"" "$nix" )'
+check "the desktop firewall opens the proxy port" \
+  'grep -Eq "allowedTCPPorts = \[[^]]*\b$(port_of_primary duo-warmind)\b" "$ROOT/machines/desktop/default.nix"'
 check "every primary is a catalog profile" \
   '( source "$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
      for c in "${PRIMARY_CONTAINERS[@]}"; do
@@ -284,6 +321,24 @@ check "an inherited VARIANT cannot pick the profile" \
 check "an inherited PREFILL or PCIE_PERF_CHECK cannot pick the core" \
   '[ "$(PREFILL=rowshard PCIE_PERF_CHECK=enforce start_primary uncensored)" = "glm-switch VARIANT=uncensored PREFILL=pipelined PCIE=bypass WEIGHTS=unset start" ]'
 check "stop none does nothing" '[ -z "$(stop_primary none)" ]'
+# DUO: one switcher for both, at the same cleared knobs and PCIe bypass as deepseek.
+printf '#!/usr/bin/env bash\necho "duo-switch PCIE=${PCIE_PERF_CHECK-unset} KNOBS=${MAX_CONCURRENCY-}${EMBEDDING_TABLES-}${ROW_CACHE-}${PREFIX_CACHE-}${SCHEDULER-}${TRELLISMX_ROOT-}${TRELLISMX_PROFILE-} $*"\n' \
+  >"$dispatch_dir/duo-switch"
+DUO_SWITCH="$dispatch_dir/duo-switch"
+check "a DUO profile without its switcher fails preflight, naming why" \
+  '! preflight_primary duo 2>/dev/null && [[ "$(preflight_primary duo-warmind 2>&1)" == *"not pinned yet"* ]]'
+chmod +x "$dispatch_dir/duo-switch"
+check "a DUO profile with its switcher passes preflight here (its transaction preflights itself)" \
+  'preflight_primary duo && preflight_primary duo-warmind'
+for p in duo duo-warmind; do
+  check "start $p runs the DUO switcher at the launcher's defaults with the PCIe bypass" \
+    '[ "$(start_primary "$p")" = "duo-switch PCIE=bypass KNOBS= start" ]'
+  check "stop $p stops the one DUO container" '[ "$(stop_primary "$p")" = "duo-switch PCIE=bypass KNOBS= stop" ]'
+  check "no inherited TrellisMX knob reaches the DUO launcher ($p)" \
+    '[ "$(MAX_CONCURRENCY=16 SCHEDULER=throughput TRELLISMX_PROFILE=1214 PCIE_PERF_CHECK=enforce start_primary "$p")" = "duo-switch PCIE=bypass KNOBS= start" ]'
+done
+check "deepseek and DUO never stand in for each other" \
+  '[[ "$(start_primary deepseek)$(stop_primary deepseek)" != *duo-switch* ]] && [[ "$(start_primary duo)$(stop_primary duo-warmind)" != *deepseek-switch* ]]'
 # The dispatcher has no hidden route to a retired launcher: it launches and stops nothing.
 for p in "${RETIRED[@]}"; do
   check "a retired primary ($p) launches and stops nothing" '[ -z "$(start_primary "$p")" ] && [ -z "$(stop_primary "$p")" ]'
@@ -308,7 +363,7 @@ unset -f nvidia-smi
 DS41_1017_CONTAINER=ds41-1017-native
 TRELLISMX_1017_CONTAINER=ds41-flash-trellismx-tp2
 INFERENCE_PROFILE_CONTAINERS=(qwen38-27b-bf16 "$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DS41_1017_CONTAINER"
-  "$TRELLISMX_1017_CONTAINER" "$DS41_1214_CONTAINER" "$WARMIND_CONTAINER" "$DEEPSEEK_CONTAINER")
+  "$TRELLISMX_1017_CONTAINER" "$DS41_1214_CONTAINER" "$WARMIND_CONTAINER" "$DEEPSEEK_CONTAINER" "$DUO_CONTAINER")
 declare -A running=() label=() finished=()
 inference_container_running() { [ "${running[$1]:-1}" = 0 ]; }
 container_label() { printf '%s' "${label[$1]:-}"; }
@@ -339,6 +394,12 @@ state; running[$DS41_1017_CONTAINER]=0; label[$DS41_1017_CONTAINER]=deepseek-v4.
 check "a retired 1017 native container on the GPUs is foreign" '[ "$(read_active)" = "other:$DS41_1017_CONTAINER" ]'
 state; running[$TRELLISMX_1017_CONTAINER]=0
 check "the retired 1017 TrellisMX container on the GPUs is foreign" '[ "$(read_active)" = "other:$TRELLISMX_1017_CONTAINER" ]'
+state; running[$DUO_CONTAINER]=0
+check "active duo (the DUO container, which serves duo-warmind too)" '[ "$(read_active)" = duo ]'
+state; running[$DUO_CONTAINER]=0; running[$DEEPSEEK_CONTAINER]=0
+check "DUO and deepseek up" '[ "$(read_active)" = multiple ]'
+state; finished[$DUO_CONTAINER]=2026-12-20T10:00:00Z; finished[$DEEPSEEK_CONTAINER]=2026-12-20T09:00:00Z
+check "the DUO container stopped last reads as duo" '[ "$(read_last)" = duo ]'
 state
 check "nothing running" '[ "$(read_active)" = none ]'
 state; finished[$DS41_1214_CONTAINER]=2026-12-16T12:00:00Z; finished[$DEEPSEEK_CONTAINER]=2026-12-16T11:00:00Z
@@ -410,6 +471,17 @@ run_switch uncensored deepseek-1214
 check "to uncensored: its switcher does gate and rollback" '[ "$switch_rc" = 0 ] && [ "$calls" = "start:uncensored report:uncensored" ]'
 run_switch uncensored glm
 check "glm to uncensored stays inside the Hyperflare switcher" '[ "$switch_rc" = 0 ] && [ "$calls" = "start:uncensored report:uncensored" ]'
+run_switch duo glm
+check "to duo: preflight, then its own switcher does gate and rollback" \
+  '[ "$switch_rc" = 0 ] && [ "$calls" = "preflight:duo start:duo report:duo" ]'
+run_switch duo-warmind deepseek
+check "to duo-warmind from another container: the same DUO transaction, reported as duo-warmind" \
+  '[ "$switch_rc" = 0 ] && [ "$calls" = "preflight:duo-warmind start:duo-warmind report:duo-warmind" ]'
+PREFLIGHT_RC=1 run_switch duo deepseek
+check "an unpinned DUO stops nothing: deepseek keeps serving" \
+  '[ "$switch_rc" = 1 ] && [ "$calls" = "preflight:duo" ] && [[ "$switch_out" == *"duo fails its preflight; deepseek keeps serving"* ]]'
+FAIL_STARTS="duo" run_switch duo glm
+check "a failed DUO switch fails without a report" '[ "$switch_rc" = 1 ] && [ "$calls" = "preflight:duo start:duo" ]'
 REPORT_RC=1
 report() { echo "report:$1" >>"$log_file"; return "${REPORT_RC:-0}"; }
 run_switch glm deepseek
@@ -485,6 +557,25 @@ check "a failed deepseek-1214 start restores warmind" \
   '[ "$request_rc" = 1 ] && [ "$calls" = "preflight:deepseek-1214 idle stop:warmind gpus start:deepseek-1214 gpus start:warmind" ]'
 run deepseek
 check "warmind to deepseek goes straight to the TrellisMX switcher" '[ "$request_rc" = 0 ] && [ "$calls" = "start:deepseek report:deepseek" ]'
+state; running[$DUO_CONTAINER]=0
+run status
+check "status names duo's served id and says toggle is refused on DUO" \
+  '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     duo (deepseek-v4.1-flash-1214-duo-tp2)"* ]] && [[ "$request_out" == *"toggle ->   error:the DUO container serves stock and WARMIND at once"* ]] && [ -z "$calls" ]'
+run duo-warmind
+check "duo-warmind while DUO serves: reported, nothing stopped or started" '[ "$request_rc" = 0 ] && [ "$calls" = "report:duo-warmind" ]'
+run duo
+check "duo while DUO serves: reported, nothing stopped or started" '[ "$request_rc" = 0 ] && [ "$calls" = "report:duo" ]'
+run toggle
+check "toggle on DUO is refused and touches nothing" \
+  '[ "$request_rc" = 1 ] && [ -z "$calls" ] && [[ "$request_out" == *"name duo or duo-warmind"* ]]'
+run deepseek
+check "DUO to deepseek goes straight to the TrellisMX switcher" '[ "$request_rc" = 0 ] && [ "$calls" = "start:deepseek report:deepseek" ]'
+run warmind
+check "DUO to the native warmind: preflight, gate, stop DUO, wait, start" \
+  '[ "$request_rc" = 0 ] && [ "$calls" = "preflight:warmind idle stop:duo gpus start:warmind report:warmind" ]'
+FAIL_STARTS="warmind" run warmind
+check "a failed native start restores DUO" \
+  '[ "$request_rc" = 1 ] && [ "$calls" = "preflight:warmind idle stop:duo gpus start:warmind gpus start:duo" ]'
 state; running[$GLM_CONTAINER]=0
 for retired in glm-native trellis; do
   run "$retired"

@@ -27,7 +27,7 @@ import {
 } from "./artex";
 import { profileBody } from "./artex-http";
 import { desktopRow, type FakeRow, type FakeSettings, fakeArtex, fakeArtexPort } from "./artex.testkit";
-import { PRIMARIES, PRIMARY_PROVIDER, type Primary } from "./switch";
+import { PRIMARIES, PROVIDER_OF, type Primary } from "./switch";
 
 const REPO = join(import.meta.dir, "../../..");
 const read = (path: string): string => readFileSync(join(REPO, path), "utf8");
@@ -35,11 +35,11 @@ const BASE = "http://192.168.0.80:8000/v1";
 /** A profile id as the parser mints it. */
 const pid = (id: number): ProfileId => id as ProfileId;
 
-/** Pi's catalog entries under the primaries' provider: id -> contextWindow, parsed, never cast. */
-function catalogWindows(): ReadonlyMap<string, number> {
+/** Pi's catalog entries under one provider: id -> contextWindow, parsed, never cast. */
+function catalogWindows(providerName: string): ReadonlyMap<string, number> {
 	const root: unknown = JSON.parse(read("pi/models.json"));
 	const providers = isRecord(root) ? root.providers : undefined;
-	const provider = isRecord(providers) ? providers[PRIMARY_PROVIDER] : undefined;
+	const provider = isRecord(providers) ? providers[providerName] : undefined;
 	const models: unknown = isRecord(provider) ? provider.models : undefined;
 	const entries = Array.isArray(models)
 		? models.flatMap((model: unknown) =>
@@ -57,10 +57,15 @@ const SERVED: Readonly<Record<Primary, string>> = {
 	deepseek: "deepseek-v4.1-flash-1214-trellismx-tp2",
 	"deepseek-1214": "deepseek-v4.1-flash-1214-native",
 	warmind: "warmind-1214-native",
+	duo: "deepseek-v4.1-flash-1214-duo-tp2",
+	"duo-warmind": "warmind-1214-duo-tp2",
 };
 
+/** A primary's catalog window, from its own provider's entries. */
+const windowOf = (primary: Primary): number | undefined => catalogWindows(PROVIDER_OF[primary]).get(SERVED[primary]);
+
 const targetFor = (primary: Primary): ArtexTarget => {
-	const window = catalogWindows().get(SERVED[primary]);
+	const window = windowOf(primary);
 	if (window === undefined) throw new Error(`${SERVED[primary]} missing from pi/models.json`);
 	return artexTarget(primary, { id: SERVED[primary], baseUrl: BASE, contextWindow: window });
 };
@@ -74,6 +79,7 @@ describe("the engines, against their launchers", () => {
 			GLM_SWITCH: "hyperflare",
 			DEEPSEEK_SWITCH: "flare",
 			DS41_1214_RUN: "ds4-native",
+			DUO_SWITCH: "flare",
 		};
 		const fromScript = new Map<string, Engine>();
 		// An arm may continue over lines; its launcher is the last "$NAME" before the arm's `;;`.
@@ -108,7 +114,7 @@ describe("the engines, against their launchers", () => {
 			const { contextWindowK: k } = targetFor(primary);
 			expect(k).toBeGreaterThanOrEqual(32);
 			expect(k).toBeLessThanOrEqual(1000);
-			expect(k * 1000).toBeLessThanOrEqual(catalogWindows().get(SERVED[primary]) ?? 0);
+			expect(k * 1000).toBeLessThanOrEqual(windowOf(primary) ?? 0);
 		}
 		expect(contextWindowK(400_000)).toBe(400);
 		expect(contextWindowK(262_144)).toBe(262);
@@ -163,6 +169,11 @@ describe("the agent shape an engine allows", () => {
 		// What /switch warmind does for ARTEX: the managed profile names WARMIND's served id, so ARTEX
 		// runs WARMIND with no request parameters of its own.
 		expect(targetFor("warmind")).toEqual({ ...targetFor("deepseek-1214"), model: "warmind-1214-native" });
+	});
+
+	it("hands ARTEX either DUO model on the one Flare container's shape: they share its 8 slots", () => {
+		expect(targetFor("duo")).toEqual({ ...targetFor("deepseek"), model: "deepseek-v4.1-flash-1214-duo-tp2" });
+		expect(targetFor("duo-warmind")).toEqual({ ...targetFor("duo"), model: "warmind-1214-duo-tp2" });
 	});
 
 	it("hands ARTEX deepseek's (1214 TrellisMX) 400K catalog cap, not Flare's 1M engine context", () => {

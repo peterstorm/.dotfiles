@@ -13,24 +13,85 @@ import type { ArtexMode, ArtexSync } from "./artex.js";
 
 /** The provider pi/models.json serves the primaries under; the verifier checks routing agrees. */
 export const PRIMARY_PROVIDER = "desktop-vllm";
+/**
+ * The provider of the DUO container's WARMIND model: desktop's warmind-duo-proxy on :8002, which
+ * steers every request (machines/desktop/warmind-duo-proxy.nix). A provider of its own, because
+ * Pi's routing reads exactly one served model per provider (model-routing/served.ts).
+ */
+export const DUO_WARMIND_PROVIDER = "desktop-warmind";
 
 /** The primaries switch-primary.sh can report (it owns which served id each has). */
-export const PRIMARIES = ["glm", "uncensored", "deepseek", "deepseek-1214", "warmind"] as const;
+export const PRIMARIES = ["glm", "uncensored", "deepseek", "deepseek-1214", "warmind", "duo", "duo-warmind"] as const;
 export type Primary = (typeof PRIMARIES)[number];
 
 /** The script's vocabulary (`switch-primary.sh [toggle|PRIMARY|status]`). */
 export const SWITCH_REQUESTS = ["toggle", ...PRIMARIES, "status"] as const;
 export type SwitchRequest = (typeof SWITCH_REQUESTS)[number];
 
+/** The provider each primary is served under: desktop-vllm's :8000 for all but duo-warmind. */
+export const PROVIDER_OF: Readonly<Record<Primary, string>> = Object.freeze({
+	glm: PRIMARY_PROVIDER,
+	uncensored: PRIMARY_PROVIDER,
+	deepseek: PRIMARY_PROVIDER,
+	"deepseek-1214": PRIMARY_PROVIDER,
+	warmind: PRIMARY_PROVIDER,
+	duo: PRIMARY_PROVIDER,
+	"duo-warmind": DUO_WARMIND_PROVIDER,
+});
+
+// --- the DUO pair ------------------------------------------------------------------
+// One container serves stock (duo, :8000) and WARMIND (duo-warmind, :8002) at once, so moving
+// between them changes only the client. Desktop cannot toggle it (switch-primary.sh refuses):
+// which of the two a client uses is the client's state. So Pi resolves toggle from its session.
+
+export type DuoPrimary = "duo" | "duo-warmind";
+
+/** Their served ids: switch-primary.sh's served_of_primary, held equal by switch.test.ts. */
+export const DUO_SERVED: Readonly<Record<DuoPrimary, string>> = Object.freeze({
+	duo: "deepseek-v4.1-flash-1214-duo-tp2",
+	"duo-warmind": "warmind-1214-duo-tp2",
+});
+
+const DUO_COUNTERPART: Readonly<Record<DuoPrimary, DuoPrimary>> = Object.freeze({ duo: "duo-warmind", "duo-warmind": "duo" });
+
+const isDuo = (primary: Primary): primary is DuoPrimary => primary === "duo" || primary === "duo-warmind";
+
+/** A model as the session names it. */
+export type SessionModel = Readonly<{ provider: string; id: string }>;
+
+/** Which DUO model a session uses, from its provider and id; undefined for any other model. */
+export function duoPrimaryOf(model: SessionModel | undefined): DuoPrimary | undefined {
+	if (model === undefined) return undefined;
+	return (["duo", "duo-warmind"] as const).find(
+		(primary) => model.provider === PROVIDER_OF[primary] && model.id === DUO_SERVED[primary],
+	);
+}
+
+/** Toggle from a session on a DUO model names the other one; every other request is the script's. */
+export const resolveRequest = (request: SwitchRequest, sessionDuo: DuoPrimary | undefined): SwitchRequest =>
+	request === "toggle" && sessionDuo !== undefined ? DUO_COUNTERPART[sessionDuo] : request;
+
+/** A primary with the id it is served under. */
+export type ServedPrimary = Readonly<{ primary: Primary; servedId: string }>;
+
+/**
+ * What a status check holds ARTEX to: what serves, except that while the DUO container serves, a
+ * session on one of its models checks that one (a /switch moves ARTEX with the session).
+ */
+export const statusTarget = (active: ServedPrimary, sessionDuo: DuoPrimary | undefined): ServedPrimary =>
+	isDuo(active.primary) && sessionDuo !== undefined ? { primary: sessionDuo, servedId: DUO_SERVED[sessionDuo] } : active;
+
 const isPrimary = (word: string): word is Primary => (PRIMARIES as readonly string[]).includes(word);
 
 const REQUEST_HELP: Readonly<Record<SwitchRequest, string>> = {
-	toggle: "stock <-> uncensored on the engine that serves: GLM <-> uncensored, deepseek-1214 <-> WARMIND (none on Flare)",
+	toggle: "stock <-> uncensored on the engine that serves: GLM <-> uncensored, deepseek-1214 <-> WARMIND, duo <-> duo-warmind (none on deepseek)",
 	glm: "GLM-5.3 Flash v18 on Hyperflare (upstream v0.7.2, pipelined prefill, NVFP4 MTP draft)",
 	uncensored: "GLM-5.3 Flash uncensored v18 on Hyperflare (dealignai's UNCENSORED build in v16's storage)",
 	deepseek: "DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare (8 slots, 400K context cap)",
 	"deepseek-1214": "stock DeepSeek-V4.1-Flash-1214 on ds4-native (exact MXFP4), built from its own Checkpoint",
 	warmind: "WARMIND-1214 (jcartu's abliterated 1214) on ds4-native: deepseek-1214 with WARMIND's Backbone",
+	duo: "stock DeepSeek-V4.1-Flash-1214 from jcartu's WARMIND-1214 DUO core on Flare (:8000; instant to and from duo-warmind)",
+	"duo-warmind": "WARMIND-1214 from the same DUO container, steered by desktop's proxy (:8002; instant to and from duo)",
 	status: "what serves now, what toggle would do, and whether ARTEX matches",
 };
 
@@ -56,10 +117,10 @@ export function switchCompletions(prefix: string): ReadonlyArray<Readonly<{ valu
 	}));
 }
 
-/** What the script reports after a switch or a no-op: `PRIMARY: <name> (<served-id> on :8000)`. */
+/** What the script reports after a switch or a no-op: `PRIMARY: <name> (<served-id> on :<port>)`. */
 export type SwitchReport = Readonly<{ primary: Primary; servedId: string; unchanged: boolean }>;
 
-const REPORT_LINE = /^PRIMARY: (\S+) \((\S+) on :8000\)$/m;
+const REPORT_LINE = /^PRIMARY: (\S+) \((\S+) on :\d+\)$/m;
 const NOOP_LINE = "(already the primary; nothing to do)";
 
 export function parseSwitchReport(stdout: string): Result<SwitchReport, string> {
@@ -73,7 +134,7 @@ export function parseSwitchReport(stdout: string): Result<SwitchReport, string> 
 /** What `status` reports as serving: `active:     <primary> (<served-id>)`, when a primary serves. */
 const STATUS_ACTIVE_LINE = /^active:\s+(\S+) \((\S+)\)$/m;
 
-export function parseStatusActive(stdout: string): Readonly<{ primary: Primary; servedId: string }> | undefined {
+export function parseStatusActive(stdout: string): ServedPrimary | undefined {
 	const match = STATUS_ACTIVE_LINE.exec(stdout);
 	return match && isPrimary(match[1]) ? Object.freeze({ primary: match[1], servedId: match[2] }) : undefined;
 }
@@ -104,10 +165,12 @@ export type ScriptRun = Readonly<{ code: number; stdout: string; stderr: string;
 export type SwitchPorts = Readonly<{
 	/** Run switch-primary.sh with one request word. */
 	runScript: (request: SwitchRequest) => Promise<ScriptRun>;
-	/** The id the local provider serves now, or why that is unknown. Never throws. */
-	probeServed: () => Promise<Result<string, string>>;
-	/** Make the session use the catalog model with this served id; returns its `provider/id`. */
-	selectModel: (servedId: string) => Promise<Result<string, string>>;
+	/** The id a provider serves now, or why that is unknown. Never throws. */
+	probeServed: (provider: string) => Promise<Result<string, string>>;
+	/** Make the session use the provider's catalog model with this served id; returns its `provider/id`. */
+	selectModel: (provider: string, servedId: string) => Promise<Result<string, string>>;
+	/** The model this session uses now, if any. */
+	sessionModel: () => SessionModel | undefined;
 	/** Bring ARTEX onto this primary (apply) or say how far it is (check). Never throws. */
 	artex: (primary: Primary, servedId: string, mode: ArtexMode) => Promise<ArtexSync>;
 	sleep: (ms: number) => Promise<void>;
@@ -131,15 +194,16 @@ export type SwitchOutcome =
 	| Readonly<{ kind: "switched"; primary: Primary; model: string; unchanged: boolean; waitedMs: number; artex: ArtexSync }>
 	| Readonly<{ kind: "failed"; stage: SwitchFailureStage; message: string }>;
 
-/** Poll until the provider serves `targetId` or the deadline passes. */
+/** Poll until `provider` serves `targetId` or the deadline passes. */
 export async function waitUntilServed(
+	provider: string,
 	targetId: string,
 	ports: Pick<SwitchPorts, "probeServed" | "sleep" | "now" | "progress">,
 	timing: SwitchTiming,
 ): Promise<Result<number, string>> {
 	const started = ports.now();
 	for (;;) {
-		const seen = observe(targetId, await ports.probeServed());
+		const seen = observe(targetId, await ports.probeServed(provider));
 		const waited = ports.now() - started;
 		if (seen.kind === "served") return { ok: true, value: waited };
 		if (waited >= timing.serveTimeoutMs) {
@@ -156,31 +220,36 @@ export async function runPrimarySwitch(
 	timing: SwitchTiming = DEFAULT_TIMING,
 ): Promise<SwitchOutcome> {
 	try {
-		ports.progress(request === "status" ? "reading primary status" : `switching primary (${request})`);
-		const run = await ports.runScript(request);
+		const sessionDuo = duoPrimaryOf(ports.sessionModel());
+		const word = resolveRequest(request, sessionDuo);
+		ports.progress(word === "status" ? "reading primary status" : `switching primary (${word})`);
+		const run = await ports.runScript(word);
 		if (run.killed || run.code !== 0) {
 			const why = run.killed ? "switch-primary.sh was stopped (timeout)" : `switch-primary.sh exited ${run.code}`;
 			return { kind: "failed", stage: "script", message: `${why}:\n${failureTail(run.stdout, run.stderr)}` };
 		}
-		if (request === "status") {
+		if (word === "status") {
 			const active = parseStatusActive(run.stdout);
 			// The script prints `active:     none` when nothing serves; any other unparseable
 			// active line (an unknown name, a `multiple` state, a format drift) must surface,
 			// not be read as "nothing serves".
 			const nothingServes = /^active:\s+none\s*$/m.test(run.stdout);
-			const artex: ArtexSync = active
-				? await ports.artex(active.primary, active.servedId, "check")
-				: { kind: "skipped", reason: nothingServes ? "no primary serves" : "status had no parseable active: line" };
-			return { kind: "status", text: run.stdout.trim(), artex };
+			if (active === undefined) {
+				const reason = nothingServes ? "no primary serves" : "status had no parseable active: line";
+				return { kind: "status", text: run.stdout.trim(), artex: { kind: "skipped", reason } };
+			}
+			const held = statusTarget(active, sessionDuo);
+			return { kind: "status", text: run.stdout.trim(), artex: await ports.artex(held.primary, held.servedId, "check") };
 		}
 
 		const report = parseSwitchReport(run.stdout);
 		if (!report.ok) return { kind: "failed", stage: "report", message: `${report.error}:\n${failureTail(run.stdout, "")}` };
 
-		const served = await waitUntilServed(report.value.servedId, ports, timing);
+		const provider = PROVIDER_OF[report.value.primary];
+		const served = await waitUntilServed(provider, report.value.servedId, ports, timing);
 		if (!served.ok) return { kind: "failed", stage: "serve", message: served.error };
 
-		const model = await ports.selectModel(report.value.servedId);
+		const model = await ports.selectModel(provider, report.value.servedId);
 		if (!model.ok) return { kind: "failed", stage: "model", message: model.error };
 
 		ports.progress(`syncing ARTEX to ${report.value.servedId}`);

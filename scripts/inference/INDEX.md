@@ -30,9 +30,24 @@ The dotfiles own deployment: launchers, pins, runbooks, contracts, systemd bridg
 
 ## In preparation (catalogued, not yet a primary)
 
-A profile here has its launcher, contract and runbook, but no switch-primary entry or Pi model:
-it joins the primaries once it has served and been checked. None at present (why the Flare
-WARMIND-1214 DUO package was dropped: `ds41-1214-native-runbook-2026-12-14.md`, *WARMIND-1214*).
+A profile here usually has its launcher, contract and runbook, but no switch-primary entry or Pi
+model: it joins the primaries once it has served and been checked.
+
+**WARMIND-1214 DUO (`duo`, `duo-warmind`) is the reverse, awaiting its package** (2026-12-18; plan:
+`docs/plans/2026-12-18-warmind-duo-switching.md`). jcartu's TrellisMX 2.60 bpw DUO core
+(`jcartu/WARMIND-1214-TrellisMX-2.60bpw-DUO-FLARE-gb202`, unreleased) serves stock 1214 and
+WARMIND-1214 from one Flare container, steered per request. Everything around the package is in
+place: `switch-primary.sh` knows both primaries on one container `ds41-1214-flash-duo-tp2`
+(switching between them reloads nothing; Pi resolves toggle; refused before anything stops while
+`deepseek/ds41-1214-duo/switch-ds41-1214-duo.sh` is absent), Pi's catalog has
+`desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2` and the provider `desktop-warmind`
+(`warmind-1214-duo-tp2` on :8002), and `machines/desktop/warmind-duo-proxy.nix` runs
+`deepseek/ds41-1214-duo/warmind_duo_proxy.py` on :8002, which adds `steering_scale 1.0` and answers
+503 unless :8000 serves the DUO id (tests: `warmind-duo-proxy-unit.py`, `switch-primary-unit.sh`,
+Pi's `primary-switch` tests). Left for the release: the pins, manifest, dataset, launcher and switch
+wrappers (`TRELLISMX_PROFILE=duo` in `select-pins.sh`), runbook and contract. The 2.35 bpw DUO
+v2.0 was dropped on 2026-12-17 because ARTEX could not steer it (`ds41-1214-native-runbook-2026-12-14.md`,
+*WARMIND-1214*); the proxy is what ARTEX lacked.
 
 ## Retired 2026-12-16: every DeepSeek-V4.1-Flash-1017 profile
 

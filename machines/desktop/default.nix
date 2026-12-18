@@ -134,6 +134,7 @@ in
     ./cloudflared-tunnel.nix
     ./wifi.nix
     ./boot-default.nix
+    ./warmind-duo-proxy.nix
   ];
 
   # MT7927 WiFi + Bluetooth. Deliberately not importing
@@ -717,6 +718,8 @@ in
     # the final aggregate scrape before model-aware recording. Port 8000 served
     # only Qwen through SGLang in this interval, so these rows are attributable
     # facts; older mixed-runtime rows remain Historical aggregate.
+    # Not :8002 (warmind-duo-proxy.nix): its /metrics is Flare's own on :8000, passed
+    # through, so scraping both would count every token twice.
     environment.VLLM_METRICS_URLS = "http://127.0.0.1:8000/metrics http://127.0.0.1:8001/metrics http://127.0.0.1:8010/metrics http://127.0.0.1:8011/metrics";
     environment.SHELLY_HOST = "192.168.0.58"; # the workstation's plug; see shelly-plug.nix
     # The page script reads its template, CSS and JS from here (a directory in the store, next to the script).
@@ -798,9 +801,11 @@ in
   };
 
   # Expose the concurrent inference endpoints (Qwen/DeepSeek/GLM on 8000 and
-  # Muse on 8001, both --network host), the native engine's metrics bridge
-  # (8010), the Hyperflare metrics bridge (8011), and the stats heatmap server
-  # (8090). sshd opens 22 itself; the wifi role opens 8081. Merges with those.
-  # The bridges are read-only and carry no secrets.
-  networking.firewall.allowedTCPPorts = [ 8000 8001 8010 8011 8090 ];
+  # Muse on 8001, both --network host), the WARMIND endpoint of the DUO primary
+  # (8002, warmind-duo-proxy.nix: ARTEX on homelab and Pi reach it over the LAN),
+  # the native engine's metrics bridge (8010), the Hyperflare metrics bridge
+  # (8011), and the stats heatmap server (8090). sshd opens 22 itself; the wifi
+  # role opens 8081. Merges with those. The bridges are read-only and carry no
+  # secrets; the proxy holds none either (callers bring their own key to Flare).
+  networking.firewall.allowedTCPPorts = [ 8000 8001 8002 8010 8011 8090 ];
 }
