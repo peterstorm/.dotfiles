@@ -5,7 +5,9 @@ The view itself is exercised by tests/stats-page-core.test.mjs (pure JS) and by 
 browser checks recorded in the PR; this file pins the data contract between them.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import pathlib
 import random
@@ -150,11 +152,13 @@ class PayloadTest(unittest.TestCase):
 
 
 ELECTRICITY = {
-    "area": "DK2", "supplier": "Altid Energi", "gridOwner": "Radius Elnet A/S", "markup": 0.0, "vat": 0.25, "factor": 1.5,
+    "area": "DK2", "supplier": "Altid Energi", "supplierNote": "", "gridOwner": "Radius Elnet A/S", "markup": 0.0, "vat": 0.25, "factor": 1.5,
     "updatedTs": NOON, "fx": {"date": "2026-12-17", "usdPerDkk": 0.14},
     "days": {"2026-12-18": {"bounds": [NOON - 12 * 3600, NOON + 12 * 3600], "median": 2.1,
-                            "windows": [[NOON + 5 * 3600, NOON + 9 * 3600, 3.0, 2.9]], "cheapest": [NOON - 9 * 3600, NOON - 6 * 3600, 1.5]}},
-    "slots": [[NOON, 900, 2.13, 1.27, 0.32, 0.043, 0.072, 0.008, 0.0]],
+                            "windows": [{"start": NOON + 5 * 3600, "end": NOON + 9 * 3600, "peak": 3.0, "mean": 2.9}],
+                            "cheapest": {"start": NOON - 9 * 3600, "end": NOON - 6 * 3600, "mean": 1.5}}},
+    "slots": [{"start": NOON, "seconds": 900, "total": 2.13, "spot": 1.27, "grid": 0.32, "transmission": 0.043,
+               "system": 0.072, "tax": 0.008, "markup": 0.0}],
     "costByDay": {"2026-12-18": 22.6}, "pricedKwhByDay": {"2026-12-18": 10.7},
     "gridCode": "DT_C_01", "lastAttemptTs": None,  # extra keys the page does not draw
 }
@@ -174,21 +178,26 @@ class ElectricityTest(unittest.TestCase):
         broken = [
             "not a dict",
             {k: v for k, v in ELECTRICITY.items() if k != "slots"},
-            {**ELECTRICITY, "slots": [[NOON, 900, 2.13]]},  # a slot missing its components
+            {**ELECTRICITY, "slots": [{"start": NOON, "seconds": 900, "total": 2.13}]},  # a slot missing its components
+            {**ELECTRICITY, "slots": [[NOON, 900, 2.13, 1.27, 0.32, 0.043, 0.072, 0.008, 0.0]]},  # the old positional shape
             {**ELECTRICITY, "fx": {"usdPerDkk": "0.14"}},
             {**ELECTRICITY, "days": {"2026-12-18": {"median": 2.1, "windows": []}}},  # no bounds: the old format
-            {**ELECTRICITY, "days": {"2026-12-18": {**ELECTRICITY["days"]["2026-12-18"], "windows": [[1, 2]]}}},
+            {**ELECTRICITY, "days": {"2026-12-18": {**ELECTRICITY["days"]["2026-12-18"], "windows": [[1, 2, 3, 4]]}}},
             {**ELECTRICITY, "costByDay": []},
         ]
         for raw in broken:
-            self.assertIsNone(page.parse_electricity(raw), raw)
-        self.assertIsNotNone(page.parse_electricity({**ELECTRICITY, "fx": None}))  # no exchange rate yet is fine
+            self.assertIsInstance(page.parse_electricity(raw), page.Rejected, raw)
+        self.assertNotIsInstance(page.parse_electricity({**ELECTRICITY, "fx": None}), page.Rejected)  # no rate yet is fine
+        self.assertIn("slots", page.parse_electricity({k: v for k, v in ELECTRICITY.items() if k != "slots"}).reason)
 
     def test_an_unreadable_file_is_none(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "electricity.json"
             path.write_text("{truncated")
-            self.assertIsNone(page.load_electricity(str(path)))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertIsNone(page.load_electricity(str(path)))
+            self.assertIn("not drawn: unreadable", err.getvalue())  # a rejected file is reported, not silently hidden
             path.write_text(json.dumps(ELECTRICITY))
             self.assertIsNotNone(page.load_electricity(str(path)))
 

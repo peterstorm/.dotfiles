@@ -30,6 +30,7 @@ Environment:
   ELPRICE_GRID_OWNER      grid company as DataHub names it (default "Radius Elnet A/S")
   ELPRICE_GRID_CODE       its household tariff code (default DT_C_01, Radius "Nettarif C")
   ELPRICE_SUPPLIER        label only (default "Altid Energi")
+  ELPRICE_SUPPLIER_NOTE   what the supplier charges outside the per-kWh price, shown on the page (default "")
   ELPRICE_MARKUP          supplier markup, DKK/kWh excl. VAT (default 0)
   ELPRICE_FACTOR          a slot is expensive at this multiple of its day's median (default 1.5)
   ELPRICE_LEAD_MINUTES    warn this long before a window starts (default 30)
@@ -63,7 +64,7 @@ DIR = os.environ.get("VLLM_STATS_DIR", "/var/lib/vllm-stats")
 API = "https://api.energidataservice.dk/dataset"
 ECB = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 VAT = 0.25
-PUBLISH_HOUR = 13  # Danish local hour after which tomorrow's prices are expected
+PUBLISH_HOUR = 13  # Danish local hour from which tomorrow's prices are expected (and fetched)
 RETRY_SECONDS = 1800  # while only tomorrow is missing, ask again at most this often
 MIN_WINDOW_SECONDS = 1800  # a lone expensive quarter hour is noise, not a window worth a message
 MAX_BACKFILL_DAYS = 400
@@ -379,19 +380,35 @@ def price_energy(power_rows, prices):
             "pricedKwhByDay": {d: round(v, 4) for d, v in sorted(kwh.items())}}
 
 
+class DayView(NamedTuple):
+    """One fully priced Danish day: its slots, their median total and its expensive windows."""
+    slots: list
+    median: float
+    windows: list
+
+
+def day_view(prices, day, factor):
+    """The day's view, or None while it is not fully priced (a partial day has no meaningful median)."""
+    if not day_complete(prices, day):
+        return None
+    slots = day_prices(prices, day)
+    return DayView(slots, statistics.median(p.total for p in slots), expensive_windows(slots, factor))
+
+
 def derive(prices, factor, days):
     """The per-day view the page reads for ``days``: median, expensive windows, cheapest 3 hours."""
     out = {}
     for day in days:
-        slots = day_prices(prices, day)
-        if not day_complete(prices, day):
+        view = day_view(prices, day, factor)
+        if view is None:
             continue
-        cheap = cheapest_block(slots)
+        cheap = cheapest_block(view.slots)
         out[day.isoformat()] = {
             "bounds": list(day_bounds(day)),
-            "median": round(statistics.median(p.total for p in slots), 4),
-            "windows": [[w.start, w.end, round(w.peak, 4), round(w.mean, 4)] for w in expensive_windows(slots, factor)],
-            "cheapest": None if cheap is None else [cheap.start, cheap.end, round(cheap.mean, 4)],
+            "median": round(view.median, 4),
+            "windows": [{"start": w.start, "end": w.end, "peak": round(w.peak, 4), "mean": round(w.mean, 4)}
+                        for w in view.windows],
+            "cheapest": None if cheap is None else {"start": cheap.start, "end": cheap.end, "mean": round(cheap.mean, 4)},
         }
     return out
 
@@ -427,34 +444,45 @@ def due_alerts(prices, now, sent, watts, factor, lead_seconds):
                    off or the timer late) and not yet over
     """
     alerts = []
-    tomorrow = dk_day(now) + dt.timedelta(days=1)
+    today = dk_day(now)
+    tomorrow = today + dt.timedelta(days=1)
+    views = {day: day_view(prices, day, factor) for day in (today, tomorrow)}
+    ahead = views[tomorrow]
     key = f"day:{tomorrow.isoformat()}"
-    if key not in sent and day_complete(prices, tomorrow):
-        slots = day_prices(prices, tomorrow)
-        windows = expensive_windows(slots, factor)
-        if windows:
-            median = statistics.median(p.total for p in slots)
-            cheap = cheapest_block(slots)
-            lines = [f"⚡ Tomorrow's electricity ({tomorrow:%a %d %b}), median {_kr(median)}/kWh. Expensive:"]
-            lines += [f"• {_hm(w.start)}–{_hm(w.end)}: up to {_kr(w.peak)}/kWh, avg {_kr(w.mean)}.{_cost(w, watts)}"
-                      for w in windows]
-            if cheap:
-                lines.append(f"Cheapest 3 h: {_hm(cheap.start)}–{_hm(cheap.end)} at {_kr(cheap.mean)}/kWh.")
-            alerts.append(Alert(key, "\n".join(lines)))
-    for day in (dk_day(now), tomorrow):
-        slots = day_prices(prices, day)
-        if not day_complete(prices, day):
+    if key not in sent and ahead is not None and ahead.windows:
+        cheap = cheapest_block(ahead.slots)
+        lines = [f"⚡ Tomorrow's electricity ({tomorrow:%a %d %b}), median {_kr(ahead.median)}/kWh. Expensive:"]
+        lines += [f"• {_hm(w.start)}–{_hm(w.end)}: up to {_kr(w.peak)}/kWh, avg {_kr(w.mean)}.{_cost(w, watts)}"
+                  for w in ahead.windows]
+        if cheap:
+            lines.append(f"Cheapest 3 h: {_hm(cheap.start)}–{_hm(cheap.end)} at {_kr(cheap.mean)}/kWh.")
+        alerts.append(Alert(key, "\n".join(lines)))
+    for view in views.values():
+        if view is None:
             continue
-        median = statistics.median(p.total for p in slots)
-        for w in expensive_windows(slots, factor):
+        for w in view.windows:
             key = f"window:{w.start}"
             if key in sent or now >= w.end or now < w.start - lead_seconds:
                 continue
             when = "now" if now >= w.start else f"in {round((w.start - now) / 60)} min"
             alerts.append(Alert(key, (
                 f"⚡ Expensive electricity {when}: {_hm(w.start)}–{_hm(w.end)}, up to {_kr(w.peak)}/kWh "
-                f"({w.peak / median:.1f}× the day's median of {_kr(median)}).{_cost(w, watts)}")))
+                f"({w.peak / view.median:.1f}× the day's median of {_kr(view.median)}).{_cost(w, watts)}")))
     return alerts
+
+
+def telegram_outcome(body):
+    """Telegram's reply body -> Ok(None) if it accepted the message, else Err. Anything that is not a JSON
+    object with ok: true (an HTML error page from a proxy, a truncated reply) is a refusal."""
+    try:
+        reply = json.loads(body)
+    except ValueError:
+        return Err(f"telegram replied with something that is not JSON: {body[:80]!r}")
+    if isinstance(reply, dict) and reply.get("ok") is True:
+        return Ok(None)
+    if isinstance(reply, dict):
+        return Err(f"telegram refused: {reply.get('error_code')} {reply.get('description')}")
+    return Err(f"telegram replied with unexpected JSON: {body[:80]!r}")
 
 
 def typical_watts(power_rows, now, hours=24):
@@ -542,10 +570,15 @@ def save_prices(prices, path):
 
 
 def load_json(path, default):
+    """The file's JSON, or ``default`` if it is missing. A file that is there but unreadable also gives the
+    default, and says so: for alerts.json that means due messages may be sent again."""
+    if not os.path.exists(path):
+        return default
     try:
         with open(path) as stream:
             return json.load(stream)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
+        print(f"{path} is unreadable ({error}); starting from empty", file=sys.stderr)
         return default
 
 
@@ -568,6 +601,7 @@ class Config(NamedTuple):
     grid_owner: str
     grid_code: str
     supplier: str
+    supplier_note: str
     markup: float
     factor: float
     lead_seconds: int
@@ -579,10 +613,18 @@ class Config(NamedTuple):
             env.get("ELPRICE_GRID_OWNER", "Radius Elnet A/S"),
             env.get("ELPRICE_GRID_CODE", "DT_C_01"),
             env.get("ELPRICE_SUPPLIER", "Altid Energi"),
+            env.get("ELPRICE_SUPPLIER_NOTE", ""),
             float(env.get("ELPRICE_MARKUP", "0")),
             float(env.get("ELPRICE_FACTOR", "1.5")),
             int(float(env.get("ELPRICE_LEAD_MINUTES", "30")) * 60),
         )
+
+
+def _unwrap(result):
+    """The shell's boundary for the core's results: the value, or the reason raised for tick to report."""
+    if isinstance(result, Err):
+        raise RuntimeError(result.reason)
+    return result.value
 
 
 def fetch_if_needed(config, prices, power, now, derived, source):
@@ -596,45 +638,36 @@ def fetch_if_needed(config, prices, power, now, derived, source):
         return prices, fx, f"{window[0]} not published at the last attempt; retrying later"
     derived["lastAttemptTs"] = now
     first, last = window
-    spots = parse_spot(source.spot(config.area, first, last), config.area)
-    if isinstance(spots, Err):
-        raise RuntimeError(spots.reason)
-    charges = parse_charges(source.charges(config.grid_code), config.grid_owner, config.grid_code)
-    if isinstance(charges, Err):
-        raise RuntimeError(charges.reason)
-    priced = compose(spots.value, charges.value, config.area, config.markup)
-    if isinstance(priced, Err):
-        raise RuntimeError(priced.reason)
+    spots = _unwrap(parse_spot(source.spot(config.area, first, last), config.area))
+    charges = _unwrap(parse_charges(source.charges(config.grid_code), config.grid_owner, config.grid_code))
+    priced = _unwrap(compose(spots, charges, config.area, config.markup))
     try:
         rate = parse_fx(source.fx())
-        fx = rate.value if isinstance(rate, Ok) else fx
     except (OSError, urllib.error.URLError) as error:
-        print(f"exchange rate unavailable ({error}); keeping the last one", file=sys.stderr)
-    merged = merge(prices, priced.value)
+        rate = Err(str(error))
+    if isinstance(rate, Ok):
+        fx = rate.value
+    else:
+        print(f"exchange rate unavailable ({rate.reason}); keeping the last one ({fx and fx.get('date')})", file=sys.stderr)
+    merged = merge(prices, priced)
     pending = fetch_window(merged, now, since)
-    note = f"fetched {first}..{last}: {len(priced.value)} slots"
+    note = f"fetched {first}..{last}: {len(priced)} slots"
     if pending is not None:
         note += f"; {pending[0]} not published yet"
     return merged, fx, note
 
 
 def send_telegram(token, chat_id, text):
+    """The sender port's adapter. The token goes in the URL path, which Telegram requires; it is never
+    logged, and a refusal is reported by Telegram's code and description only."""
     data = urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode()
     request = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=data)
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            reply = json.load(response)
+            body = response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as error:
-        reply = _error_reply(error)
-    if not reply.get("ok"):
-        raise RuntimeError(f"telegram refused: {reply.get('error_code')} {reply.get('description')}")
-
-
-def _error_reply(error):
-    try:
-        return json.load(error)
-    except ValueError:
-        return {"ok": False, "error_code": error.code, "description": error.reason}
+        body = error.read().decode("utf-8", "replace") or json.dumps({"error_code": error.code, "description": error.reason})
+    _unwrap(telegram_outcome(body))
 
 
 class Paths(NamedTuple):
@@ -667,16 +700,17 @@ def tick(env, now, directory=DIR, fetch=True, send=True, source=HTTP, sender=sen
         except (OSError, ValueError, RuntimeError, urllib.error.URLError) as error:
             print(f"price fetch failed: {error}", file=sys.stderr)
             status = 1  # the page and alerts still run on what is already known
+    derived.setdefault("fx", None)  # the page needs the key, even before the first exchange rate
     today = dk_day(now)
     shown = [today - dt.timedelta(days=1), today, today + dt.timedelta(days=1)]
     first_shown, _ = day_bounds(shown[0])
     _, last_shown = day_bounds(shown[-1])
     derived.update({
         "area": config.area, "gridOwner": config.grid_owner, "gridCode": config.grid_code,
-        "supplier": config.supplier, "markup": config.markup, "vat": VAT, "factor": config.factor,
-        "updatedTs": now, "days": derive(prices, config.factor, shown),
-        # yesterday through tomorrow, for the page's curve: [start, seconds, total, spot, grid, transmission, system, tax, markup]
-        "slots": [[p.start, p.seconds, p.total, p.spot, p.grid, p.transmission, p.system, p.tax, p.markup]
+        "supplier": config.supplier, "supplierNote": config.supplier_note, "markup": config.markup, "vat": VAT,
+        "factor": config.factor, "updatedTs": now, "days": derive(prices, config.factor, shown),
+        # yesterday through tomorrow, for the page's curve
+        "slots": [{"start": p.start, "seconds": p.seconds, "total": p.total, **{k: getattr(p, k) for k in COMPONENTS}}
                   for p in prices if first_shown <= p.start < last_shown],
         **price_energy(power, prices),
     })
@@ -697,8 +731,9 @@ def tick(env, now, directory=DIR, fetch=True, send=True, source=HTTP, sender=sen
             continue  # not marked sent, so the next tick tries again
         print(f"sent {alert.key}")
         sent[alert.key] = now
+        _write_atomic(paths.alerts, json.dumps(sent, indent=1, sort_keys=True))  # at once: a later crash must not resend it
     if send:
-        _write_atomic(paths.alerts, json.dumps(sent, indent=1, sort_keys=True))
+        _write_atomic(paths.alerts, json.dumps(sent, indent=1, sort_keys=True))  # the pruned set, even when nothing was due
     return status
 
 

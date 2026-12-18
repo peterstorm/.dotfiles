@@ -205,15 +205,17 @@ NODE="$(nix build --no-link --print-out-paths nixpkgs#nodejs)/bin/node"
 # Electricity prices: the fetcher/alerter's suite, its place in the 15-minute run, and its sealed bot token.
 "$PYTHON" -m py_compile "$ELPRICE"
 "$PYTHON" "$ELPRICE_TEST" >/dev/null 2>&1 || fail "electricity price unit tests failed"
-grep -Fq -- 'electricity-price.py} tick' "$DESKTOP" || fail "desktop does not run the electricity price tick"
-grep -Fq -- '"electricity-alert-env"' "$DESKTOP" || fail "the price tick is not given its Telegram login"
 grep -Fq -- './electricity-price.nix' "$DESKTOP" || fail "desktop does not import electricity-price.nix"
-for marker in 'ELPRICE_AREA = "DK2"' 'ELPRICE_GRID_CODE = "DT_C_01"' 'telegram.yaml' 'TELEGRAM_CHAT_ID'; do
+for marker in 'electricity-price.py} tick' 'electricity-alert-env' 'ELPRICE_AREA = "DK2"' 'ELPRICE_GRID_CODE = "DT_C_01"' \
+  'ELPRICE_SUPPLIER_NOTE' 'telegram.yaml' 'TELEGRAM_CHAT_ID'; do
   grep -Fq -- "$marker" "$ELPRICE_NIX" || fail "electricity-price.nix missing: $marker"
 done
-# The price tick must run before the page render, or the page draws the previous tick's prices.
-[ "$(grep -n 'electricity-price.py} tick' "$DESKTOP" | cut -d: -f1)" -lt "$(grep -n 'vllm-stats-page.py} --write' "$DESKTOP" | cut -d: -f1)" ] ||
-  fail "the price tick runs after the page render"
+# The tick is its own unit, so the bot token reaches it alone and a failure shows on that unit. Every
+# stats run pulls it in and waits for it, or the page draws the previous tick's prices.
+grep -Fq -- 'electricity-alert-env' "$DESKTOP" && fail "the stats unit itself is given the Telegram token"
+grep -Fq -- 'electricity-price.py' "$DESKTOP" && fail "the price tick runs inside the stats unit again"
+grep -Fq -- 'wants = [ "electricity-price.service" ];' "$ELPRICE_NIX" || fail "stats runs do not pull in the price tick"
+grep -Fq -- 'after = [ "electricity-price.service" ];' "$ELPRICE_NIX" || fail "stats runs do not wait for the price tick"
 
 for marker in \
   'defaultSpec' \

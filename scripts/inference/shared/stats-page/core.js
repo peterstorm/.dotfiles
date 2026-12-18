@@ -268,9 +268,13 @@ const StatsCore = (() => {
   }
 
   // ---- electricity -----------------------------------------------------------------
-  // data.electricity (electricity-price.py, may be null): slots are [start, seconds, total, spot, grid,
-  // transmission, system, tax, markup], start in epoch seconds, prices in DKK/kWh, total incl. VAT and
-  // the parts excl. VAT; days are keyed by Danish date with their [start, end) bounds.
+  // data.electricity (electricity-price.py, may be null). Slots are {start, seconds, total, spot, grid,
+  // transmission, system, tax, markup}: start in epoch seconds, prices in DKK/kWh, total incl. VAT and the
+  // parts excl. VAT. Days are keyed by Danish date with their [start, end) bounds, median, expensive
+  // windows {start, end, peak, mean} and cheapest 3 hours {start, end, mean}.
+
+  /** Readings older than this say nothing about the draw now. */
+  const POWER_STALE_SECS = 1800;
 
   /**
    * What the energy of days [start, end] cost. Priced energy counts at what it cost slot by slot; energy
@@ -291,29 +295,56 @@ const StatsCore = (() => {
   }
 
   /** The price slot in force at `ts` (epoch seconds), or null. */
-  const slotAt = (el, ts) => (el ? el.slots.find((s) => s[0] <= ts && ts < s[0] + s[1]) || null : null);
+  const slotAt = (el, ts) => (el ? el.slots.find((s) => s.start <= ts && ts < s.start + s.seconds) || null : null);
 
   /** The Danish day containing `ts`, as [date, entry], or null when that day is not fully priced. */
   const dayAt = (el, ts) => (el ? Object.entries(el.days).find(([, d]) => d.bounds[0] <= ts && ts < d.bounds[1]) || null : null);
 
   /** A slot's total as the bill splits it. VAT is its own part, so the parts add up to the total. */
-  function slotParts(el, slot) {
-    const [, , total, spot, grid, transmission, system, tax, markup] = slot;
-    const net = spot + grid + transmission + system + tax + markup;
+  function slotParts(slot) {
+    const net = slot.spot + slot.grid + slot.transmission + slot.system + slot.tax + slot.markup;
     return [
-      { key: 'spot', label: 'Spot', value: spot },
-      { key: 'grid', label: 'Grid tariff', value: grid },
-      { key: 'energinet', label: 'Energinet', value: transmission + system },
-      { key: 'tax', label: 'Elafgift', value: tax },
-      { key: 'markup', label: 'Supplier markup', value: markup },
-      { key: 'vat', label: 'VAT', value: total - net },
-    ].filter((p) => p.key !== 'markup' || markup !== 0);
+      { key: 'spot', label: 'Spot', value: slot.spot },
+      { key: 'grid', label: 'Grid tariff', value: slot.grid },
+      { key: 'energinet', label: 'Energinet', value: slot.transmission + slot.system },
+      { key: 'tax', label: 'Elafgift', value: slot.tax },
+      { key: 'markup', label: 'Supplier markup', value: slot.markup },
+      { key: 'vat', label: 'VAT', value: slot.total - net },
+    ].filter((p) => p.key !== 'markup' || slot.markup !== 0);
   }
 
   /** The expensive window in force at `ts` or the next to start, among the days carried; null if none. */
   const nextWindow = (el, ts) => (el
-    ? Object.values(el.days).flatMap((d) => d.windows).sort((a, b) => a[0] - b[0]).find((w) => w[1] > ts) || null
+    ? Object.values(el.days).flatMap((d) => d.windows).sort((a, b) => a.start - b.start).find((w) => w.end > ts) || null
     : null);
+
+  /**
+   * Everything the price panel says about `now`, decided here so the view only draws it.
+   *   none     no price for this moment (nothing fetched yet, or prices stale)
+   *   priced   the slot in force; the draw now (null if the last reading is stale); today's metered cost
+   *            (Danish day); the window in force or next, whether it is under way or tomorrow's
+   */
+  function priceNow(data, now) {
+    const el = data.electricity;
+    const slot = slotAt(el, now);
+    if (!slot) return { kind: 'none', updatedTs: el ? el.updatedTs : null };
+    const day = dayAt(el, now);
+    const tomorrow = day ? Object.values(el.days).find((d) => d.bounds[0] === day[1].bounds[1]) || null : null;
+    const last = data.recent.watts.length ? data.recent.watts[data.recent.watts.length - 1] : null;
+    const watts = last && now - last[0] < POWER_STALE_SECS ? last[2] : null;
+    const key = day ? day[0] : null;
+    const cost = key != null ? el.costByDay[key] : undefined;
+    const kwh = key != null ? el.pricedKwhByDay[key] : undefined;
+    const window = nextWindow(el, now);
+    return {
+      kind: 'priced', slot, median: day ? day[1].median : null, watts,
+      costPerHour: watts == null ? null : (watts / 1000) * slot.total,
+      today: cost != null && kwh > 0 ? { cost, kwh, avg: cost / kwh } : null,
+      window, windowNow: window != null && window.start <= now,
+      windowTomorrow: window != null && tomorrow != null && window.start >= tomorrow.bounds[0],
+      tomorrowKnown: tomorrow != null, day: day ? day[1] : null, tomorrow,
+    };
+  }
 
   // ---- calendar ------------------------------------------------------------------
   /** 53 weeks x 7 days ending at the week containing `today`, with a 0..4 intensity per day. */
@@ -348,6 +379,9 @@ const StatsCore = (() => {
     return String(n);
   };
   const kwh = (v) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+  /** Wall-clock time in Copenhagen, where the prices and the Telegram warnings are, whatever the viewer's zone. */
+  const clockFormat = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Europe/Copenhagen' });
+  const clock = (ts) => clockFormat.format(new Date(ts * 1000));
   const dkk = (v) => `${Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en-US') : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2)} kr`;
   const usd = (v) => (v >= 1000 ? `$${Math.round(v).toLocaleString('en-US')}` : v >= 1 ? `$${v.toFixed(2)}` : `$${v.toFixed(3)}`);
   const percent = (v) => `${v >= 0 ? '+' : '−'}${Math.abs(v) >= 10 ? Math.abs(v).toFixed(0) : Math.abs(v).toFixed(1)}%`;
@@ -364,8 +398,8 @@ const StatsCore = (() => {
     sumRange, energyRange, buckets, costEstimate, modelBreakdown,
     niceScale, perKwh, activeHourRate, change, calendarCells,
     MIN_METERED_DAYS, energyCoverage, energySplit, efficiency,
-    energyCost, slotAt, dayAt, slotParts, nextWindow,
-    fmt: { compact, kwh, usd, dkk, percent, ago },
+    POWER_STALE_SECS, energyCost, slotAt, dayAt, slotParts, nextWindow, priceNow,
+    fmt: { compact, kwh, usd, dkk, clock, percent, ago },
   };
 })();
 

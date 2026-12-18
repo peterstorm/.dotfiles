@@ -201,41 +201,63 @@ def load_power(path):
     return sorted((row for row in parsed if row is not None), key=lambda row: row["ts"])
 
 
-ELECTRICITY_KEYS = {"area", "supplier", "gridOwner", "markup", "vat", "factor", "updatedTs", "fx", "days", "slots",
-                    "costByDay", "pricedKwhByDay"}
+ELECTRICITY_KEYS = {"area", "supplier", "supplierNote", "gridOwner", "markup", "vat", "factor", "updatedTs", "fx",
+                    "days", "slots", "costByDay", "pricedKwhByDay"}
+SLOT_KEYS = ("start", "seconds", "total", "spot", "grid", "transmission", "system", "tax", "markup")
+WINDOW_KEYS = ("start", "end", "peak", "mean")
+CHEAPEST_KEYS = ("start", "end", "mean")
 
 
-def parse_electricity(raw):
-    """electricity.json -> the part the page draws, or None if it is missing or not that shape.
-    A malformed file must cost the page its price panel, never the whole page."""
-    if not isinstance(raw, dict) or not ELECTRICITY_KEYS <= raw.keys():
-        return None
-    slots = raw["slots"]
-    if not (isinstance(slots, list) and all(isinstance(r, list) and len(r) == 9 for r in slots)):
-        return None
-    if not all(isinstance(raw[k], dict) for k in ("days", "costByDay", "pricedKwhByDay")):
-        return None
-    if not all(_is_price_day(d) for d in raw["days"].values()):
-        return None
-    fx = raw["fx"]
-    if fx is not None and not (isinstance(fx, dict) and isinstance(fx.get("usdPerDkk"), (int, float))):
-        return None
-    return {k: raw[k] for k in sorted(ELECTRICITY_KEYS)}
+class Rejected(NamedTuple):
+    """Why electricity.json cannot be drawn: the page shows no price panel and the render says why."""
+    reason: str
+
+
+def _numbers(obj, keys):
+    return isinstance(obj, dict) and all(isinstance(obj.get(k), (int, float)) and not isinstance(obj.get(k), bool) for k in keys)
 
 
 def _is_price_day(day):
     return (isinstance(day, dict) and isinstance(day.get("bounds"), list) and len(day["bounds"]) == 2
             and isinstance(day.get("median"), (int, float)) and isinstance(day.get("windows"), list)
-            and all(isinstance(w, list) and len(w) == 4 for w in day["windows"])
-            and (day.get("cheapest") is None or (isinstance(day["cheapest"], list) and len(day["cheapest"]) == 3)))
+            and all(_numbers(w, WINDOW_KEYS) for w in day["windows"])
+            and (day.get("cheapest") is None or _numbers(day["cheapest"], CHEAPEST_KEYS)))
+
+
+def parse_electricity(raw):
+    """electricity.json -> the part the page draws, or Rejected with the reason. A malformed file must cost
+    the page its price panel, never the whole page."""
+    if not isinstance(raw, dict):
+        return Rejected("not a JSON object")
+    missing = sorted(ELECTRICITY_KEYS - raw.keys())
+    if missing:
+        return Rejected(f"missing {', '.join(missing)}")
+    if not (isinstance(raw["slots"], list) and all(_numbers(r, SLOT_KEYS) for r in raw["slots"])):
+        return Rejected("a slot lacks one of " + ", ".join(SLOT_KEYS))
+    if not all(isinstance(raw[k], dict) for k in ("days", "costByDay", "pricedKwhByDay")):
+        return Rejected("days, costByDay and pricedKwhByDay must be objects")
+    if not all(_is_price_day(d) for d in raw["days"].values()):
+        return Rejected("a day lacks bounds, median, windows or cheapest in the current shape")
+    fx = raw["fx"]
+    if fx is not None and not _numbers(fx, ("usdPerDkk",)):
+        return Rejected("fx has no usdPerDkk")
+    return {k: raw[k] for k in sorted(ELECTRICITY_KEYS)}
 
 
 def load_electricity(path):
+    """The price panel's data, or None. A file that is there but rejected is reported on stderr: a writer and
+    reader out of step after a partial deploy would otherwise just hide the panel."""
+    if not os.path.exists(path):
+        return None
     try:
         with open(path) as stream:
-            return parse_electricity(json.load(stream))
-    except (OSError, ValueError):
+            parsed = parse_electricity(json.load(stream))
+    except (OSError, ValueError) as error:
+        parsed = Rejected(f"unreadable: {error}")
+    if isinstance(parsed, Rejected):
+        print(f"{path} not drawn: {parsed.reason}", file=sys.stderr)
         return None
+    return parsed
 
 
 # --- Payload (functional core) -----------------------------------------------

@@ -91,7 +91,7 @@
       h('p', {}, h('b', { text: 'Totals are durable. ' }), 'Engine counters reset whenever a container restarts or the runtime changes. The ledger stores counter deltas on disk, so the numbers continue across engines and restarts. Raw rows: ', h('code', { text: '/var/lib/vllm-stats/stats.csv' }), '.'),
       h('p', {}, h('b', { text: 'Families and builds. ' }), 'Each served build is recorded under its own name (-v10, -v11.1, …). The page groups them into a family; open a row to see its builds. A build with no traffic in the chosen period is folded away. Rows from before model tracking began are one aggregate that cannot be split by model.'),
       h('p', {}, h('b', { text: 'Energy ' }), 'comes from the Shelly plug the workstation is plugged into: whole machine, at the wall. The plug keeps no history, only a lifetime counter, so each 15-minute row is the counter delta and the kWh is exact even across downtime. Raw rows: ', h('code', { text: '/var/lib/vllm-stats/power.csv' }), '.'),
-      h('p', {}, h('b', { text: 'Electricity ' }), 'is the full Danish price of each 15-minute slot, as the bill adds it up: the day-ahead spot price, the grid company’s time-of-day tariff, Energinet’s transmission and system tariffs, the electricity tax and the supplier’s markup, plus 25% VAT. All of it comes from Energi Data Service (Energinet), fetched once a day when tomorrow’s prices are out, around 13:00. Each power reading is priced at the slots it spans, so the cost of a day is what its energy cost, not an average. Raw rows: ', h('code', { text: '/var/lib/vllm-stats/prices.csv' }), '.'),
+      h('p', {}, h('b', { text: 'Electricity ' }), 'is the full Danish price of each 15-minute slot, as the bill adds it up: the day-ahead spot price, the grid company’s time-of-day tariff, Energinet’s transmission and system tariffs, the electricity tax and the supplier’s markup, plus VAT. All of it comes from Energi Data Service (Energinet), fetched only when a day the page needs is missing: tomorrow’s prices from about 13:00, retrying every 30 minutes until they are out, and any history once. Times are Copenhagen’s. Each power reading is priced at the slots it spans, so the cost of a day is what its energy cost, not an average. Raw rows: ', h('code', { text: '/var/lib/vllm-stats/prices.csv' }), '.'),
       h('p', {}, h('b', { text: 'Cloud equivalent ' }), 'prices the same tokens at a hosted API’s list price (', data.pricingSource, ', ', data.pricingAsOf, '), with the cache-hit share you choose. It is a what-if, not a bill.'),
       h('p', {}, h('b', { text: 'Tokens per kWh ' }), 'divides generated tokens by wall-socket energy over the days power was metered, idle time included. Prompt tokens are not counted, though prefill shares the same energy.'),
       h('p', {}, h('b', { text: 'Energy in perspective ' }), 'compares that figure three ways. Against hosted APIs: what the same prompts and outputs would have cost there, next to what the electricity cost; that is power only, not the hardware or its wear. Against the machine: each 15-minute power reading is matched to the token windows it overlaps, so energy splits into generating, on without tokens (idle, loading a model, restarting) and off. Tokens per kWh while generating is what the hardware does when busy; the blended figure approaches it as idle time shrinks.'),
@@ -151,6 +151,10 @@
 
   const shortLabel = (label) => label.split(' · ')[0];
 
+  /** One summary figure: a label, a value with its unit, and a note line; `empty` greys it out. */
+  const metric = (label, value, unit, note, empty) => h('div', { class: `metric${empty ? ' na' : ''}` },
+    h('dt', { text: label }), h('dd', {}, h('span', { class: 'value' }, value, unit ? h('small', { text: ` ${unit}` }) : null), h('span', { class: 'note' }, note)));
+
   function perKwhMetric(c, metric, vs) {
     const e = c.eff;
     if (e.kind === 'measured') {
@@ -169,8 +173,6 @@
       ? `${C.fmt.dkk(power.dkk)}${power.pricedKwh < kwh - 0.005 ? ' priced' : ''} · avg ${power.avgDkk.toFixed(2)} kr/kWh`
       : `≈ ${C.fmt.usd(kwh * data.tariff)} at $${data.tariff.toFixed(2)}/kWh`;
     const vs = period.prev ? period.prev.label : '';
-    const metric = (label, value, unit, note, empty) => h('div', { class: `metric${empty ? ' na' : ''}` },
-      h('dt', { text: label }), h('dd', {}, h('span', { class: 'value' }, value, unit ? h('small', { text: ` ${unit}` }) : null), h('span', { class: 'note' }, note)));
     put(el.summary, h('dl', { class: 'metrics' },
       metric('Generated', C.fmt.compact(range.gen), 'tokens', delta(range.gen, prev && prev.gen, vs) || (period.kind === 'all' ? 'output tokens' : ' ')),
       metric('Prompt', C.fmt.compact(range.prompt), 'tokens', delta(range.prompt, prev && prev.prompt, vs) || (period.kind === 'all' ? 'input tokens' : ' ')),
@@ -183,101 +185,102 @@
   }
 
   // ---- electricity -------------------------------------------------------------------------------
-  const hm = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  // Times are Copenhagen's, as in the prices and the Telegram warnings, whatever zone the viewer is in.
+  const hm = C.fmt.clock;
   const kr = (v) => v.toFixed(2);
 
-  function renderPrice(c) {
+  function renderPrice() {
     delete redraws.price;
     const E = data.electricity;
     const where = E ? `${E.area} · ${E.gridOwner.replace(/ A\/S$/, '')} · ${E.supplier}` : 'Denmark';
     const head = h('div', { class: 'head' }, h('div', {},
       h('h2', { id: 'price-h', text: 'Electricity' }),
-      h('p', { class: 'sub', text: `${where} · full price incl. VAT, kr/kWh` })));
+      h('p', { class: 'sub', text: `${where} · full price incl. ${E ? Math.round(E.vat * 100) : 25}% VAT, kr/kWh` })));
     const now = Math.floor(Date.now() / 1000);
-    const slot = C.slotAt(E, now);
-    if (!slot) {
-      put(el.price, head, h('div', { class: 'panel empty' }, h('strong', { text: 'No price for this hour yet' }),
-        h('span', { text: E ? `Prices were last fetched ${C.fmt.ago(now - E.updatedTs)}.` : 'electricity-price.py has not run on this machine yet.' })));
+    const p = C.priceNow(data, now);
+    if (p.kind === 'none') {
+      put(el.price, head, h('div', { class: 'panel empty' }, h('strong', { text: 'No price for this hour' }),
+        h('span', { text: p.updatedTs != null ? `Prices were last updated ${C.fmt.ago(now - p.updatedTs)}.` : 'Prices are unavailable: electricity-price.py has produced nothing the page can draw.' })));
       return;
     }
-    const day = C.dayAt(E, now);
-    const median = day ? day[1].median : null;
-    const tomorrow = Object.values(E.days).find((d) => d.bounds[0] >= (day ? day[1].bounds[1] : now));
-    const lastW = data.recent.watts.length ? data.recent.watts[data.recent.watts.length - 1] : null;
-    const watts = lastW && now - lastW[0] < 1800 ? lastW[2] : null;
-    const todayCost = E.costByDay[c.today];
-    const todayKwh = E.pricedKwhByDay[c.today];
-    const win = C.nextWindow(E, now);
-    const metric = (label, value, unit, note, empty) => h('div', { class: `metric${empty ? ' na' : ''}` },
-      h('dt', { text: label }), h('dd', {}, h('span', { class: 'value' }, value, unit ? h('small', { text: ` ${unit}` }) : null), h('span', { class: 'note' }, note)));
-    const winDay = win && tomorrow && win[0] >= tomorrow.bounds[0] ? 'tomorrow ' : '';
+    const { slot, window: win } = p;
     const metrics = h('dl', { class: 'metrics four' },
-      metric('Price now', kr(slot[2]), 'kr/kWh', `${median ? `${(slot[2] / median).toFixed(1)}× today’s median · ` : ''}until ${hm(slot[0] + slot[1])}`),
-      watts != null
-        ? metric('Costing now', kr((watts / 1000) * slot[2]), 'kr/h', `at ${Math.round(watts)} W, the last reading`)
-        : metric('Costing now', '—', '', 'no power reading in the last 30 min', true),
-      todayCost != null
-        ? metric('Today so far', C.fmt.dkk(todayCost), '', `${C.fmt.kwh(todayKwh)} kWh · avg ${kr(todayCost / todayKwh)} kr/kWh`)
+      metric('Price now', kr(slot.total), 'kr/kWh', `${p.median ? `${(slot.total / p.median).toFixed(1)}× today’s median · ` : ''}until ${hm(slot.start + slot.seconds)}`),
+      p.costPerHour != null
+        ? metric('Costing now', kr(p.costPerHour), 'kr/h', `at ${Math.round(p.watts)} W, the last reading`)
+        : metric('Costing now', '—', '', `no power reading in the last ${C.POWER_STALE_SECS / 60} min`, true),
+      p.today
+        ? metric('Today so far', C.fmt.dkk(p.today.cost), '', `${C.fmt.kwh(p.today.kwh)} kWh · avg ${kr(p.today.avg)} kr/kWh`)
         : metric('Today so far', '—', '', 'no energy metered today', true),
       win
-        ? metric(win[0] <= now ? 'Expensive now' : 'Next expensive', `${hm(win[0])}–${hm(win[1])}`, '', `${winDay}up to ${kr(win[2])} kr/kWh`)
-        : metric('Next expensive', 'None', '', tomorrow ? 'in the prices known' : 'left today · tomorrow’s prices due ~13:00', true));
+        ? metric(p.windowNow ? 'Expensive now' : 'Next expensive', `${hm(win.start)}–${hm(win.end)}`, '', `${p.windowTomorrow ? 'tomorrow ' : ''}up to ${kr(win.peak)} kr/kWh`)
+        : metric('Next expensive', 'None', '', p.tomorrowKnown ? 'in the prices known' : 'left today · tomorrow’s prices due ~13:00', true));
 
     const chart = h('div', { class: 'chart' });
     const tipCard = h('div', { class: 'panel chart-card' },
-      h('div', { class: 'mini-head' }, h('h3', { text: tomorrow ? 'Today and tomorrow' : 'Today' }),
+      h('div', { class: 'mini-head' }, h('h3', { text: p.tomorrowKnown ? 'Today and tomorrow' : 'Today' }),
         h('span', { class: 'mini-key' },
           h('span', {}, h('i', { style: 'background:var(--bad)' }), `≥ ${E.factor}× the day’s median`),
           h('span', {}, h('i', { style: 'background:var(--good)' }), 'cheapest 3 h'))),
       chart);
-    const parts = C.slotParts(E, slot);
-    const positive = parts.filter((p) => p.value > 0);
+    const parts = C.slotParts(slot);
     const breakdown = h('div', { class: 'panel chart-card' },
-      h('div', { class: 'mini-head' }, h('h3', { text: 'This quarter hour' }), h('span', { class: 'unit num', text: `${hm(slot[0])}–${hm(slot[0] + slot[1])}` })),
-      h('div', { class: 'split-bar', role: 'img', 'aria-label': parts.map((p) => `${p.label} ${kr(p.value)} kr`).join(', ') },
-        positive.map((p) => h('span', { class: `seg-${p.key}`, style: `flex-grow:${p.value}` }))),
-      h('ul', { class: 'split-legend price-legend' }, parts.map((p) => h('li', {},
-        h('span', {}, h('i', { class: `key seg-${p.key}` }), p.label), h('span', { class: 'num', text: `${kr(p.value)} kr` }),
-        h('span', { class: 'num pct', text: p.value > 0 ? `${Math.round((p.value / slot[2]) * 100)}%` : '' })))),
-      h('p', { class: 'fine', text: `${E.supplier} adds ${E.markup ? `${kr(E.markup)} kr` : 'nothing'} per kWh. Its subscription is a fixed monthly fee (18 kr up to 5,000 kWh a year, more above), so it is not in these prices.` }));
+      h('div', { class: 'mini-head' }, h('h3', { text: 'This quarter hour' }), h('span', { class: 'unit num', text: `${hm(slot.start)}–${hm(slot.start + slot.seconds)}` })),
+      h('div', { class: 'split-bar', role: 'img', 'aria-label': parts.map((q) => `${q.label} ${kr(q.value)} kr`).join(', ') },
+        parts.filter((q) => q.value > 0).map((q) => h('span', { class: `seg-${q.key}`, style: `flex-grow:${q.value}` }))),
+      h('ul', { class: 'split-legend price-legend' }, parts.map((q) => h('li', {},
+        h('span', {}, h('i', { class: `key seg-${q.key}` }), q.label), h('span', { class: 'num', text: `${kr(q.value)} kr` }),
+        h('span', { class: 'num pct', text: q.value > 0 ? `${Math.round((q.value / slot.total) * 100)}%` : '' })))),
+      h('p', { class: 'fine', text: `${E.supplier} adds ${E.markup ? `${kr(E.markup)} kr` : 'nothing'} per kWh.${E.supplierNote ? ` ${E.supplierNote}` : ''}` }));
     put(el.price, head, metrics, h('div', { class: 'price-grid' }, tipCard, breakdown));
 
     const tip = makeTip(tipCard);
-    redraws.price = () => drawPrices(chart, E, now, tip);
+    redraws.price = () => drawPrices(chart, E, p, now, tip);
     redraws.price();
   }
 
-  function drawPrices(host, E, now, tip) {
-    const today = C.dayAt(E, now);
-    const from = today ? today[1].bounds[0] : E.slots[0][0];
-    const days = Object.values(E.days).filter((d) => d.bounds[0] >= from).sort((a, b) => a.bounds[0] - b.bounds[0]);
+  /** A broken price panel must not take the rest of the page with it (it also redraws every minute). */
+  function renderPriceSafely() {
+    try {
+      renderPrice();
+    } catch (error) {
+      delete redraws.price;
+      console.error('price panel failed', error);
+      put(el.price, h('div', { class: 'head' }, h('div', {}, h('h2', { id: 'price-h', text: 'Electricity' }))),
+        h('div', { class: 'panel empty' }, h('strong', { text: 'The price panel could not be drawn' }), h('span', { text: String(error && error.message) })));
+    }
+  }
+
+  function drawPrices(host, E, p, now, tip) {
+    const from = p.day ? p.day.bounds[0] : E.slots[0].start;
+    const days = [p.day, p.tomorrow].filter(Boolean);
     const to = Math.max(from + 86400, ...days.map((d) => d.bounds[1]));
-    const slots = E.slots.filter((s) => s[0] >= from && s[0] < to);
+    const slots = E.slots.filter((sl) => sl.start >= from && sl.start < to);
     const W = widthOf(host);
     const mobile = W < 520;
     const H = onPhone() ? 200 : 236; const top = 10; const bottom = 26;
     const left = mobile ? 36 : 44; const right = 8;
     const plotW = W - left - right; const plotH = H - top - bottom;
     const x = (t) => left + ((t - from) / (to - from)) * plotW;
-    const scale = C.niceScale(Math.max(...slots.map((s) => s[2])));
+    const scale = C.niceScale(Math.max(...slots.map((sl) => sl.total)));
     const y = (v) => top + plotH - (Math.max(0, v) / scale.max) * plotH;
     const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Electricity price per quarter hour, today and tomorrow' });
     for (let i = 0; i <= scale.n; i++) {
       const v = scale.step * i;
       svg.append(s('line', { class: 'grid', x1: left, x2: W - right, y1: y(v), y2: y(v) }), s('text', { class: 'axis', x: left - 8, y: y(v) + 4, 'text-anchor': 'end' }, axisFmt(v)));
     }
-    const lastEnd = slots.length ? slots[slots.length - 1][0] + slots[slots.length - 1][1] : from;
+    const lastEnd = slots.length ? slots[slots.length - 1].start + slots[slots.length - 1].seconds : from;
     if (lastEnd < to) {
       svg.append(s('rect', { class: 'future', x: x(lastEnd), y: top, width: x(to) - x(lastEnd), height: plotH, rx: 4 }));
       if (x(to) - x(lastEnd) > 150) svg.append(s('text', { class: 'axis', x: (x(lastEnd) + x(to)) / 2, y: top + plotH / 2 + 4, 'text-anchor': 'middle' }, 'no prices yet'));
     }
     const hot = days.flatMap((d) => d.windows);
     const cheap = days.map((d) => d.cheapest).filter(Boolean);
-    const inAny = (list, t) => list.some((w) => w[0] <= t && t < w[1]);
+    const inAny = (list, t) => list.some((w) => w.start <= t && t < w.end);
     for (const sl of slots) {
-      const cls = inAny(hot, sl[0]) ? ' hot' : inAny(cheap, sl[0]) ? ' cheap' : '';
-      const x0 = x(sl[0]); const w = Math.max(1, x(sl[0] + sl[1]) - x0 - (plotW / ((to - from) / sl[1]) > 3 ? 0.6 : 0));
-      svg.append(s('rect', { class: `pb${cls}${sl[0] + sl[1] <= now ? ' past' : ''}`, x: x0, y: y(sl[2]), width: w, height: Math.max(0.75, y(0) - y(sl[2])) }));
+      const cls = inAny(hot, sl.start) ? ' hot' : inAny(cheap, sl.start) ? ' cheap' : '';
+      const x0 = x(sl.start); const w = Math.max(1, x(sl.start + sl.seconds) - x0 - (plotW / ((to - from) / sl.seconds) > 3 ? 0.6 : 0));
+      svg.append(s('rect', { class: `pb${cls}${sl.start + sl.seconds <= now ? ' past' : ''}`, x: x0, y: y(sl.total), width: w, height: Math.max(0.75, y(0) - y(sl.total)) }));
     }
     for (const d of days) {
       svg.append(s('line', { class: 'median', x1: x(d.bounds[0]), x2: x(Math.min(d.bounds[1], to)), y1: y(d.median), y2: y(d.median) }));
@@ -285,7 +288,7 @@
     }
     // Ticks every 3 hours from each day's own midnight: a daylight-saving day is 23 or 25 hours long.
     const spans = days.length ? days.map((d) => d.bounds) : [[from, to]];
-    const tomorrowStart = spans.length > 1 ? spans[1][0] : to;
+    const tomorrowStart = p.tomorrow ? p.tomorrow.bounds[0] : to;
     spans.forEach(([d0, d1], i) => {
       for (let t = d0; t < d1 && t < to; t += 3 * 3600) {
         const label = t === d0 ? (i === 0 ? 'Today' : 'Tomorrow') : hm(t);
@@ -296,13 +299,13 @@
     svg.append(s('line', { class: 'now', x1: x(now), x2: x(now), y1: top - 4, y2: top + plotH }));
     // One hit target per hour, so the tooltip carries the hour's four quarters
     for (let t = from; t < lastEnd; t += 3600) {
-      const quarters = slots.filter((sl) => sl[0] >= t && sl[0] < t + 3600);
+      const quarters = slots.filter((sl) => sl.start >= t && sl.start < t + 3600);
       if (!quarters.length) continue;
       const hit = s('rect', { class: 'hit', x: x(t), y: top, width: x(t + 3600) - x(t), height: plotH, tabindex: 0, role: 'img',
-        'aria-label': `${hm(t)}: ${quarters.map((q) => kr(q[2])).join(', ')} kr/kWh` });
+        'aria-label': `${hm(t)}: ${quarters.map((q) => kr(q.total)).join(', ')} kr/kWh` });
       const show = (evt) => tip.show([h('b', { text: `${hm(t)}–${hm(t + 3600)}${t >= tomorrowStart ? ' tomorrow' : ''}` }),
-        quarters.map((q) => h('div', { class: 'row' }, h('span', { text: hm(q[0]) }), h('span', { class: 'num', text: `${kr(q[2])} kr` }))),
-        h('div', { class: 'row total' }, h('span', { text: 'of which spot' }), h('span', { class: 'num', text: `${kr(quarters.reduce((a, q) => a + q[3], 0) / quarters.length)} kr` }))], evt, hit);
+        quarters.map((q) => h('div', { class: 'row' }, h('span', { text: hm(q.start) }), h('span', { class: 'num', text: `${kr(q.total)} kr` }))),
+        h('div', { class: 'row total' }, h('span', { text: 'of which spot' }), h('span', { class: 'num', text: `${kr(quarters.reduce((a, q) => a + q.spot, 0) / quarters.length)} kr` }))], evt, hit);
       hit.addEventListener('pointerenter', show); hit.addEventListener('pointermove', show); hit.addEventListener('focus', show);
       hit.addEventListener('pointerleave', () => tip.hide()); hit.addEventListener('blur', () => tip.hide());
       svg.append(hit);
@@ -769,7 +772,7 @@
     if (!shellReady) { buildShell(); shellReady = true; }
     if (want('top')) renderTop(c);
     if (want('summary')) renderSummary(c);
-    if (all) renderPrice(c);
+    if (all) renderPriceSafely();
     if (want('activity')) renderActivity(c);
     if (want('efficiency')) renderEfficiency(c);
     if (want('models') || want('models-body')) renderModels(c, all || parts.includes('models-head'));
@@ -787,6 +790,6 @@
   });
   window.addEventListener('hashchange', () => { update(); window.scrollTo({ top: 0 }); });
   // The price section is about now: move it with the clock between page rebuilds.
-  setInterval(() => renderPrice(context()), 60000);
+  setInterval(renderPriceSafely, 60000);
   update();
 })();

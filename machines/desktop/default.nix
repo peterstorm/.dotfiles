@@ -734,16 +734,11 @@ in
     ];
     serviceConfig = {
       Type = "oneshot";
-      EnvironmentFile = [
-        config.sops.templates."shelly-plug-env".path
-        config.sops.templates."electricity-alert-env".path # see electricity-price.nix
-      ];
+      EnvironmentFile = config.sops.templates."shelly-plug-env".path;
       ExecStart = [
         "${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-record.py}"
         # The leading "-" lets a missing or unreachable plug fail this step without stopping the page render.
         "-${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-power-record.py}"
-        # Prices (fetched only when a needed day is missing) and Telegram warnings; offline must not stop the page either.
-        "-${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/electricity-price.py} tick"
         "${pkgs.python3}/bin/python3 ${../../scripts/inference/shared/vllm-stats-page.py} --write"
       ];
     };

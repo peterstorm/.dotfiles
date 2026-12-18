@@ -269,6 +269,11 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(list(out), [TOMORROW.isoformat()])
         self.assertEqual(out[TOMORROW.isoformat()]["bounds"], list(ep.day_bounds(TOMORROW)))
 
+    def test_derived_windows_and_cheapest_are_named(self):
+        out = ep.derive(flat_day(DAY, 2.0, spikes=[(17, 21, 3.2), (3, 6, 1.0)]), 1.5, [DAY])[DAY.isoformat()]
+        self.assertEqual(out["windows"], [{"start": D0 + 17 * 3600, "end": D0 + 21 * 3600, "peak": 3.2, "mean": 3.2}])
+        self.assertEqual(out["cheapest"], {"start": D0 + 3 * 3600, "end": D0 + 6 * 3600, "mean": 1.0})
+
 
 class PriceEnergyTest(unittest.TestCase):
     def test_a_reading_is_spread_over_the_slots_it_spans(self):
@@ -379,6 +384,12 @@ class TickTest(unittest.TestCase):
     def alerts(self):
         return json.loads((self.dir / "alerts.json").read_text())
 
+    def page_view(self):
+        """What the stats page makes of the tick's output: the contract between the two scripts."""
+        parsed = page.parse_electricity(json.loads((self.dir / "electricity.json").read_text()))
+        self.assertNotIsInstance(parsed, page.Rejected, parsed)
+        return parsed
+
     def test_a_due_message_is_sent_once_and_remembered(self):
         now = D0 + 17 * 3600 - 600
         self.assertEqual(self.run_tick(now), 0)
@@ -407,17 +418,71 @@ class TickTest(unittest.TestCase):
 
     def test_the_derived_view_is_what_the_page_reads(self):
         self.run_tick(D0 + 12 * 3600, send=False)
-        parsed = page.parse_electricity(json.loads((self.dir / "electricity.json").read_text()))
-        self.assertIsNotNone(parsed)  # the contract between the two scripts
+        parsed = self.page_view()
         self.assertEqual(len(parsed["slots"]), 96 * 2)  # today and tomorrow; yesterday is not priced here
         self.assertEqual(parsed["costByDay"], {DAY.isoformat(): 0.3})  # 0.15 kWh at 2.00 kr
-        self.assertEqual(parsed["days"][DAY.isoformat()]["windows"][0][:2], [D0 + 17 * 3600, D0 + 21 * 3600])
+        window = parsed["days"][DAY.isoformat()]["windows"][0]
+        self.assertEqual((window["start"], window["end"]), (D0 + 17 * 3600, D0 + 21 * 3600))
+        self.assertEqual(set(parsed["slots"][0]), set(page.SLOT_KEYS))
 
     def test_an_offline_fetch_still_writes_what_is_known_and_fails_the_run(self):
         (self.dir / "prices.csv").unlink()
         self.source = FakeSource(offline=True)
         self.assertEqual(self.run_tick(D0 + 12 * 3600), 1)
-        self.assertTrue((self.dir / "electricity.json").exists())
+        self.assertIsNone(self.page_view()["fx"])  # no rate yet, and the page still draws the file
+
+    def prices_bytes(self):
+        return (self.dir / "prices.csv").read_bytes()
+
+    def test_an_unreadable_spot_reply_fails_the_run_and_keeps_the_prices(self):
+        ep.save_prices(flat_day(DAY, 2.0), str(self.dir / "prices.csv"))  # tomorrow missing, so it fetches
+        before = self.prices_bytes()
+        port = self.source.port()._replace(spot=lambda *a: {"nope": []})
+        self.assertEqual(ep.tick(self.env, D0 + 14 * 3600, directory=str(self.dir), send=False, source=port), 1)
+        self.assertEqual(self.prices_bytes(), before)
+
+    def test_a_price_list_missing_a_tariff_writes_no_partial_slots(self):
+        ep.save_prices(flat_day(DAY, 2.0), str(self.dir / "prices.csv"))
+        before = self.prices_bytes()
+        self.source = FakeSource(published=[TOMORROW])
+        port = self.source.port()._replace(charges=lambda code: {"records": WIRE_CHARGES["records"][1:]})  # no grid tariff
+        status = ep.tick(self.env, D0 + 14 * 3600, directory=str(self.dir), send=False, source=port)
+        self.assertEqual(status, 1)
+        self.assertEqual(self.prices_bytes(), before)
+
+    def test_a_failing_or_malformed_exchange_rate_keeps_the_last_one_and_still_saves_prices(self):
+        def ecb_down():
+            raise OSError("ECB down")
+        for fx in (lambda: "<Cube/>", ecb_down):
+            with self.subTest(fx=fx):
+                ep.save_prices(flat_day(DAY, 2.0), str(self.dir / "prices.csv"))  # tomorrow missing, so it fetches
+                (self.dir / "electricity.json").write_text(json.dumps({"fx": {"date": "2026-12-01", "usdPerDkk": 0.15}}))
+                port = FakeSource(published=[TOMORROW]).port()._replace(fx=fx)
+                self.assertEqual(ep.tick(self.env, D0 + 14 * 3600, directory=str(self.dir), send=False, source=port), 0)
+                self.assertEqual(self.page_view()["fx"], {"date": "2026-12-01", "usdPerDkk": 0.15})
+                self.assertEqual(len(ep.load_prices(str(self.dir / "prices.csv"))), 96 * 2)
+
+    def test_a_sent_message_is_remembered_even_if_a_later_send_in_the_same_tick_crashes(self):
+        both_due = flat_day(DAY, 2.0, spikes=[(17, 21, 3.2)]) + flat_day(TOMORROW, 2.0, spikes=[(8, 10, 3.5)])
+        ep.save_prices(both_due, str(self.dir / "prices.csv"))
+        calls = []
+
+        def second_crashes(token, chat, text):
+            calls.append(text)
+            if len(calls) == 2:
+                raise KeyboardInterrupt  # anything the loop does not catch: a kill, a bug
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_tick(D0 + 17 * 3600 - 600, sender=second_crashes)  # the day message, then the window warning
+        self.assertEqual(list(self.alerts()), [f"day:{TOMORROW}"])
+
+    def test_a_corrupt_alerts_file_is_reported_not_silently_reset(self):
+        (self.dir / "alerts.json").write_text("{truncated")
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.run_tick(D0 + 12 * 3600, send=False)
+        self.assertIn("alerts.json is unreadable", err.getvalue())
 
     def test_tomorrow_is_fetched_when_due_retried_while_unpublished_and_then_left_alone(self):
         ep.save_prices(flat_day(DAY, 2.0), str(self.dir / "prices.csv"))
@@ -444,11 +509,55 @@ class TickTest(unittest.TestCase):
         self.assertAlmostEqual(at_18.total, (1.5 + 0.955573 + 0.043 + 0.072 + 0.008) * 1.25, places=5)  # 18:00 is peak tariff
 
 
+class TelegramOutcomeTest(unittest.TestCase):
+    def test_only_an_ok_true_object_is_delivery(self):
+        self.assertEqual(ep.telegram_outcome('{"ok": true, "result": {}}'), ep.Ok(None))
+        for body in ('{"ok": false, "error_code": 400, "description": "chat not found"}', '{"ok": "yes"}', "[]", "null"):
+            self.assertIsInstance(ep.telegram_outcome(body), ep.Err, body)
+
+    def test_a_refusal_names_the_code_and_description(self):
+        err = ep.telegram_outcome('{"ok": false, "error_code": 401, "description": "Unauthorized"}')
+        self.assertEqual(err.reason, "telegram refused: 401 Unauthorized")
+
+    def test_a_non_json_reply_is_a_refusal_not_a_crash(self):
+        err = ep.telegram_outcome("<html>502 Bad Gateway</html>")
+        self.assertIsInstance(err, ep.Err)
+        self.assertIn("not JSON", err.reason)
+
+
+class DaylightSavingDayTest(unittest.TestCase):
+    """The last Sunday of October has 25 hours, 100 slots; the last Sunday of March 23 hours, 92."""
+
+    def test_long_and_short_days_compose_completely_and_derive(self):
+        for day, n in ((dt.date(2026, 10, 25), 100), (dt.date(2026, 3, 29), 92)):
+            prices = ep.compose(spots(day), charges(valid_from=0), "DK2", 0).value
+            self.assertEqual(len(prices), n)
+            self.assertTrue(ep.day_complete(prices, day))
+            self.assertTrue(ep.day_complete(prices[:-1] + [], day) is False)
+            self.assertEqual(list(ep.derive(prices, 1.5, [day])), [day.isoformat()])
+            self.assertIsNone(ep.fetch_window(prices, ep.day_bounds(day)[0] + 3600, day))
+
+    def test_the_grid_tariff_follows_the_wall_clock_through_the_repeated_hour(self):
+        day = dt.date(2026, 10, 25)
+        prices = ep.compose(spots(day), charges(valid_from=0), "DK2", 0).value
+        hours = [ep.dk_local(p.start).hour for p in prices]
+        self.assertEqual(hours.count(2), 8)  # 02:00-03:00 happens twice
+        self.assertEqual({p.grid for p in prices if ep.dk_local(p.start).hour == 2}, {0.106175})
+
+    def test_energy_across_the_repeated_hour_counts_once_on_its_own_day(self):
+        day = dt.date(2026, 10, 25)
+        start, _ = ep.day_bounds(day)
+        prices = [price(t, 2.0) for t in range(start, start + 5 * 3600, 900)]
+        rows = [{"ts": start + 3 * 3600 + 450, "interval": 3600, "wh": 1000}]  # straddles the second 02:00
+        out = ep.price_energy(rows, prices)
+        self.assertEqual(out, {"costByDay": {day.isoformat(): 2.0}, "pricedKwhByDay": {day.isoformat(): 1.0}})
+
+
 class ConfigTest(unittest.TestCase):
     def test_defaults_are_copenhagen_radius_and_altid(self):
         c = ep.Config.from_env({})
-        self.assertEqual((c.area, c.grid_owner, c.grid_code, c.supplier, c.markup, c.factor, c.lead_seconds),
-                         ("DK2", "Radius Elnet A/S", "DT_C_01", "Altid Energi", 0.0, 1.5, 1800))
+        self.assertEqual((c.area, c.grid_owner, c.grid_code, c.supplier, c.supplier_note, c.markup, c.factor, c.lead_seconds),
+                         ("DK2", "Radius Elnet A/S", "DT_C_01", "Altid Energi", "", 0.0, 1.5, 1800))
 
 
 if __name__ == "__main__":
