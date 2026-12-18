@@ -5,6 +5,9 @@
 #   old Zyxel router   FreeBritney5GHz  5 GHz  priority 10
 #   both routers       FreeBritney      2.4 GHz priority 0 (reach fallback)
 #
+# Both routers serve one address plan (scripts/network/routers.json), so the
+# desktop gets its 192.168.0.80 reservation behind either.
+#
 # Only one router is ever present, so a 5 GHz profile always outranks the
 # 2.4 GHz one. That ordering is the point: on the MediaTek MT7927 a 2.4 GHz
 # association sat for five minutes until the bgscan scan/roam started; that

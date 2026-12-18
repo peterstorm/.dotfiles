@@ -133,7 +133,6 @@ in
     ./shelly-plug.nix
     ./cloudflared-tunnel.nix
     ./wifi.nix
-    ./router-state.nix
     ./boot-default.nix
   ];
 

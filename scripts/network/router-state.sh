@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
-# Run the router desired-state tool from a checkout: decrypts the router logins and Wi-Fi PSKs from sops into
-# this process's environment only (never argv, never a file), then runs scripts/network/router-state/main.ts.
+# Run the router desired-state tool from a checkout: decrypts every secret routers.json names (its `secrets`
+# map: environment variable -> sops file and key under secrets/hosts/homelab/) into this process's environment
+# only (never argv, never a file), then runs scripts/network/router-state/main.ts.
 #
-#   scripts/network/router-state.sh check              # whichever router answers
-#   scripts/network/router-state.sh plan 3bredband     # what apply would send, secrets masked
-#   scripts/network/router-state.sh apply freebritney  # after moving back to the old router
+#   scripts/network/router-state.sh check                                   # whichever router is on
+#   scripts/network/router-state.sh plan 3bredband                          # what apply would send, secrets masked
+#   scripts/network/router-state.sh apply 3bredband                         # reservations, then each band
+#   scripts/network/router-state.sh renumber 3bredband https://192.168.1.1  # the cutover onto the address plan
 #
-# Needs a sops key that opens secrets/hosts/desktop/ (the peterstorm key or the desktop's host key).
+# Needs a sops key that opens secrets/hosts/homelab/ (the peterstorm key, or the homelab's host key).
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-get() { sops -d --extract "[\"$2\"]" "$root/secrets/hosts/desktop/$1"; }
+main="$root/scripts/network/router-state/main.ts"
 
-NR5111_USER=$(get router.yaml nr5111_user)
-NR5111_PASSWORD=$(get router.yaml nr5111_admin_password)
-EX3600_USER=$(get router.yaml ex3600_user)
-EX3600_PASSWORD=$(get router.yaml ex3600_admin_password)
-BREDBAND_PSK=$(get wifi.yaml bredband-psk)
-FREEBRITNEY_PSK=$(get wifi.yaml freebritney-psk)
-export NR5111_USER NR5111_PASSWORD EX3600_USER EX3600_PASSWORD BREDBAND_PSK FREEBRITNEY_PSK
+while read -r env file key; do
+  if ! value=$(sops -d --extract "[\"$key\"]" "$root/secrets/hosts/homelab/$file"); then
+    echo "router-state.sh: cannot open $key in secrets/hosts/homelab/$file (sealed there? a key that opens it?)" >&2
+    exit 2
+  fi
+  export "$env=$value"
+done < <(bun "$main" secrets)
 
-exec bun "$root/scripts/network/router-state/main.ts" "$@"
+exec bun "$main" "$@"

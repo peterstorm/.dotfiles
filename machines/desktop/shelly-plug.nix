@@ -5,8 +5,8 @@
 # The plug joins only 2.4 GHz `FreeBritney` (WPA2, PSK in
 # secrets/hosts/homelab/wifi.yaml). Both routers broadcast that SSID: the old
 # Zyxel natively, the 3Bredband NR5111 on its 2.4 GHz radio (split from the
-# 5 GHz `3Bredband-1DD1` on 2026-12-18 via its DAL API, login in
-# secrets/hosts/desktop/router.yaml). So the plug needs no reconfiguration when
+# 5 GHz `3Bredband-1DD1` on 2026-12-18 via its DAL API; both routers' settings
+# are declared in scripts/network/routers.json). So the plug needs no reconfiguration when
 # the box moves, and the recorder reaches it by mDNS name
 # (shellyplugmg3-9070696e53ac.local) instead of a per-router address.
 #
