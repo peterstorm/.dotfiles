@@ -10,12 +10,13 @@ secrets/
 │   └── github-org.yaml
 ├── hosts/{hostname}/ # Host-specific secrets (NixOS)
 │   ├── desktop/
+│   │   ├── router.yaml           # 3Bredband Zyxel NR5111 (192.168.1.1) admin login (zyxel_user, zyxel_admin_password), for its DAL API; not used by any service
 │   │   └── shelly.yaml           # Shelly Plug login, sealed to the desktop's own age key (/var/lib/sops-nix/keys.txt) so desktop services can read it
 │   ├── homelab/
 │   │   ├── cloudflare.yaml       # Terraform's Cloudflare API token (api_token only; read ephemerally)
 │   │   ├── cloudflare-ids.yaml   # zone and account ids (identifiers; Terraform may keep these in state)
-│   │   ├── router.yaml           # Zyxel router admin login (zyxel_user, zyxel_admin_password), for the OPAL API ops script
-│   │   └── shelly.yaml           # Shelly Plug (ai-workstation, 192.168.0.58) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
+│   │   ├── router.yaml           # FreeBritney Zyxel EX3600-T0 admin login (zyxel_user, zyxel_admin_password), for the OPAL API ops script
+│   │   └── shelly.yaml           # Shelly Plug (ai-workstation, shellyplugmg3-9070696e53ac.local) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
 │   └── laptop-xps/
 │       └── example.yaml
 └── users/{username}/ # User-specific secrets (home-manager)

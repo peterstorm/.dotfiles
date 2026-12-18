@@ -718,7 +718,8 @@ in
     # only Qwen through SGLang in this interval, so these rows are attributable
     # facts; older mixed-runtime rows remain Historical aggregate.
     environment.VLLM_METRICS_URLS = "http://127.0.0.1:8000/metrics http://127.0.0.1:8001/metrics http://127.0.0.1:8010/metrics http://127.0.0.1:8011/metrics";
-    environment.SHELLY_HOST = "192.168.0.58"; # the workstation's plug; see shelly-plug.nix
+    # The workstation's plug by its mDNS name, which resolves behind either router; see shelly-plug.nix.
+    environment.SHELLY_HOST = "shellyplugmg3-9070696e53ac.local";
     # The page script reads its template, CSS and JS from here (a directory in the store, next to the script).
     environment.VLLM_STATS_PAGE_ASSETS = "${../../scripts/inference/shared/stats-page}";
     environment.VLLM_STATS_LEGACY_ATTRIBUTIONS = builtins.toJSON [

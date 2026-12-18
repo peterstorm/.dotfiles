@@ -8,6 +8,12 @@
 # /etc/NetworkManager/system-connections so the old router keeps working
 # unchanged when the box moves back; leave those files alone.
 #
+# The 3Bredband router also broadcasts `FreeBritney` on its 2.4 GHz radio (for
+# the Shelly plug; see shelly-plug.nix), so both profiles are in range here.
+# autoconnect-priority keeps NetworkManager on this 5 GHz profile: at equal
+# priority it picked the 2.4 GHz FreeBritney after a radio restart (2026-12-18).
+# Behind the old router this SSID is absent, so FreeBritney still wins there.
+#
 # The pin has no 2.4 GHz fallback: if the router's 5 GHz radio is off or out of
 # reach, this profile never associates. That shows as `nmcli -f
 # GENERAL.STATE dev show wlp10s0` stuck in "disconnected" with "No network with
@@ -40,6 +46,7 @@
           type = "wifi";
           interface-name = "wlp10s0";
           autoconnect = true;
+          autoconnect-priority = 10; # above the imperative FreeBritney profiles (0)
         };
         wifi = {
           ssid = "3Bredband-1DD1";
