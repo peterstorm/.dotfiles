@@ -103,9 +103,11 @@
             hmUsers = [
               # core-apps restores the user config the August HM decoupling
               # stranded (nvim, tmux, ...); the window-manager role owns
-              # ~/.xmonad/xmonad.hs + xmobar. No homelab-sync roles: this box
-              # runs none of those services.
-              { username = "peterstorm"; roles = [ "core-apps" "window-manager/xmonad" "dunst" ]; }
+              # ~/.xmonad/xmonad.hs + xmobar. Of the homelab-sync roles only the
+              # vault's git sync: it keeps ~/dev/notes on GitHub's main, which the
+              # obsidian plugin writes into. The official Obsidian Sync stays on
+              # the homelab alone.
+              { username = "peterstorm"; roles = [ "core-apps" "window-manager/xmonad" "dunst" "obsidian-git-sync" ]; }
             ];
             machine = [ "laptop-xps" ];
             NICs = [ "wlp0s20f3" ];
@@ -152,9 +154,10 @@
             roles = [ "core" "ssh" "wifi" "efi" "bluetooth" "dual-desktop-plasma" "nvidia-graphics" ];
             hmUsers = [
               # No sops-homelab: the Gemini key it carried is no longer needed
-              # (cortex embeds locally). No homelab-sync roles either: the
-              # obsidian/vdirsyncer/sonarr services run on the homelab box.
-              { username = "peterstorm"; roles = [ "core-apps" "window-manager/xmonad" "dunst" "desktop-audio" ]; }
+              # (cortex embeds locally). Of the homelab-sync roles only the
+              # vault's git sync (~/dev/notes, pushed with a notes-only deploy
+              # key); Obsidian Sync, vdirsyncer and sonarr run on the homelab box.
+              { username = "peterstorm"; roles = [ "core-apps" "window-manager/xmonad" "dunst" "desktop-audio" "obsidian-git-sync" ]; }
             ];
             machine = [ "desktop" ];
             NICs = [ "wlp5s0" "enp6s0" ];
