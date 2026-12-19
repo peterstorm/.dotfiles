@@ -68,6 +68,14 @@ sha256 at the same path were kept, the 37 others removed, the 46 that differ (13
 and all 156 hashed against jcartu's published sha256 (`package.manifest`, digest `c25c11da…`). To
 retire the 2.65 dataset, `zfs promote rpool/models/ds41/warmind-1214-duo` first.
 
+**Engram block size, checked 2026-12-19** (`zdb -dddd` per file): all eight `engram-*.safetensors`
+(188.8 GiB) are in **16K** blocks. They descend by block clone from trellismx-1214's dd-written 16K
+tables (2.35 → 2.65 by reflink → this dataset by `zfs clone`), and a clone keeps its source's blocks.
+That is what decode needs: Flare reads ~1 KB rows at random, and 1M blocks capped the 1214 package
+at ~148 tok/s on 2026-12-16 (ds41-1214-trellismx runbook). The expert extents are 16K too (2.35 had
+them at 1M); they only matter at load, since gb202-tp2-dcp2 keeps every weight resident. Re-check
+after any re-download: a file the downloader writes takes the dataset's 16K, a `cp` keeps its source's.
+
 ## Operating
 
     scripts/inference/switch-primary.sh duo          # from another primary: the full transaction
