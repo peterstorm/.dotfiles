@@ -338,7 +338,7 @@ button.cloud-row:focus-visible { outline: 2px solid var(--focus); outline-offset
   body { font-size: 14.5px; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric:nth-child(odd) { border-left: 0; padding-left: 0; }
-  .metric:nth-child(even) { border-left: 1px solid var(--rule); }
+  .metric:nth-child(even) { border-left: 1px solid var(--rule); padding-left: 18px; }
   .metric .value { font-size: 23px; }
   .stepper .label { min-width: 8em; }
   .col-share { display: none; }
