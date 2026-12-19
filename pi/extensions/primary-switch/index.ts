@@ -6,7 +6,6 @@ import { errorMessage, probeServedModels, servedModelSourceFromRegistry } from "
 import { type ArtexSync, describeArtexSync } from "./artex.js";
 import { defaultCredentialsPath, syncArtexToPrimary } from "./artex-http.js";
 import {
-	PRIMARY_PROVIDER as PROVIDER,
 	parseSwitchRequest,
 	runPrimarySwitch,
 	SWITCH_REQUESTS,
@@ -37,21 +36,22 @@ function ports(pi: ExtensionAPI, ctx: ExtensionCommandContext): SwitchPorts {
 				return { code: 1, stdout: "", stderr: `cannot run ${script}: ${errorMessage(error)}`, killed: false };
 			}
 		},
-		probeServed: async () => {
-			const entry = (await probeServedModels([PROVIDER], source))[PROVIDER];
-			if (!entry) return { ok: false, error: `${PROVIDER} was not probed` };
+		probeServed: async (provider) => {
+			const entry = (await probeServedModels([provider], source))[provider];
+			if (!entry) return { ok: false, error: `${provider} was not probed` };
 			return entry.ok ? { ok: true, value: entry.value.id } : entry;
 		},
-		selectModel: async (servedId) => {
-			const model = ctx.modelRegistry.find(PROVIDER, servedId);
-			if (!model) return { ok: false, error: `${PROVIDER}/${servedId} is served but missing from pi/models.json` };
+		selectModel: async (provider, servedId) => {
+			const model = ctx.modelRegistry.find(provider, servedId);
+			if (!model) return { ok: false, error: `${provider}/${servedId} is served but missing from pi/models.json` };
 			try {
-				if (!(await pi.setModel(model))) return { ok: false, error: `no credentials for ${PROVIDER}` };
+				if (!(await pi.setModel(model))) return { ok: false, error: `no credentials for ${provider}` };
 			} catch (error) {
-				return { ok: false, error: `cannot select ${PROVIDER}/${servedId}: ${errorMessage(error)}` };
+				return { ok: false, error: `cannot select ${provider}/${servedId}: ${errorMessage(error)}` };
 			}
-			return { ok: true, value: `${PROVIDER}/${servedId}` };
+			return { ok: true, value: `${provider}/${servedId}` };
 		},
+		sessionModel: () => (ctx.model ? { provider: ctx.model.provider, id: ctx.model.id } : undefined),
 		artex: (primary, servedId, mode) =>
 			syncArtexToPrimary(primary, servedId, mode, { registry: ctx.modelRegistry, credentialsPath: defaultCredentialsPath() }),
 		sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

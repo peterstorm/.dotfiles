@@ -22,7 +22,7 @@ import {
 	type ProfileWrite,
 	syncArtex,
 } from "./artex.js";
-import { PRIMARY_PROVIDER, type Primary } from "./switch.js";
+import { PROVIDER_OF, type Primary } from "./switch.js";
 
 export type ArtexCredentials = Readonly<{ url: string; username: string; password: string }>;
 
@@ -172,13 +172,15 @@ export async function syncArtexToPrimary(
 		const lookup = await loadArtexCredentials(wiring.credentialsPath);
 		if (lookup.kind === "absent") return { kind: "skipped", reason: `no ARTEX credentials at ${wiring.credentialsPath}` };
 		if (lookup.kind === "unusable") return setup(lookup.detail);
-		const model = wiring.registry.find(PRIMARY_PROVIDER, servedId);
+		// The primary's own provider: duo-warmind's catalog entry points ARTEX at the proxy's :8002.
+		const provider = PROVIDER_OF[primary];
+		const model = wiring.registry.find(provider, servedId);
 		if (!model?.baseUrl || !model.contextWindow) {
-			return setup(`${PRIMARY_PROVIDER}/${servedId} has no baseUrl or contextWindow in pi/models.json`);
+			return setup(`${provider}/${servedId} has no baseUrl or contextWindow in pi/models.json`);
 		}
 		const newProfileKey = async (): Promise<string> => {
-			const key = await wiring.registry.getApiKeyForProvider(PRIMARY_PROVIDER);
-			if (!key) throw new Error(`no API key for ${PRIMARY_PROVIDER} to give the new profile`);
+			const key = await wiring.registry.getApiKeyForProvider(provider);
+			if (!key) throw new Error(`no API key for ${provider} to give the new profile`);
 			return key;
 		};
 		const target = artexTarget(primary, { id: servedId, baseUrl: model.baseUrl, contextWindow: model.contextWindow });

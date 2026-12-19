@@ -16,9 +16,11 @@
 # The card's serving settings are fixed in pins.sh
 # (TRELLISMX_CARD_ARGS: DSpark MTP7, adaptive verification within 64 rows). What this
 # script chooses:
-#   MAX_CONCURRENCY   8 (default), 1 to the core's 16: requests decoded at once. The
-#                     KV cache is what GPU memory the serving slots leave, so 8 slots
-#                     hold more KV than 16 (runbook: Measured on desktop).
+#   MAX_CONCURRENCY   the pins' TRELLISMX_DEFAULT_CONCURRENCY by default (8 here and for
+#                     1214; 4 for the DUO core, whose resident deployments capture 4), 1 to
+#                     the core's TRELLISMX_CORE_SLOTS: requests decoded at once. The KV cache
+#                     is what GPU memory the serving slots leave, so 8 slots hold more KV
+#                     than 16 (runbook: Measured on desktop).
 #   EMBEDDING_TABLES  disk (default): the 188.8 GiB Engram tables are read from the
 #                     package on NVMe through io_uring. ram needs 320 GiB of host
 #                     RAM and is refused on desktop's 96 GB.
@@ -65,7 +67,7 @@ EMBEDDING_TABLES="$(trellismx_resolve_embedding_tables "${EMBEDDING_TABLES:-disk
   "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)")" || exit 2
 ROW_CACHE="$(trellismx_resolve_gib ROW_CACHE "${ROW_CACHE:-32G}")" || exit 2
 PREFIX_CACHE="$(trellismx_resolve_gib PREFIX_CACHE "${PREFIX_CACHE:-16G}")" || exit 2
-MAX_CONCURRENCY="$(trellismx_resolve_concurrency "${MAX_CONCURRENCY:-8}")" || exit 2
+MAX_CONCURRENCY="$(trellismx_resolve_concurrency "${MAX_CONCURRENCY:-$TRELLISMX_DEFAULT_CONCURRENCY}")" || exit 2
 SCHEDULER="${SCHEDULER:-balanced}"
 case "$SCHEDULER" in
   balanced | throughput) ;;
