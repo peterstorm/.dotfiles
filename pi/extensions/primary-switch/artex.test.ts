@@ -71,7 +71,7 @@ describe("the engines, against their launchers", () => {
 			GLM_SWITCH: "hyperflare",
 			DEEPSEEK_SWITCH: "flare",
 			DS41_1214_RUN: "ds4-native",
-			DUO_SWITCH: "flare",
+			DUO_SWITCH: "flare-duo",
 		};
 		const fromScript = new Map<string, Engine>();
 		// An arm may continue over lines; its launcher is the last "$NAME" before the arm's `;;`.
@@ -92,11 +92,15 @@ describe("the engines, against their launchers", () => {
 		const capacity = read("scripts/inference/glm53/glm53-v18-hyperflare/pins.sh");
 		const slots = new RegExp(`^\\s+(?:[a-z]+ \\| )*${mode}(?: \\| [a-z]+)*\\) echo "[01] (\\d+)" ;;$`, "m").exec(capacity)?.[1];
 		expect(Number(slots)).toBe(ENGINE_LANES.hyperflare);
-		// Flare's slots are TrellisMX's launcher default (the 1214 wrapper runs this shared launcher),
-		// which switch-primary.sh keeps by clearing MAX_CONCURRENCY from the switcher's environment.
+		// Flare's slots are the shared TrellisMX launcher's default, its pins' TRELLISMX_DEFAULT_CONCURRENCY
+		// (the 1214 pins inherit 1017's; the DUO pins set their own), which switch-primary.sh keeps by
+		// clearing MAX_CONCURRENCY from the switcher's environment.
 		const trellis = read("scripts/inference/deepseek/ds41-trellismx/run-ds41-trellismx.sh");
-		const flareSlots = /^MAX_CONCURRENCY="\$\(trellismx_resolve_concurrency "\$\{MAX_CONCURRENCY:-(\d+)\}"\)"/m.exec(trellis)?.[1];
-		expect(Number(flareSlots)).toBe(ENGINE_LANES.flare);
+		expect(trellis).toMatch(/^MAX_CONCURRENCY="\$\(trellismx_resolve_concurrency "\$\{MAX_CONCURRENCY:-\$TRELLISMX_DEFAULT_CONCURRENCY\}"\)"/m);
+		const defaultSlots = (pins: string) => Number(/^TRELLISMX_DEFAULT_CONCURRENCY=(\d+)$/m.exec(read(pins))?.[1]);
+		expect(read("scripts/inference/deepseek/ds41-1214-trellismx/pins.sh")).not.toMatch(/^TRELLISMX_DEFAULT_CONCURRENCY=/m);
+		expect(defaultSlots("scripts/inference/deepseek/ds41-trellismx/pins.sh")).toBe(ENGINE_LANES.flare);
+		expect(defaultSlots("scripts/inference/deepseek/ds41-1214-duo/pins.sh")).toBe(ENGINE_LANES["flare-duo"]);
 		expect(read("scripts/inference/switch-primary.sh")).toMatch(/^TRELLISMX_ENV=\(-u MAX_CONCURRENCY /m);
 	});
 
@@ -163,8 +167,13 @@ describe("the agent shape an engine allows", () => {
 		expect(targetFor("warmind")).toEqual({ ...targetFor("deepseek-1214"), model: "warmind-1214-native" });
 	});
 
-	it("hands ARTEX either DUO model on the one Flare container's shape: they share its 8 slots", () => {
-		expect(targetFor("duo")).toEqual({ ...targetFor("deepseek"), model: "deepseek-v4.1-flash-1214-duo-tp2" });
+	it("hands ARTEX either DUO model on the one DUO container's shape: they share its 4 slots", () => {
+		expect(targetFor("duo")).toEqual({
+			model: "deepseek-v4.1-flash-1214-duo-tp2",
+			baseUrl: BASE,
+			contextWindowK: 400,
+			shape: { workers: 3, tasks: 1 },
+		});
 		expect(targetFor("duo-warmind")).toEqual({ ...targetFor("duo"), model: "warmind-1214-duo-tp2" });
 	});
 

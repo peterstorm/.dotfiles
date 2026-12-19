@@ -225,7 +225,8 @@ describe("syncing over HTTP", () => {
 			},
 			credentialsPath: goodCredentials(),
 		});
-		expect(sync).toMatchObject({ kind: "synced", target: { model: "warmind-1214-duo-tp2", baseUrl: warmindBase, shape: { workers: 3, tasks: 2 } } });
+		// The DUO container's 4 slots: 3 workers and 1 task at once.
+		expect(sync).toMatchObject({ kind: "synced", target: { model: "warmind-1214-duo-tp2", baseUrl: warmindBase, shape: { workers: 3, tasks: 1 } } });
 		expect(fake.rows().find((row) => row.name === MANAGED_PROFILE)).toMatchObject({
 			model: "warmind-1214-duo-tp2",
 			base_url: warmindBase,
