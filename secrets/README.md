@@ -10,12 +10,17 @@ secrets/
 │   └── github-org.yaml
 ├── hosts/{hostname}/ # Host-specific secrets (NixOS)
 │   ├── desktop/
-│   │   └── shelly.yaml           # Shelly Plug login, sealed to the desktop's own age key (/var/lib/sops-nix/keys.txt) so desktop services can read it
+│   │   ├── router.yaml           # nr5111_user, nr5111_admin_password (3Bredband NR5111): the source to copy into homelab/router.yaml (below), then delete; nothing reads it any more
+│   │   ├── shelly.yaml           # Shelly Plug login, sealed to the desktop's own age key (/var/lib/sops-nix/keys.txt) so desktop services can read it
+│   │   ├── telegram.yaml         # telegram_token: reclaw's bot token (the same value as homelab/reclaw.yaml), for the electricity-price warnings (machines/desktop/electricity-price.nix). Copied without being written out: `sops -d --extract '["telegram_token"]' secrets/hosts/homelab/reclaw.yaml | jq -Rs '{telegram_token: .}' | sops -e --input-type json --output-type yaml --filename-override secrets/hosts/desktop/telegram.yaml /dev/stdin > secrets/hosts/desktop/telegram.yaml`; repeat it when the bot token is rotated
+│   │   └── wifi.yaml             # bredband-psk, freebritney-psk: the desktop's NetworkManager profiles (machines/desktop/wifi.nix)
 │   ├── homelab/
 │   │   ├── cloudflare.yaml       # Terraform's Cloudflare API token (api_token only; read ephemerally)
 │   │   ├── cloudflare-ids.yaml   # zone and account ids (identifiers; Terraform may keep these in state)
-│   │   ├── router.yaml           # Zyxel router admin login (zyxel_user, zyxel_admin_password), for the OPAL API ops script
-│   │   └── shelly.yaml           # Shelly Plug (ai-workstation, 192.168.0.58) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
+│   │   ├── reclaw.yaml           # reclaw's tokens and logins (roles/reclaw); telegram_token also sends failed-unit alerts (machines/homelab/failure-alert.nix)
+│   │   ├── router.yaml           # the home routers' admin logins: ex3600_user/ex3600_admin_password (FreeBritney EX3600-T0), and nr5111_user/nr5111_admin_password (3Bredband NR5111) once copied in (see below); both answer at 192.168.0.1, never at once. For the router-state tool: scripts/network/routers.json `secrets` names every key it reads, machines/homelab/router-state.nix checks hourly
+│   │   ├── shelly.yaml           # Shelly Plug (ai-workstation, shellyplugmg3-9070696e53ac.local) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
+│   │   └── wifi.yaml             # freebritney-psk, and bredband-psk once copied in: the homelab's NetworkManager profiles (machines/homelab/network.nix) and the router-state tool
 │   └── laptop-xps/
 │       └── example.yaml
 └── users/{username}/ # User-specific secrets (home-manager)
@@ -29,6 +34,27 @@ secrets/
     └── peterstorm/
         └── personal-github.yaml
 ```
+
+## Pending: the 3Bredband secrets for the homelab
+
+`nr5111_user`, `nr5111_admin_password` (`desktop/router.yaml`) and `bredband-psk` (`desktop/wifi.yaml`) are sealed
+for the desktop only. Until they are copied into `homelab/`, the homelab leaves them out: `lib/sops.nix`
+`sealedKeys` reads which keys a file holds (the names are plaintext), so a module can skip an absent key instead of
+sops-nix failing the whole activation, and every homelab rebuild prints a warning naming them. Copy them with a key
+that opens both directories (the peterstorm key; the host keys each open only their own), from a checkout:
+
+```bash
+for k in nr5111_user nr5111_admin_password; do
+  sops -d --extract "[\"$k\"]" secrets/hosts/desktop/router.yaml | jq -Rs . \
+    | sops set --value-stdin secrets/hosts/homelab/router.yaml "[\"$k\"]"
+done
+sops -d --extract '["bredband-psk"]' secrets/hosts/desktop/wifi.yaml | jq -Rs . \
+  | sops set --value-stdin secrets/hosts/homelab/wifi.yaml '["bredband-psk"]'
+git rm secrets/hosts/desktop/router.yaml
+```
+
+Then empty `NOT_YET_SEALED` in `tests/router-state.test.ts` (the test fails until you do), and rebuild the homelab:
+the warnings go, `homelab-wifi-bredband` appears and the hourly check can log in to the NR5111.
 
 ## Secrets Terraform reads
 

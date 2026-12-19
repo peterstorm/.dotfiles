@@ -4,6 +4,7 @@
 Inputs (``VLLM_STATS_DIR``, default /var/lib/vllm-stats):
   stats.csv   token deltas per endpoint/model (vllm-stats-record.py)
   power.csv   wall-socket energy per interval (vllm-stats-power-record.py), optional
+  electricity.json  Danish full prices and what each day's energy cost (electricity-price.py), optional
 
 Output: ``heatmap/index.html`` (the path the HTTP unit serves), a static page whose
 data is embedded as JSON and whose views (period, models, charts, cost) are drawn
@@ -38,7 +39,8 @@ LEGACY_COLUMNS = ["ts", "when", "prompt_tokens", "generation_tokens", "requests"
 PRICING_SOURCE = "LiteLLM model DB"
 PRICING_AS_OF = "15 Sep 2026"
 DEFAULT_CACHE_HIT = 0.95
-# Electricity price per kWh, USD, for the energy cost shown next to the cloud equivalent.
+# Electricity price per kWh, USD, for energy on days electricity-price.py has not priced (before it ran, or
+# when its file is missing). Priced days use what the power actually cost, slot by slot.
 DEFAULT_TARIFF = 0.30
 # Intervals longer than this span downtime inside the observation gap; they
 # deflate the rate and are excluded from the active-hour computation.
@@ -197,6 +199,65 @@ def load_power(path):
     with open(path, newline="") as stream:
         parsed = [parse_power_row(row) for row in csv.DictReader(stream)]
     return sorted((row for row in parsed if row is not None), key=lambda row: row["ts"])
+
+
+ELECTRICITY_KEYS = {"area", "supplier", "supplierNote", "gridOwner", "markup", "vat", "factor", "updatedTs", "fx",
+                    "days", "slots", "costByDay", "pricedKwhByDay"}
+SLOT_KEYS = ("start", "seconds", "total", "spot", "grid", "transmission", "system", "tax", "markup")
+WINDOW_KEYS = ("start", "end", "peak", "mean")
+CHEAPEST_KEYS = ("start", "end", "mean")
+
+
+class Rejected(NamedTuple):
+    """Why electricity.json cannot be drawn: the page shows no price panel and the render says why."""
+    reason: str
+
+
+def _numbers(obj, keys):
+    return isinstance(obj, dict) and all(isinstance(obj.get(k), (int, float)) and not isinstance(obj.get(k), bool) for k in keys)
+
+
+def _is_price_day(day):
+    return (isinstance(day, dict) and isinstance(day.get("bounds"), list) and len(day["bounds"]) == 2
+            and isinstance(day.get("median"), (int, float)) and isinstance(day.get("windows"), list)
+            and all(_numbers(w, WINDOW_KEYS) for w in day["windows"])
+            and (day.get("cheapest") is None or _numbers(day["cheapest"], CHEAPEST_KEYS)))
+
+
+def parse_electricity(raw):
+    """electricity.json -> the part the page draws, or Rejected with the reason. A malformed file must cost
+    the page its price panel, never the whole page."""
+    if not isinstance(raw, dict):
+        return Rejected("not a JSON object")
+    missing = sorted(ELECTRICITY_KEYS - raw.keys())
+    if missing:
+        return Rejected(f"missing {', '.join(missing)}")
+    if not (isinstance(raw["slots"], list) and all(_numbers(r, SLOT_KEYS) for r in raw["slots"])):
+        return Rejected("a slot lacks one of " + ", ".join(SLOT_KEYS))
+    if not all(isinstance(raw[k], dict) for k in ("days", "costByDay", "pricedKwhByDay")):
+        return Rejected("days, costByDay and pricedKwhByDay must be objects")
+    if not all(_is_price_day(d) for d in raw["days"].values()):
+        return Rejected("a day lacks bounds, median, windows or cheapest in the current shape")
+    fx = raw["fx"]
+    if fx is not None and not _numbers(fx, ("usdPerDkk",)):
+        return Rejected("fx has no usdPerDkk")
+    return {k: raw[k] for k in sorted(ELECTRICITY_KEYS)}
+
+
+def load_electricity(path):
+    """The price panel's data, or None. A file that is there but rejected is reported on stderr: a writer and
+    reader out of step after a partial deploy would otherwise just hide the panel."""
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path) as stream:
+            parsed = parse_electricity(json.load(stream))
+    except (OSError, ValueError) as error:
+        parsed = Rejected(f"unreadable: {error}")
+    if isinstance(parsed, Rejected):
+        print(f"{path} not drawn: {parsed.reason}", file=sys.stderr)
+        return None
+    return parsed
 
 
 # --- Payload (functional core) -----------------------------------------------
@@ -387,7 +448,7 @@ def build_latest(rows, models, model_index):
     return {"ts": row["ts"], "model": model_index[row["model"]]}
 
 
-def build_payload(rows, power_rows, now_ts):
+def build_payload(rows, power_rows, now_ts, electricity=None):
     """Everything the page draws, as plain JSON-serialisable data. Pure."""
     models = build_models(rows)
     model_index = {m["name"]: i for i, m in enumerate(models)}
@@ -407,6 +468,7 @@ def build_payload(rows, power_rows, now_ts):
         "pricingSource": PRICING_SOURCE,
         "pricingAsOf": PRICING_AS_OF,
         "tariff": DEFAULT_TARIFF,
+        "electricity": electricity,
         "defaultCacheHit": DEFAULT_CACHE_HIT,
     }
 
@@ -453,7 +515,8 @@ def main(argv=None):
     if not rows:
         print("no ledger data yet — first run only seeds the baseline")
         return 0
-    payload = build_payload(rows, load_power(os.path.join(DIR, "power.csv")), int(time.time()))
+    payload = build_payload(rows, load_power(os.path.join(DIR, "power.csv")), int(time.time()),
+                            load_electricity(os.path.join(DIR, "electricity.json")))
     gen = sum(sum(u[2] for u in day["u"]) for day in payload["days"])
     print(
         f"{len(payload['models'])} builds in {len(payload['families'])} families · "

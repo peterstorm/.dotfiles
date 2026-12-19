@@ -1,0 +1,68 @@
+{
+  "addressPlan": {
+    "why": "one plan behind every router: the routers are never on at the same time, so every machine keeps its address (homelab .28 is the k3s node identity, Cilium's API host and the cloudflared origin; .240-.250, outside the pool, are Cilium's load balancers; desktop .80 is the inference endpoint). A router whose LAN is not this plan is moved with `renumber`",
+    "lan": { "ipAddress": "192.168.0.1", "dhcpMin": "192.168.0.2", "dhcpMax": "192.168.0.239" },
+    "reservations": [
+      { "mac": "58:47:ca:70:8e:b1", "ip": "192.168.0.28", "name": "homelab eno1: node identity (k3s, Cilium, cloudflared, SSH)" },
+      { "mac": "10:6f:d9:af:20:73", "ip": "192.168.0.29", "name": "homelab wlp3s0: transmission externalIP" },
+      { "mac": "ac:f2:3c:25:e5:9f", "ip": "192.168.0.80", "name": "desktop wlp10s0: inference endpoint, Prometheus target" },
+      { "mac": "90:70:69:6e:53:ac", "ip": "192.168.0.58", "name": "Shelly plug: reclaw scripts/workstation-power.ts polls this address" }
+    ]
+  },
+  "secrets": {
+    "EX3600_USER": { "file": "router.yaml", "key": "ex3600_user" },
+    "EX3600_PASSWORD": { "file": "router.yaml", "key": "ex3600_admin_password" },
+    "NR5111_USER": { "file": "router.yaml", "key": "nr5111_user" },
+    "NR5111_PASSWORD": { "file": "router.yaml", "key": "nr5111_admin_password" },
+    "FREEBRITNEY_PSK": { "file": "wifi.yaml", "key": "freebritney-psk" },
+    "BREDBAND_PSK": { "file": "wifi.yaml", "key": "bredband-psk" }
+  },
+  "routers": {
+    "3bredband": {
+      "model": "NR5111",
+      "transport": "plain",
+      "login": { "userEnv": "NR5111_USER", "passwordEnv": "NR5111_PASSWORD" },
+      "wifi": {
+        "2g": {
+          "ssid": "FreeBritney",
+          "security": "WPA2-Personal",
+          "pskEnv": "FREEBRITNEY_PSK",
+          "channel": 1,
+          "bandwidth": 20,
+          "why": "the old router's 2.4 GHz SSID and PSK, so the Shelly plug (2.4 GHz only) and every machine's 2.4 GHz fallback join either router unchanged; channel 1 at 20 MHz as on the old router"
+        },
+        "5g": {
+          "ssid": "3Bredband-1DD1",
+          "security": "WPA3-Personal-Transition",
+          "pskEnv": "BREDBAND_PSK",
+          "channel": 44,
+          "bandwidth": 160,
+          "why": "fixed, not Auto: Auto moved it to DFS channel 52 after a radio restart on 2026-12-18. 160 MHz at 44 still spans DFS 52-64; 80 MHz is the radar-free fallback"
+        }
+      }
+    },
+    "freebritney": {
+      "model": "EX3600-T0",
+      "transport": "opal",
+      "login": { "userEnv": "EX3600_USER", "passwordEnv": "EX3600_PASSWORD" },
+      "wifi": {
+        "2g": {
+          "ssid": "FreeBritney",
+          "security": "WPA2-Personal",
+          "pskEnv": "FREEBRITNEY_PSK",
+          "channel": 1,
+          "bandwidth": 20,
+          "why": "fixed 2026-12-06: channel 1 is farthest from the one foreign AP (11); 40 MHz would straddle two of 1/6/11"
+        },
+        "5g": {
+          "ssid": "FreeBritney5GHz",
+          "security": "WPA2-Personal",
+          "pskEnv": "FREEBRITNEY_PSK",
+          "channel": 36,
+          "bandwidth": 80,
+          "why": "fixed 2026-12-06: 36-48 is the one Danish 5 GHz block without DFS; Auto/160 MHz on 104 dropped clients on radar hits"
+        }
+      }
+    }
+  }
+}
