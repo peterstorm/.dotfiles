@@ -6,7 +6,7 @@
 # tables); that the trust pins are jcartu's key (fingerprint = sha256 of the key); that the
 # runtime is Local Inference Lab's pinned image with the pinned Flare 0.7.7 release binary
 # (Dockerfile.flare-binary checks its sha256 and version); that the serving pins are the card's
-# resident command (gb202-tp2-dcp2, 4 slots, MTP 7 within 32 rows) with no server-wide steering
+# resident command as Flare 0.7.7 takes it (gb202-tp2-dcp2, 4 slots, adaptive MTP 7) with no server-wide steering
 # (stock on :8000); that the names agree with switch-primary.sh, warmind-duo-proxy and Pi's
 # catalog; that the wrappers select the DUO pins through the shared scripts; and that the
 # dataset is declared and the container catalogued.
@@ -103,8 +103,12 @@ contains "$BUILD" '--build-arg "FLARE_BINARY_SHA256=$TRELLISMX_FLARE_BINARY_SHA2
 [ "$TRELLISMX_DEPLOYMENT" = gb202-tp2-dcp2 ] || fail "the DUO serves the resident gb202-tp2-dcp2 deployment"
 [ "$TRELLISMX_CORE_SLOTS" = 4 ] && [ "$TRELLISMX_DEFAULT_CONCURRENCY" = 4 ] || fail "v2.1's resident deployments are captured for 4 slots"
 card=" ${TRELLISMX_CARD_ARGS[*]} "
-for arg in '--mtp-draft-tokens 7' '--mtp-adaptive-verification ' '--mtp-max-verification-token-budget 32' '--kv-cache-limit memory'; do
+for arg in '--mtp-draft-tokens 7' '--mtp-adaptive-verification ' '--kv-cache-limit memory'; do
   [[ "$card" == *" $arg"* ]] || fail "TRELLISMX_CARD_ARGS lacks the card's $arg"
+done
+# Released 0.7.7 refuses these two (its first launch, 2026-12-19): the core's settings apply.
+for arg in --mtp-max-verification-token-budget --mtp-adaptive-verification-alpha; do
+  [[ "$card" != *" $arg "* ]] || fail "TRELLISMX_CARD_ARGS passes $arg, which Flare 0.7.7's CLI refuses"
 done
 # :8000 is stock: a server-wide steering default would make every client WARMIND.
 [[ "$card" != *core-parameter* ]] || fail "the DUO must not set a server-wide --core-parameter (stock on :8000)"

@@ -66,15 +66,16 @@ TRELLISMX_RUNTIME_ENV=(CUDA_DEVICE_MAX_CONNECTIONS=32)
 
 # --- serving ---------------------------------------------------------------------
 # v2.1's resident deployments are captured for C=4 (to fit 2x 96 GB with zero offload); v2.2 is
-# announced on the same weight files to restore C=16. The card's resident command: MTP 7 with
-# adaptive verification inside 32 rows (the TrellisMX profiles use 64).
+# announced on the same weight files to restore C=16. The card's resident command, as far as
+# released Flare 0.7.7 takes it: MTP 7 with adaptive verification. The card also passes
+# --mtp-max-verification-token-budget 32 and --mtp-adaptive-verification-alpha 1.0, which 0.7.7's
+# CLI no longer accepts ("unexpected argument" at the first launch, 2026-12-19; the switch rolled
+# back): there they come from the core's own settings.
 TRELLISMX_CORE_SLOTS=4
 TRELLISMX_DEFAULT_CONCURRENCY=4
 TRELLISMX_CARD_ARGS=(
   --mtp-draft-tokens 7
   --mtp-adaptive-verification
-  --mtp-max-verification-token-budget 32
-  --mtp-adaptive-verification-alpha 1.0
   --kv-cache-limit memory
 )
 
