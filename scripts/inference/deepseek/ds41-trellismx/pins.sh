@@ -61,6 +61,12 @@ TRELLISMX_IMAGE="peterstorm/flare-ds41-trellismx:flare-${TRELLISMX_FLARE_VERSION
 TRELLISMX_LABEL_FLARE_IMAGE="ai.peterstorm.inference.flare-image"
 TRELLISMX_LABEL_VERSION="org.opencontainers.image.version"
 TRELLISMX_LABEL_REVISION="org.opencontainers.image.revision"
+# How the image is built (build-ds41-trellismx-image.sh): ./Dockerfile adds only the uid 1000
+# mapping to the published image. A package that needs a Flare newer than Local Inference Lab
+# publishes sets Dockerfile.flare-binary and the upstream release tarball's URL and sha256.
+TRELLISMX_DOCKERFILE="Dockerfile"
+TRELLISMX_FLARE_BINARY_URL=""
+TRELLISMX_FLARE_BINARY_SHA256=""
 
 # --- the profile -----------------------------------------------------------------
 TRELLISMX_CONTAINER="ds41-flash-trellismx-tp2"
@@ -73,8 +79,10 @@ TRELLISMX_BOOT_RECEIPT_NAME="trellismx-boot-receipt.txt"
 # must be local NVMe.
 TRELLISMX_DEFAULT_ROOT="/models/nvme2/ds41-trellismx"
 # The slots the core prepared captured graphs for: flare refuses a --max-concurrency
-# above it. The run script's MAX_CONCURRENCY chooses how many of them serve.
+# above it. The run script's MAX_CONCURRENCY chooses how many of them serve, by default
+# TRELLISMX_DEFAULT_CONCURRENCY (what switch-primary.sh serves, and what Pi sizes ARTEX for).
 TRELLISMX_CORE_SLOTS=16
+TRELLISMX_DEFAULT_CONCURRENCY=8
 # The card's serving settings for gb202-tp2, fixed here rather than offered as knobs:
 # DSpark MTP drafting 7 with adaptive verification inside 64 rows, and a KV cache
 # sized from the GPU memory left once the weights and the serving slots' graphs and

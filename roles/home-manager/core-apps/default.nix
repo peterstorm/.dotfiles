@@ -69,6 +69,8 @@
     docker-compose
     bun
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code
+    # Antigravity CLI (`agy`), not the IDE in overlays/antigravity.nix.
+    inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.antigravity-cli
     inputs.loom-tui.packages.${pkgs.stdenv.hostPlatform.system}.default
   ];
 

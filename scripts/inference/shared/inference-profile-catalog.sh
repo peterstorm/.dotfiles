@@ -40,6 +40,7 @@ INFERENCE_PROFILE_CONTAINERS=(
   ds41-1214-warmind-native
   ds41-flash-trellismx-tp2
   ds41-1214-flash-trellismx-tp2
+  ds41-1214-flash-duo-tp2
 )
 
 # Running + waiting requests from one bridge's /metrics (series prefixed

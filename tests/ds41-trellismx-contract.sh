@@ -113,7 +113,11 @@ contains "$DOCKERFILE" 'ENTRYPOINT ["/usr/local/bin/flare"]'
 absent "$DOCKERFILE" 'COPY '
 absent "$DOCKERFILE" 'ADD '
 contains "$BUILD" '--build-arg "FLARE_IMAGE=$TRELLISMX_FLARE_IMAGE"'
-contains "$BUILD" '- <"$SCRIPT_DIR/Dockerfile"'
+contains "$BUILD" '- <"$SCRIPT_DIR/$TRELLISMX_DOCKERFILE"'
+# 1017 (and 1214, which inherits it) build the published image as it is; only a profile that
+# pins an upstream binary (duo) uses Dockerfile.flare-binary.
+[ "$TRELLISMX_DOCKERFILE" = Dockerfile ] && [ -z "$TRELLISMX_FLARE_BINARY_URL$TRELLISMX_FLARE_BINARY_SHA256" ] \
+  || fail "the 1017 profile builds ./Dockerfile with no binary override"
 contains "$BUILD" 'trellismx_image_matches_pins "$labels"'
 contains "$BUILD" '[ "$version" = "flare $TRELLISMX_FLARE_VERSION" ]'
 
@@ -143,7 +147,8 @@ contains "$RUN" 'run /models/model.safetensors'
 contains "$RUN" '--deployment "$TRELLISMX_DEPLOYMENT"'
 contains "$RUN" '--no-advertise'
 contains "$RUN" '"${TRELLISMX_CARD_ARGS[@]}"'
-contains "$RUN" 'MAX_CONCURRENCY="$(trellismx_resolve_concurrency "${MAX_CONCURRENCY:-8}")" || exit 2'
+contains "$RUN" 'MAX_CONCURRENCY="$(trellismx_resolve_concurrency "${MAX_CONCURRENCY:-$TRELLISMX_DEFAULT_CONCURRENCY}")" || exit 2'
+[ "$TRELLISMX_DEFAULT_CONCURRENCY" = 8 ] || fail "the TrellisMX profiles serve 8 slots by default"
 contains "$RUN" '--max-concurrency "$MAX_CONCURRENCY"'
 contains "$RUN" '--embedding-table-cache-size "$ROW_CACHE"'
 contains "$RUN" '--prefix-cache-memory "$PREFIX_CACHE"'

@@ -131,9 +131,11 @@ in
     ./comfyui.nix
     ./blender-previz.nix
     ./shelly-plug.nix
+    ./electricity-price.nix
     ./cloudflared-tunnel.nix
     ./wifi.nix
     ./boot-default.nix
+    ./warmind-duo-proxy.nix
   ];
 
   # MT7927 WiFi + Bluetooth. Deliberately not importing
@@ -709,7 +711,7 @@ in
   # reset with every container restart or runtime switch. To keep a true lifetime stat, record
   # per-interval token deltas into an append-only CSV on this box's disk
   # (/var/lib/vllm-stats/stats.csv) every 15 minutes, and render a
-  # period-scoped stats page from it (tokens, models, energy, cloud-equivalent cost).
+  # period-scoped stats page from it (tokens, models, energy, electricity price, cloud-equivalent cost).
   # The CSV survives everything except the disk.
   systemd.services.vllm-stats-record = {
     description = "Append local inference token usage deltas to the durable ledger";
@@ -717,6 +719,8 @@ in
     # the final aggregate scrape before model-aware recording. Port 8000 served
     # only Qwen through SGLang in this interval, so these rows are attributable
     # facts; older mixed-runtime rows remain Historical aggregate.
+    # Not :8002 (warmind-duo-proxy.nix): its /metrics is Flare's own on :8000, passed
+    # through, so scraping both would count every token twice.
     environment.VLLM_METRICS_URLS = "http://127.0.0.1:8000/metrics http://127.0.0.1:8001/metrics http://127.0.0.1:8010/metrics http://127.0.0.1:8011/metrics";
     # The workstation's plug by its mDNS name, which resolves behind either router; see shelly-plug.nix.
     environment.SHELLY_HOST = "shellyplugmg3-9070696e53ac.local";
@@ -799,9 +803,11 @@ in
   };
 
   # Expose the concurrent inference endpoints (Qwen/DeepSeek/GLM on 8000 and
-  # Muse on 8001, both --network host), the native engine's metrics bridge
-  # (8010), the Hyperflare metrics bridge (8011), and the stats heatmap server
-  # (8090). sshd opens 22 itself; the wifi role opens 8081. Merges with those.
-  # The bridges are read-only and carry no secrets.
-  networking.firewall.allowedTCPPorts = [ 8000 8001 8010 8011 8090 ];
+  # Muse on 8001, both --network host), the WARMIND endpoint of the DUO primary
+  # (8002, warmind-duo-proxy.nix: ARTEX on homelab and Pi reach it over the LAN),
+  # the native engine's metrics bridge (8010), the Hyperflare metrics bridge
+  # (8011), and the stats heatmap server (8090). sshd opens 22 itself; the wifi
+  # role opens 8081. Merges with those. The bridges are read-only and carry no
+  # secrets; the proxy holds none either (callers bring their own key to Flare).
+  networking.firewall.allowedTCPPorts = [ 8000 8001 8002 8010 8011 8090 ];
 }

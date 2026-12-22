@@ -173,10 +173,17 @@
         # as a skill's `fallback:`), like the scheduled skills already do. The
         # desktop (192.168.0.80:8000) dropped off the LAN 2026-11-26 19:30 and
         # chat failed every turn for two days while skills answered on Claude.
-        # No model pin: chat takes the Claude CLI default (claude-opus-5.5,
-        # see the 2026-11-24 note above). A fallback turn moves the
-        # conversation onto Claude until /new (reclaw ADR 0015).
-        RECLAW_CHAT_FALLBACK_BACKEND = "claude";
+        # 2026-12-22: an ordered list (reclaw ADR 0016), so it holds whichever
+        # backend is primary. A single "claude" could never run while
+        # AGENT_BACKEND was claude. Sonnet first: when only the primary model is
+        # refused, the conversation keeps its context. A Claude usage limit or
+        # outage skips to pi, and that turn moves the conversation until /new.
+        # Needs reclaw PR #29; older code ignores this name (no chat fallback).
+        RECLAW_CHAT_FALLBACK = "claude:sonnet,pi";
+        # Model of every Claude run that pins none (chat, skills, research), so
+        # the interactive /model default no longer decides it. An alias or a
+        # hyphenated id: reclaw refuses to start on a dotted one.
+        RECLAW_CLAUDE_MODEL = "opus";
         # Each agent run gets its own transient scope in reclaw-agents.slice
         # (defined above). A timed-out run is torn down as a whole cgroup, which
         # also reaches setsid/nohup descendants that a PID signal never could.
@@ -201,7 +208,7 @@
         # pi authenticates with its own OAuth login (~/.pi/agent/auth.json), not
         # sops keys. Not self-hosted: Copilot quota and rate limits are the new
         # failure mode, and both count as "cannot serve" — chat falls back to
-        # Claude (RECLAW_CHAT_FALLBACK_BACKEND), skills to their `fallback:`. The
+        # Claude (RECLAW_CHAT_FALLBACK), skills to their `fallback:`. The
         # earlier pins (desktop-vllm with GLM, DeepSeek or WARMIND; github-copilot
         # with claude-sonnet-5.5 or claude-opus-5.5) are in
         # `git log -p -- roles/reclaw/default.nix`.

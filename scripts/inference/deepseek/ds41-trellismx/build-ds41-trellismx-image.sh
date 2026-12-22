@@ -6,16 +6,32 @@
 # built on desktop, 2026-12-13). No GPU
 # needed; safe while another profile serves. It builds the selected profile's runtime
 # (select-pins.sh): 1017 keeps the 0.7.4 image, TRELLISMX_PROFILE=1214
-# builds the 0.7.5 one, tagged apart by version and digest.
+# builds the 0.7.5 one, tagged apart by version and digest. A profile whose pins set
+# TRELLISMX_DOCKERFILE=Dockerfile.flare-binary (duo: Flare 0.7.7) gets that base image with
+# the pinned upstream release binary in place of its flare, checked by sha256 in the build.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/inference/deepseek/ds41-trellismx/select-pins.sh
 source "$SCRIPT_DIR/select-pins.sh"
 
-docker build --progress=plain -t "$TRELLISMX_IMAGE" \
-  --build-arg "FLARE_IMAGE=$TRELLISMX_FLARE_IMAGE" \
-  - <"$SCRIPT_DIR/Dockerfile"
+BUILD_ARGS=(--build-arg "FLARE_IMAGE=$TRELLISMX_FLARE_IMAGE")
+case "$TRELLISMX_DOCKERFILE" in
+  Dockerfile) ;;
+  Dockerfile.flare-binary)
+    [ -n "$TRELLISMX_FLARE_BINARY_URL" ] && [[ "$TRELLISMX_FLARE_BINARY_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
+      echo "error: Dockerfile.flare-binary needs TRELLISMX_FLARE_BINARY_URL and a sha256 TRELLISMX_FLARE_BINARY_SHA256" >&2
+      exit 2
+    }
+    BUILD_ARGS+=(--build-arg "FLARE_BINARY_URL=$TRELLISMX_FLARE_BINARY_URL"
+      --build-arg "FLARE_BINARY_SHA256=$TRELLISMX_FLARE_BINARY_SHA256"
+      --build-arg "FLARE_VERSION=$TRELLISMX_FLARE_VERSION"
+      --build-arg "FLARE_REVISION=$TRELLISMX_FLARE_REVISION") ;;
+  *) echo "error: TRELLISMX_DOCKERFILE must be Dockerfile or Dockerfile.flare-binary, not '$TRELLISMX_DOCKERFILE'" >&2; exit 2 ;;
+esac
+
+docker build --progress=plain -t "$TRELLISMX_IMAGE" "${BUILD_ARGS[@]}" \
+  - <"$SCRIPT_DIR/$TRELLISMX_DOCKERFILE"
 labels="$(docker image inspect "$TRELLISMX_IMAGE" --format "$(trellismx_image_labels_format)")"
 mismatch="$(trellismx_image_matches_pins "$labels")" || { echo "error: built image $mismatch" >&2; exit 1; }
 # flare resolves its state through getpwuid: uid 1000 must own /flare-home in the image.

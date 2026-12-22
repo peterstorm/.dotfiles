@@ -12,7 +12,6 @@ import {
 	contextWindowK,
 	describeArtexSync,
 	type Engine,
-	isRecord,
 	ENGINE_LANES,
 	ENGINE_OF,
 	MANAGED_PROFILE,
@@ -27,7 +26,8 @@ import {
 } from "./artex";
 import { profileBody } from "./artex-http";
 import { desktopRow, type FakeRow, type FakeSettings, fakeArtex, fakeArtexPort } from "./artex.testkit";
-import { PRIMARIES, PRIMARY_PROVIDER, type Primary } from "./switch";
+import { catalogModels } from "./catalog.testkit";
+import { PRIMARIES, PROVIDER_OF, type Primary } from "./switch";
 
 const REPO = join(import.meta.dir, "../../..");
 const read = (path: string): string => readFileSync(join(REPO, path), "utf8");
@@ -35,21 +35,13 @@ const BASE = "http://192.168.0.80:8000/v1";
 /** A profile id as the parser mints it. */
 const pid = (id: number): ProfileId => id as ProfileId;
 
-/** Pi's catalog entries under the primaries' provider: id -> contextWindow, parsed, never cast. */
-function catalogWindows(): ReadonlyMap<string, number> {
-	const root: unknown = JSON.parse(read("pi/models.json"));
-	const providers = isRecord(root) ? root.providers : undefined;
-	const provider = isRecord(providers) ? providers[PRIMARY_PROVIDER] : undefined;
-	const models: unknown = isRecord(provider) ? provider.models : undefined;
-	const entries = Array.isArray(models)
-		? models.flatMap((model: unknown) =>
-				isRecord(model) && typeof model.id === "string" && typeof model.contextWindow === "number"
-					? [[model.id, model.contextWindow] as const]
-					: [],
-			)
-		: [];
-	return new Map(entries);
-}
+/** Pi's catalog entries under one provider: id -> contextWindow. */
+const catalogWindows = (providerName: string): ReadonlyMap<string, number> =>
+	new Map(
+		catalogModels(providerName).flatMap((model) =>
+			typeof model.id === "string" && typeof model.contextWindow === "number" ? [[model.id, model.contextWindow] as const] : [],
+		),
+	);
 
 const SERVED: Readonly<Record<Primary, string>> = {
 	glm: "glm-5.3-flash-hyperflare-tp2-v18",
@@ -57,10 +49,15 @@ const SERVED: Readonly<Record<Primary, string>> = {
 	deepseek: "deepseek-v4.1-flash-1214-trellismx-tp2",
 	"deepseek-1214": "deepseek-v4.1-flash-1214-native",
 	warmind: "warmind-1214-native",
+	duo: "deepseek-v4.1-flash-1214-duo-tp2",
+	"duo-warmind": "warmind-1214-duo-tp2",
 };
 
+/** A primary's catalog window, from its own provider's entries. */
+const windowOf = (primary: Primary): number | undefined => catalogWindows(PROVIDER_OF[primary]).get(SERVED[primary]);
+
 const targetFor = (primary: Primary): ArtexTarget => {
-	const window = catalogWindows().get(SERVED[primary]);
+	const window = windowOf(primary);
 	if (window === undefined) throw new Error(`${SERVED[primary]} missing from pi/models.json`);
 	return artexTarget(primary, { id: SERVED[primary], baseUrl: BASE, contextWindow: window });
 };
@@ -74,6 +71,7 @@ describe("the engines, against their launchers", () => {
 			GLM_SWITCH: "hyperflare",
 			DEEPSEEK_SWITCH: "flare",
 			DS41_1214_RUN: "ds4-native",
+			DUO_SWITCH: "flare-duo",
 		};
 		const fromScript = new Map<string, Engine>();
 		// An arm may continue over lines; its launcher is the last "$NAME" before the arm's `;;`.
@@ -94,11 +92,15 @@ describe("the engines, against their launchers", () => {
 		const capacity = read("scripts/inference/glm53/glm53-v18-hyperflare/pins.sh");
 		const slots = new RegExp(`^\\s+(?:[a-z]+ \\| )*${mode}(?: \\| [a-z]+)*\\) echo "[01] (\\d+)" ;;$`, "m").exec(capacity)?.[1];
 		expect(Number(slots)).toBe(ENGINE_LANES.hyperflare);
-		// Flare's slots are TrellisMX's launcher default (the 1214 wrapper runs this shared launcher),
-		// which switch-primary.sh keeps by clearing MAX_CONCURRENCY from the switcher's environment.
+		// Flare's slots are the shared TrellisMX launcher's default, its pins' TRELLISMX_DEFAULT_CONCURRENCY
+		// (the 1214 pins inherit 1017's; the DUO pins set their own), which switch-primary.sh keeps by
+		// clearing MAX_CONCURRENCY from the switcher's environment.
 		const trellis = read("scripts/inference/deepseek/ds41-trellismx/run-ds41-trellismx.sh");
-		const flareSlots = /^MAX_CONCURRENCY="\$\(trellismx_resolve_concurrency "\$\{MAX_CONCURRENCY:-(\d+)\}"\)"/m.exec(trellis)?.[1];
-		expect(Number(flareSlots)).toBe(ENGINE_LANES.flare);
+		expect(trellis).toMatch(/^MAX_CONCURRENCY="\$\(trellismx_resolve_concurrency "\$\{MAX_CONCURRENCY:-\$TRELLISMX_DEFAULT_CONCURRENCY\}"\)"/m);
+		const defaultSlots = (pins: string) => Number(/^TRELLISMX_DEFAULT_CONCURRENCY=(\d+)$/m.exec(read(pins))?.[1]);
+		expect(read("scripts/inference/deepseek/ds41-1214-trellismx/pins.sh")).not.toMatch(/^TRELLISMX_DEFAULT_CONCURRENCY=/m);
+		expect(defaultSlots("scripts/inference/deepseek/ds41-trellismx/pins.sh")).toBe(ENGINE_LANES.flare);
+		expect(defaultSlots("scripts/inference/deepseek/ds41-1214-duo/pins.sh")).toBe(ENGINE_LANES["flare-duo"]);
 		expect(read("scripts/inference/switch-primary.sh")).toMatch(/^TRELLISMX_ENV=\(-u MAX_CONCURRENCY /m);
 	});
 
@@ -108,7 +110,7 @@ describe("the engines, against their launchers", () => {
 			const { contextWindowK: k } = targetFor(primary);
 			expect(k).toBeGreaterThanOrEqual(32);
 			expect(k).toBeLessThanOrEqual(1000);
-			expect(k * 1000).toBeLessThanOrEqual(catalogWindows().get(SERVED[primary]) ?? 0);
+			expect(k * 1000).toBeLessThanOrEqual(windowOf(primary) ?? 0);
 		}
 		expect(contextWindowK(400_000)).toBe(400);
 		expect(contextWindowK(262_144)).toBe(262);
@@ -163,6 +165,16 @@ describe("the agent shape an engine allows", () => {
 		// What /switch warmind does for ARTEX: the managed profile names WARMIND's served id, so ARTEX
 		// runs WARMIND with no request parameters of its own.
 		expect(targetFor("warmind")).toEqual({ ...targetFor("deepseek-1214"), model: "warmind-1214-native" });
+	});
+
+	it("hands ARTEX either DUO model on the one DUO container's shape: they share its 4 slots", () => {
+		expect(targetFor("duo")).toEqual({
+			model: "deepseek-v4.1-flash-1214-duo-tp2",
+			baseUrl: BASE,
+			contextWindowK: 400,
+			shape: { workers: 3, tasks: 1 },
+		});
+		expect(targetFor("duo-warmind")).toEqual({ ...targetFor("duo"), model: "warmind-1214-duo-tp2" });
 	});
 
 	it("hands ARTEX deepseek's (1214 TrellisMX) 400K catalog cap, not Flare's 1M engine context", () => {
