@@ -55,6 +55,12 @@
       openssl
     ];
 
+    # Skills that read the open web run in a sandbox (reclaw docs/adr/0017):
+    # bwrap builds it and socat links its loopback port to reclaw's egress
+    # proxy. Both must be on the service PATH below; without them every
+    # `web-reader` skill fails rather than run unsandboxed.
+    environment.systemPackages = with pkgs; [ bubblewrap socat ];
+
     # Redis instance for reclaw on port 6381. Dedicated port, not 6380: fugue's
     # hand-rolled dev redis convention (redis-server --daemonize yes, started to
     # dodge the busy 6379) grabbed 6380 on 2026-09-15 and reclaw — whose redis
