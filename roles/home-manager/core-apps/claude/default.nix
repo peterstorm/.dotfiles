@@ -48,12 +48,12 @@ let
   # plugins, CLI-added marketplaces) survive while these managed keys are
   # enforced from the dotfiles.
   managedSettings = {
-    # 2026-11-24: opus-5.5 at medium effort (was opus[1m]/high). This is the
-    # machine-wide Claude Code default — the reclaw service takes it for every
-    # run on the Claude backend that has no per-skill model pin (the chat
-    # fallback, skills declaring `backend: claude`). AGENT_BACKEND itself is
-    # pi (roles/reclaw).
-    model = "claude-opus-5.5";
+    # 2026-11-24: opus at medium effort (was opus[1m]/high). This is the
+    # machine-wide Claude Code default. The reclaw service pins its own model
+    # (RECLAW_CLAUDE_MODEL, roles/reclaw).
+    # 2026-12-22: was "claude-opus-5.5", which the CLI refuses: Claude ids use
+    # hyphens (claude-opus-5-5); the dotted name is GitHub Copilot's, for pi.
+    model = "opus";
     effortLevel = "medium";
     autoCompactEnabled = true;
     env = { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1"; };
