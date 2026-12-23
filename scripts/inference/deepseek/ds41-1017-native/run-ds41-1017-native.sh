@@ -55,6 +55,8 @@ source "$SCRIPT_DIR/../../shared/inference-api-key.sh"
 source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
 # shellcheck source=scripts/inference/shared/inference-store-replicas.sh
 source "$SCRIPT_DIR/../../shared/inference-store-replicas.sh"
+# shellcheck source=scripts/inference/shared/inference-gpu-session.sh
+source "$SCRIPT_DIR/../../shared/inference-gpu-session.sh"
 
 IMAGE="ds4-native-dev:2"
 # 0023a8f (2026-11-25, merged 2026-11-29 as c9eba3a): 3583e5a (Store replicas, served from 2026-11-24)
@@ -117,8 +119,11 @@ STORE="$NATIVE/experts.ds4n"
 # nofail: without it the launch warns and serves STORE alone). STORE_REPLICAS, once set, is what is
 # served (empty: STORE alone), and a replica it names must exist. Checked, and the launch's --store,
 # mounts and depth derived, under "Store replicas" below.
+# NVME2 is the desktop's second drive; tests/ds41-1017-native-engram-contract.sh points it at a temp
+# dir, so the defaults below never depend on what the host running the test has installed.
+NVME2="${NVME2:-/models/nvme2}"
 if [ -z "${STORE_REPLICAS+set}" ]; then
-  STORE_REPLICAS="$(inference_default_replicas /models/nvme2 /models/nvme2/ds41/experts.ds4n)"
+  STORE_REPLICAS="$(inference_default_replicas "$NVME2" "$NVME2/ds41/experts.ds4n")"
 fi
 REPLICA_DEPTH="${REPLICA_DEPTH:-}"
 GGUF="$MODELS_DIR/engram/DeepSeek-V4.1-Flash-1017-MXFP4.gguf"
@@ -138,10 +143,10 @@ GGUF="$MODELS_DIR/engram/DeepSeek-V4.1-Flash-1017-MXFP4.gguf"
 # (nofail: without it the launch warns and reads rows from the GGUF); ENGRAM, once set, is what is
 # served (empty: rows from the GGUF), and a copy it names must exist and check.
 if [ -z "${ENGRAM+set}" ]; then
-  if mountpoint -q /models/nvme2 2>/dev/null; then
-    ENGRAM=/models/nvme2/ds41/engram.ds4n
+  if mountpoint -q "$NVME2" 2>/dev/null; then
+    ENGRAM="$NVME2/ds41/engram.ds4n"
   else
-    echo "warning: /models/nvme2 is not mounted; Engram rows from the GGUF (default copy: /models/nvme2/ds41/engram.ds4n)" >&2
+    echo "warning: $NVME2 is not mounted; Engram rows from the GGUF (default copy: $NVME2/ds41/engram.ds4n)" >&2
     ENGRAM=
   fi
 fi
@@ -172,7 +177,10 @@ SWEEP_SLOTS="${SWEEP_SLOTS:-384}"
 # neither is read from the NVMe (1.7 ms against 0.36 from a record), a fifth of the Loads and over half
 # of the wait for them: 3,400 records serve ~7 % more tok/s than 3,000 on every arm, for 7 GiB more
 # pinned (61 GiB); with the server loaded ~8 GiB then stay free, and ZFS's ARC gives way past that.
-# RAM_RECORDS=3000 is the setting before 2026-11-13.
+# RAM_RECORDS=3000 is the setting before 2026-11-13. The SLOTS default is measured on the headless
+# boot; the launch lowers it when a desktop session holds VRAM (workstation gates, below). An
+# explicit SLOTS is taken as given.
+SLOTS_GIVEN="${SLOTS:+yes}"
 SLOTS="${SLOTS:-$((8528 - 78 * (LANES - 1)))}"
 RAM_RECORDS="${RAM_RECORDS:-3400}"
 # How the RAM tier chooses its records: victim (exclusive: the Experts the VRAM Slots evicted, copied down
@@ -373,6 +381,15 @@ for row in "${gpu_rows[@]}"; do
   [[ "$name" == *"RTX PRO 6000 Blackwell"* ]] || die "GPU ${index// /} is not an RTX PRO 6000 Blackwell: $name"
   ((${memory_used// /} <= 1024)) || die "GPU ${index// /} has ${memory_used// /} MiB in use; stop every GPU workload"
 done
+# A graphical session keeps up to the gate's 1 GiB on a GPU, which the headless default has no
+# room for (shared/inference-gpu-session.sh; measured on 1214, the same default and engine shapes).
+if [ -z "$SLOTS_GIVEN" ]; then
+  desktop_mib="$(inference_gpu_session_mib)" || die "nvidia-smi gave no memory reading"
+  SLOTS="$(inference_session_slots "$SLOTS" "$desktop_mib")"
+  if ((desktop_mib > 256)); then
+    echo "a desktop session holds ${desktop_mib} MiB of a GPU: ${SLOTS} Slots (set SLOTS to override)"
+  fi
+fi
 inference_remove_container_if_present "$NAME"
 if ss -H -ltn | awk '{print $4}' | grep -Eq '(^|:)8000$'; then
   die "host port 8000 is already listening; stop the active profile first"

@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1
+# A Flare runtime for a package that needs a newer Flare than Local Inference Lab has published
+# as an image: their pinned image (the base: Debian plus /usr/local/bin/flare, which links only
+# libc), with /usr/local/bin/flare replaced by NVIDIA/hyperflare-inference's released Linux
+# binary. The release tarball is fetched by URL and refused unless its sha256 is the pinned one
+# (the release's own published asset digest); the binary must then report the pinned version.
+#
+# Otherwise as ./Dockerfile: uid 1000 with home /flare-home (flare resolves its state through
+# getpwuid), and labels that say what runs: the base image, the Flare version and revision of
+# the binary (overriding the base's OCI labels), and the tarball digest.
+#
+# First used by the WARMIND-1214 DUO profile (deepseek/ds41-1214-duo/pins.sh: Flare v0.7.7, which
+# the 2.65 bpw DUO core requires). Built by build-ds41-trellismx-image.sh when the selected pins
+# set TRELLISMX_DOCKERFILE=Dockerfile.flare-binary.
+ARG FLARE_IMAGE=ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d8993bd8d33f7f0aaf1ab893235866dbb65d57b1dd03c1e86b1
+FROM ${FLARE_IMAGE}
+ARG FLARE_IMAGE
+ARG FLARE_BINARY_URL
+ARG FLARE_BINARY_SHA256
+ARG FLARE_VERSION
+ARG FLARE_REVISION
+
+USER root
+ADD ${FLARE_BINARY_URL} /tmp/flare-release.tgz
+RUN test -n "${FLARE_BINARY_SHA256}" \
+    && echo "${FLARE_BINARY_SHA256}  /tmp/flare-release.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/flare-release.tgz -C /tmp flare/flare \
+    && install -m 0755 /tmp/flare/flare /usr/local/bin/flare \
+    && rm -rf /tmp/flare /tmp/flare-release.tgz \
+    && test "$(/usr/local/bin/flare --version)" = "flare ${FLARE_VERSION}"
+RUN groupadd --gid 1000 flareop \
+    && useradd --uid 1000 --gid 1000 --home-dir /flare-home --no-create-home --no-log-init \
+        --shell /usr/sbin/nologin flareop \
+    && install -d -o 1000 -g 1000 -m 700 /flare-home \
+    && test "$(getent passwd 1000 | cut -d: -f6)" = /flare-home
+
+LABEL ai.peterstorm.inference.flare-image="${FLARE_IMAGE}" \
+      ai.peterstorm.inference.flare-binary-sha256="${FLARE_BINARY_SHA256}" \
+      org.opencontainers.image.version="${FLARE_VERSION}" \
+      org.opencontainers.image.revision="${FLARE_REVISION}"
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility HOME=/flare-home
+USER 1000:1000
+WORKDIR /flare-home
+EXPOSE 8000
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/flare"]
+CMD ["--help"]

@@ -266,6 +266,27 @@ button.cloud-row:focus-visible { outline: 2px solid var(--focus); outline-offset
 .eff-stats .value small { font-size: 12.5px; font-weight: 550; color: var(--muted); letter-spacing: 0; }
 .eff-stats .note { display: block; color: var(--muted); font-size: 12px; }
 
+/* ---- electricity ------------------------------------------------------------- */
+#price .metrics { margin-bottom: 16px; }
+.metrics.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.price-grid { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.price-grid h3 { font-size: 14px; font-weight: 650; }
+.price-grid .unit { color: var(--muted); font-size: 12.5px; }
+.chart .pb { fill: var(--accent); }
+.chart .pb.hot { fill: var(--bad); }
+.chart .pb.cheap { fill: var(--good); }
+.chart .pb.past { opacity: 0.38; }
+.chart .median { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 3 4; opacity: 0.55; }
+.chart .now { stroke: var(--ink); stroke-width: 1.5; }
+.chart .strong-rule { stroke: var(--rule-strong); }
+.seg-spot { background: var(--f0); }
+.seg-grid { background: var(--f1); }
+.seg-energinet { background: var(--f5); }
+.seg-tax { background: var(--f3); }
+.seg-markup { background: var(--f4); }
+.seg-vat { background: var(--f-other); }
+.price-legend li { grid-template-columns: minmax(0, 1fr) 5.4em 3em; }
+
 /* ---- right now ------------------------------------------------------------- */
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .pair h3, .eff-grid h3 { font-size: 14px; font-weight: 650; }
@@ -304,15 +325,20 @@ button.cloud-row:focus-visible { outline: 2px solid var(--focus); outline-offset
   .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 18px; }
   .metric:nth-child(4) { border-left: 0; padding-left: 0; }
 }
+@media (max-width: 1020px) {
+  .metrics.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metrics.four .metric:nth-child(odd) { border-left: 0; padding-left: 0; }
+  .metrics.four .metric:nth-child(even) { border-left: 1px solid var(--rule); padding-left: 18px; }
+}
 @media (max-width: 860px) {
-  .pair, .eff-grid { grid-template-columns: 1fr; }
+  .pair, .eff-grid, .price-grid { grid-template-columns: 1fr; }
   .col-prompt, .col-req { display: none; }
 }
 @media (max-width: 620px) {
   body { font-size: 14.5px; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric:nth-child(odd) { border-left: 0; padding-left: 0; }
-  .metric:nth-child(even) { border-left: 1px solid var(--rule); }
+  .metric:nth-child(even) { border-left: 1px solid var(--rule); padding-left: 18px; }
   .metric .value { font-size: 23px; }
   .stepper .label { min-width: 8em; }
   .col-share { display: none; }
@@ -362,7 +388,7 @@ html, body { max-width: 100%; overflow-x: clip; }
   .cloud-row { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "name cost ratio" "track track track"; row-gap: 6px; }
   .cloud-row .cloud-name { grid-area: name; } .cloud-row .track { grid-area: track; }
   .cloud-row .cost { grid-area: cost; } .cloud-row .ratio { grid-area: ratio; min-width: 6.4em; }
-  .split-legend li { grid-template-columns: minmax(0, 1fr) auto 2.6em; }
+  .split-legend li, .price-legend li { grid-template-columns: minmax(0, 1fr) auto 2.6em; }
   .split-legend .detail { grid-column: 1 / -1; padding-left: 18px; margin-top: -4px; font-size: 12px; text-align: left; }
   .eff-stats { gap: 8px; }
   .eff-stats .value { font-size: 18px; }

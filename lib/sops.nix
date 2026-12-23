@@ -92,6 +92,17 @@ rec {
     format = "yaml";
   } // attrs;
 
+  # The top-level key names of a sops YAML file (path relative to the repo root). sops encrypts only the values,
+  # so the names are plaintext: a module can see at evaluation time which keys are sealed and leave out the ones
+  # that are not, where sops-nix would otherwise fail the whole activation on the first missing key. A missing
+  # file still fails evaluation (a typo, not a pending secret).
+  sealedKeys = file:
+    let
+      lines = builtins.filter builtins.isString (builtins.split "\n" (builtins.readFile (../. + "/${file}")));
+      matched = builtins.filter (m: m != null) (map (builtins.match "([A-Za-z0-9_-]+):.*") lines);
+    in
+    builtins.filter (k: k != "sops") (map head matched);
+
   # Common secret - resolves to secrets/common/filename
   commonSecret = name: filename: key: {
     inherit name key;

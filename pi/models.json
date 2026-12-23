@@ -72,40 +72,8 @@
           }
         },
         {
-          "id": "deepseek-v4.1-flash-native",
-          "name": "DeepSeek-V4.1-Flash-1017 released MXFP4 on ds4-native (Exact, TP2, Experts streamed from NVMe, DSpark, 256K ctx, conversations kept as KV checkpoints) behind Project Maya's server",
-          "reasoning": true,
-          "defaultThinkingLevel": "max",
-          "thinkingLevelMap": {
-            "minimal": null,
-            "low": "low",
-            "medium": null,
-            "high": "high",
-            "xhigh": null,
-            "max": "max"
-          },
-          "input": [
-            "text"
-          ],
-          "contextWindow": 262144,
-          "maxTokens": 262144,
-          "cost": {
-            "input": 0,
-            "output": 0,
-            "cacheRead": 0,
-            "cacheWrite": 0
-          },
-          "compat": {
-            "supportsDeveloperRole": false,
-            "supportsReasoningEffort": true,
-            "maxTokensField": "max_tokens",
-            "requiresReasoningContentOnAssistantMessages": true,
-            "thinkingFormat": "deepseek"
-          }
-        },
-        {
-          "id": "deepseek-v4.1-flash-trellismx-tp2",
-          "name": "DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw on Flare 0.7.4 (Local Inference Lab's signed gb202-tp2 core, all weights resident, Engram tables from NVMe, DSpark MTP7, 8 slots, 7M KV, 400K ctx cap of the engine's 1M)",
+          "id": "deepseek-v4.1-flash-1214-trellismx-tp2",
+          "name": "DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare 0.7.4 (Local Inference Lab's signed gb202-tp2 core, calibrated pre-QAD, all weights resident, Engram tables from NVMe, DSpark MTP7, 8 slots, 6.6M KV (core v3), 400K ctx cap of the engine's 1M)",
           "reasoning": true,
           "defaultThinkingLevel": "max",
           "thinkingLevelMap": {
@@ -136,8 +104,8 @@
           }
         },
         {
-          "id": "warmind-1017-native",
-          "name": "WARMIND-1017 (jcartu's abliterated DeepSeek-V4.1-Flash-1017: 132 dense tensors re-written, Experts and Engram DeepSeek's) on ds4-native (TP2, Experts streamed from NVMe, DSpark, 256K ctx, conversations kept as KV checkpoints) behind Project Maya's server",
+          "id": "deepseek-v4.1-flash-1214-native",
+          "name": "DeepSeek-V4.1-Flash-1214 (DeepSeek's 1214 release, built from its own Checkpoint) released MXFP4 on ds4-native (TP2, Experts streamed from NVMe, DSpark, Engram copy, 256K ctx, conversations kept as KV checkpoints) behind Project Maya's server",
           "reasoning": true,
           "defaultThinkingLevel": "max",
           "thinkingLevelMap": {
@@ -152,6 +120,109 @@
             "text"
           ],
           "contextWindow": 262144,
+          "maxTokens": 262144,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "compat": {
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens",
+            "requiresReasoningContentOnAssistantMessages": true,
+            "thinkingFormat": "deepseek"
+          }
+        },
+        {
+          "id": "warmind-1214-native",
+          "name": "WARMIND-1214 (jcartu's abliterated DeepSeek-V4.1-Flash-1214: 132 dense tensors re-written, Experts and Engram DeepSeek's) on ds4-native (TP2, Experts streamed from NVMe, DSpark, Engram copy, 256K ctx, conversations kept as KV checkpoints) behind Project Maya's server",
+          "reasoning": true,
+          "defaultThinkingLevel": "max",
+          "thinkingLevelMap": {
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          },
+          "input": [
+            "text"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 262144,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "compat": {
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens",
+            "requiresReasoningContentOnAssistantMessages": true,
+            "thinkingFormat": "deepseek"
+          }
+        },
+        {
+          "id": "deepseek-v4.1-flash-1214-duo-tp2",
+          "name": "DeepSeek-V4.1-Flash-1214, stock, from the WARMIND-1214 DUO core on Flare (TP2, steering_scale 0.0; the same container serves WARMIND on desktop-warmind; target core: jcartu's TrellisMX 2.60 bpw DUO; 400K ctx cap until its card is read)",
+          "reasoning": true,
+          "defaultThinkingLevel": "max",
+          "thinkingLevelMap": {
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          },
+          "input": [
+            "text"
+          ],
+          "contextWindow": 400000,
+          "maxTokens": 262144,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "compat": {
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens",
+            "requiresReasoningContentOnAssistantMessages": true,
+            "thinkingFormat": "deepseek"
+          }
+        }
+      ]
+    },
+    "desktop-warmind": {
+      "baseUrl": "http://192.168.0.80:8002/v1",
+      "api": "openai-completions",
+      "apiKey": "!if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; elif [ -r ~/.config/qwen38/api-key ]; then cat ~/.config/qwen38/api-key; elif [ -r ~/.config/glm53/api-key ]; then cat ~/.config/glm53/api-key; elif [ -r ~/.config/sops-nix/secrets/vllm-api-key ]; then cat ~/.config/sops-nix/secrets/vllm-api-key; else ssh -o BatchMode=yes -o ConnectTimeout=5 desktop 'if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; elif [ -r ~/.config/qwen38/api-key ]; then cat ~/.config/qwen38/api-key; else cat ~/.config/glm53/api-key; fi'; fi",
+      "models": [
+        {
+          "id": "warmind-1214-duo-tp2",
+          "name": "WARMIND-1214 from the DUO core on Flare (TP2, the DUO container's steered model: desktop's warmind-duo-proxy adds steering_scale 1.0; target core: jcartu's TrellisMX 2.60 bpw DUO; 400K ctx cap until its card is read)",
+          "reasoning": true,
+          "defaultThinkingLevel": "max",
+          "thinkingLevelMap": {
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          },
+          "input": [
+            "text"
+          ],
+          "contextWindow": 400000,
           "maxTokens": 262144,
           "cost": {
             "input": 0,

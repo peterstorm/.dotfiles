@@ -4,6 +4,7 @@
   "modelClasses": {
     "local": [
       "desktop-vllm/*",
+      "desktop-warmind/*",
       "llama.cpp/*"
     ]
   },

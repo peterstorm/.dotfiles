@@ -144,12 +144,12 @@ describe("syncing over HTTP", () => {
 	});
 
 	it("follows the primary to another engine: same profile, the new engine's shape", async () => {
-		const wiring = { registry: registry({ "deepseek-v4.1-flash-native": { baseUrl: BASE, contextWindow: 262_144 } }), credentialsPath: goodCredentials() };
+		const wiring = { registry: registry({ "deepseek-v4.1-flash-1214-native": { baseUrl: BASE, contextWindow: 262_144 } }), credentialsPath: goodCredentials() };
 		await syncArtexToPrimary("uncensored", "glm-5.3-flash-hyperflare-tp2-v18-uncensored", "apply", { ...wiring, registry: registry() });
-		const sync = await syncArtexToPrimary("deepseek", "deepseek-v4.1-flash-native", "apply", wiring);
+		const sync = await syncArtexToPrimary("deepseek-1214", "deepseek-v4.1-flash-1214-native", "apply", wiring);
 		expect(sync).toMatchObject({ kind: "synced", target: { contextWindowK: 262, shape: { workers: 3, tasks: 1 } } });
 		expect(fake.rows().filter((row) => row.name === MANAGED_PROFILE)).toHaveLength(1);
-		expect(fake.rows().find((row) => row.name === MANAGED_PROFILE)?.model).toBe("deepseek-v4.1-flash-native");
+		expect(fake.rows().find((row) => row.name === MANAGED_PROFILE)?.model).toBe("deepseek-v4.1-flash-1214-native");
 		expect(fake.settings()).toMatchObject({ workers: 3, task_concurrency_limit: 1 });
 	});
 
@@ -209,6 +209,31 @@ describe("syncing over HTTP", () => {
 			error: { kind: "request", call: "save profile", detail: "no API key for desktop-vllm to give the new profile" },
 		});
 		expect(fake.writes).toEqual([]);
+	});
+
+	it("points ARTEX at the proxy for duo-warmind, from desktop-warmind's own catalog entry and key", async () => {
+		const warmindBase = "http://192.168.0.80:8002/v1";
+		const keyed: string[] = [];
+		const sync = await syncArtexToPrimary("duo-warmind", "warmind-1214-duo-tp2", "apply", {
+			registry: {
+				find: (provider, id) =>
+					provider === "desktop-warmind" && id === "warmind-1214-duo-tp2" ? { baseUrl: warmindBase, contextWindow: 400_000 } : undefined,
+				getApiKeyForProvider: async (provider) => {
+					keyed.push(provider);
+					return "warmind-key";
+				},
+			},
+			credentialsPath: goodCredentials(),
+		});
+		// The DUO container's 4 slots: 3 workers and 1 task at once.
+		expect(sync).toMatchObject({ kind: "synced", target: { model: "warmind-1214-duo-tp2", baseUrl: warmindBase, shape: { workers: 3, tasks: 1 } } });
+		expect(fake.rows().find((row) => row.name === MANAGED_PROFILE)).toMatchObject({
+			model: "warmind-1214-duo-tp2",
+			base_url: warmindBase,
+			api_key: "warmind-key",
+			is_default: true,
+		});
+		expect(keyed).toEqual(["desktop-warmind"]);
 	});
 });
 

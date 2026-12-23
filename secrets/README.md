@@ -10,12 +10,17 @@ secrets/
 │   └── github-org.yaml
 ├── hosts/{hostname}/ # Host-specific secrets (NixOS)
 │   ├── desktop/
-│   │   └── shelly.yaml           # Shelly Plug login, sealed to the desktop's own age key (/var/lib/sops-nix/keys.txt) so desktop services can read it
+│   │   ├── router.yaml           # nr5111_user, nr5111_admin_password (3Bredband NR5111): the source to copy into homelab/router.yaml (below), then delete; nothing reads it any more
+│   │   ├── shelly.yaml           # Shelly Plug login, sealed to the desktop's own age key (/var/lib/sops-nix/keys.txt) so desktop services can read it
+│   │   ├── telegram.yaml         # telegram_token: reclaw's bot token (the same value as homelab/reclaw.yaml), for the electricity-price warnings (machines/desktop/electricity-price.nix). Copied without being written out: `sops -d --extract '["telegram_token"]' secrets/hosts/homelab/reclaw.yaml | jq -Rs '{telegram_token: .}' | sops -e --input-type json --output-type yaml --filename-override secrets/hosts/desktop/telegram.yaml /dev/stdin > secrets/hosts/desktop/telegram.yaml`; repeat it when the bot token is rotated
+│   │   └── wifi.yaml             # bredband-psk, freebritney-psk: the desktop's NetworkManager profiles (machines/desktop/wifi.nix)
 │   ├── homelab/
 │   │   ├── cloudflare.yaml       # Terraform's Cloudflare API token (api_token only; read ephemerally)
 │   │   ├── cloudflare-ids.yaml   # zone and account ids (identifiers; Terraform may keep these in state)
-│   │   ├── router.yaml           # Zyxel router admin login (zyxel_user, zyxel_admin_password), for the OPAL API ops script
-│   │   └── shelly.yaml           # Shelly Plug (ai-workstation, 192.168.0.58) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
+│   │   ├── reclaw.yaml           # reclaw's tokens and logins (roles/reclaw); telegram_token also sends failed-unit alerts (machines/homelab/failure-alert.nix)
+│   │   ├── router.yaml           # the home routers' admin logins: ex3600_user/ex3600_admin_password (FreeBritney EX3600-T0), and nr5111_user/nr5111_admin_password (3Bredband NR5111) once copied in (see below); both answer at 192.168.0.1, never at once. For the router-state tool: scripts/network/routers.json `secrets` names every key it reads, machines/homelab/router-state.nix checks hourly
+│   │   ├── shelly.yaml           # Shelly Plug (ai-workstation, shellyplugmg3-9070696e53ac.local) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
+│   │   └── wifi.yaml             # freebritney-psk, and bredband-psk once copied in: the homelab's NetworkManager profiles (machines/homelab/network.nix) and the router-state tool
 │   ├── scaleway/                 # the chatbot's node (machines/scaleway, k8s/terraform-scaleway)
 │   │   ├── scw.yaml              # Terraform's project-scoped API key and its project (access_key, secret_key, project_id); operator only, read ephemerally. Sealed by scripts/seal-scaleway-key.sh
 │   │   ├── age-key.yaml          # the node's own age identity (age_key), placed at /var/lib/sops-nix/keys.txt by scripts/install-scaleway-node.sh; operator only. Its public half is &scaleway in .sops.yaml
@@ -25,6 +30,7 @@ secrets/
 │       └── example.yaml
 └── users/{username}/ # User-specific secrets (home-manager)
     ├── hansen142/
+    │   ├── azure-foundry.yaml    # Azure AI Foundry test project in Hi3G-Infra-Tools / rg-infra-tools-ai (appinsights_connection_string of the `fugue` Application Insights resource that the OpenAI-Infra-PH/proj-default Tracing tab reads; openai_endpoint and openai_api_key of OpenAI-Infra-PH) for running fugue against Foundry; company-only, not sealed to homelab. Exposed as the `azure-foundry-env` template (APPLICATIONINSIGHTS_CONNECTION_STRING, AZURE_OPENAI_ENDPOINT/API_KEY, plus the non-secret AZURE_OPENAI_DEPLOYMENT/MODEL=gpt-4o-mini), loaded with `with-secrets azure-foundry -- <cmd>`. Rotate straight from Azure, never through a terminal: `nix shell nixpkgs#azure-cli -c az cognitiveservices account keys list -g rg-infra-tools-ai -n OpenAI-Infra-PH --subscription Hi3G-Infra-Tools --query key1 -o json | sops set --value-stdin secrets/users/hansen142/azure-foundry.yaml '["openai_api_key"]'`
     │   ├── jira-cloud.yaml       # Atlassian Cloud API token (site = the REST base URL the token works at: https://<site>.atlassian.net, or https://api.atlassian.com/ex/jira/<cloudId> for a scoped token; email; api_token) for reading Jira Cloud; company-only, not sealed to homelab. Exposed as the `jira-cloud-env` template (JIRA_CLOUD_SITE/EMAIL/API_TOKEN), loaded with `with-secrets jira-cloud -- <cmd>`; Basic auth email:token, handed to curl on stdin (`-K -`). Set a value with a hidden prompt: `read -rs v; printf '"%s"' "$v" | sops set --value-stdin secrets/users/hansen142/jira-cloud.yaml '["api_token"]'`
     │   ├── jira.yaml             # pat; company-only, not sealed to homelab. Exposed as the `jira-env` template (JIRA_PAT), loaded with `with-secrets jira -- <cmd>`
     │   ├── portainer.yaml        # Portainer access token for the Flexii Rator Portainer (url = https://portainer.ipr.flexii.dk; api_token, sent as the X-API-Key header) for reading containers, env and logs; company-only, not sealed to homelab. Exposed as the `portainer-env` template (PORTAINER_URL/API_TOKEN), loaded with `with-secrets portainer -- <cmd>`; handed to curl on stdin (`-K -`). Set the token with a hidden prompt: `read -rs v; printf '"%s"' "$v" | sops set --value-stdin secrets/users/hansen142/portainer.yaml '["api_token"]'`
@@ -33,6 +39,27 @@ secrets/
     └── peterstorm/
         └── personal-github.yaml
 ```
+
+## Pending: the 3Bredband secrets for the homelab
+
+`nr5111_user`, `nr5111_admin_password` (`desktop/router.yaml`) and `bredband-psk` (`desktop/wifi.yaml`) are sealed
+for the desktop only. Until they are copied into `homelab/`, the homelab leaves them out: `lib/sops.nix`
+`sealedKeys` reads which keys a file holds (the names are plaintext), so a module can skip an absent key instead of
+sops-nix failing the whole activation, and every homelab rebuild prints a warning naming them. Copy them with a key
+that opens both directories (the peterstorm key; the host keys each open only their own), from a checkout:
+
+```bash
+for k in nr5111_user nr5111_admin_password; do
+  sops -d --extract "[\"$k\"]" secrets/hosts/desktop/router.yaml | jq -Rs . \
+    | sops set --value-stdin secrets/hosts/homelab/router.yaml "[\"$k\"]"
+done
+sops -d --extract '["bredband-psk"]' secrets/hosts/desktop/wifi.yaml | jq -Rs . \
+  | sops set --value-stdin secrets/hosts/homelab/wifi.yaml '["bredband-psk"]'
+git rm secrets/hosts/desktop/router.yaml
+```
+
+Then empty `NOT_YET_SEALED` in `tests/router-state.test.ts` (the test fails until you do), and rebuild the homelab:
+the warnings go, `homelab-wifi-bredband` appears and the hourly check can log in to the NR5111.
 
 ## Secrets Terraform reads
 

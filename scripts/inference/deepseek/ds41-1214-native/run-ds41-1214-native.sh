@@ -5,6 +5,18 @@
 # with the shared inference key (262,144-token context, the executor's). Once a launch serves, the
 # container restarts with Docker at boot until it is stopped.
 #
+# It serves two primaries, by WEIGHTS, each in its own container: `deepseek-1214` (WEIGHTS=deepseek,
+# the default, since 2026-12-15) and `warmind` (WEIGHTS=warmind, jcartu's WARMIND-1214, since
+# 2026-12-17). switch-primary.sh runs --launch here with the primary's WEIGHTS (after its idle gate,
+# stopping the previous primary and waiting for free GPUs), and switching to another primary runs
+# --stop with the same WEIGHTS. switch-primary.sh knows the primary by the container's name.
+#
+#   WEIGHTS   deepseek   DeepSeek's release: NATIVE/backbone.safetensors, container ds41-1214-native,
+#                        served as deepseek-v4.1-flash-1214-native
+#             warmind    WARMIND-1214 (pins.sh): DeepSeek's Checkpoint, store, layout file and Engram
+#                        copy with WARMIND's Backbone (build-ds41-1214-native.sh warmind), container
+#                        ds41-1214-warmind-native, served as warmind-1214-native
+#
 # It is the 1017 profile (deepseek/ds41-1017-native/run-ds41-1017-native.sh) on another model: the
 # same Maya server and patch, the same engine settings, measured there. What differs:
 #   - the engine (DS41_1214_DS4N_COMMIT, pins.sh) reads the Checkpoint itself: --checkpoint-dir (the
@@ -12,7 +24,7 @@
 #     GGUF, and the engine refuses an Expert store and a layout file that name different Checkpoints;
 #   - everything served is built from 1214's Checkpoint by build-ds41-1214-native.sh (the Expert
 #     store, the Backbone, the Engram layout file and copy); nothing is shared with 1017's files;
-#   - DeepSeek's release only: WARMIND is a 1017 derivative;
+#   - WARMIND is 1214's own derivative (WARMIND-1214), not 1017's, and gets its own container;
 #   - the Expert profile (--prior, which Experts the caches start with) is 1017's: it changes speed
 #     only, never an output, until 1214 has one of its own;
 #   - no Store replica by default: the second NVMe holds 1017's replica, and 1214's Checkpoint and
@@ -37,6 +49,8 @@ source "$SCRIPT_DIR/../../shared/inference-api-key.sh"
 source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
 # shellcheck source=scripts/inference/shared/inference-store-replicas.sh
 source "$SCRIPT_DIR/../../shared/inference-store-replicas.sh"
+# shellcheck source=scripts/inference/shared/inference-gpu-session.sh
+source "$SCRIPT_DIR/../../shared/inference-gpu-session.sh"
 # shellcheck source=scripts/inference/deepseek/ds41-1214-native/pins.sh
 source "$SCRIPT_DIR/pins.sh"
 
@@ -63,10 +77,28 @@ ENGINE="$NATIVE/bin/ds4n-serve-$C12"
 ENGRAM_TOOL="$NATIVE/bin/ds4n-engram-copy-$C12"
 TOKENIZER="$SERVE_DIR/tokenizer"
 CONFIG="$SERVE_DIR/ds4-native.json"
-BACKBONE="$NATIVE/backbone.safetensors"
 STORE="$NATIVE/experts.ds4n"
 LAYOUT="$NATIVE/engram-layout.safetensors"
-SERVED_MODEL="deepseek-v4.1-flash-1214-native"
+# Which Backbone serves (above): its file, the source its header and build mark must name, the build
+# step that made it, the container and the served id. Everything else is DeepSeek's for both.
+WEIGHTS="${WEIGHTS:-deepseek}"
+case "$WEIGHTS" in
+  deepseek)
+    BACKBONE="$NATIVE/backbone.safetensors"
+    BACKBONE_SOURCE="$CHECKPOINT"
+    BACKBONE_STEP=backbone
+    NAME="ds41-1214-native"
+    SERVED_MODEL="deepseek-v4.1-flash-1214-native"
+    ;;
+  warmind)
+    BACKBONE="$NATIVE/warmind/backbone.safetensors"
+    BACKBONE_SOURCE="$DS41_1214_WARMIND_SOURCE"
+    BACKBONE_STEP=warmind
+    NAME="ds41-1214-warmind-native"
+    SERVED_MODEL="warmind-1214-native"
+    ;;
+  *) echo "error: WEIGHTS is deepseek or warmind: $WEIGHTS" >&2; exit 2 ;;
+esac
 STORE_REPLICAS="${STORE_REPLICAS:-}"
 REPLICA_DEPTH="${REPLICA_DEPTH:-}"
 # The Engram copy (build-ds41-1214-native.sh, step engram); ENGRAM= reads the rows from the
@@ -81,6 +113,9 @@ PROFILE="$MODELS_DIR/baseline/maya-expert-profile.bin"
 LANES="${LANES:-4}"
 [[ "$LANES" =~ ^[1-8]$ ]] || { echo "error: LANES is 1 to 8: $LANES" >&2; exit 2; }
 SWEEP_SLOTS="${SWEEP_SLOTS:-384}"
+# The default is measured on the headless boot; the launch lowers it when a desktop session holds
+# VRAM (workstation gates, below). An explicit SLOTS is taken as given.
+SLOTS_GIVEN="${SLOTS:+yes}"
 SLOTS="${SLOTS:-$((8528 - 78 * (LANES - 1)))}"
 RAM_RECORDS="${RAM_RECORDS:-3400}"
 RAM_POLICY="${RAM_POLICY:-victim}"
@@ -89,7 +124,6 @@ SWEEP_MIN="${SWEEP_MIN:-96}"
 CHECKPOINT_GB="${CHECKPOINT_GB:-6}"
 REWIND_POINTS="${REWIND_POINTS:-8}"
 NATIVE_EXTRA_ENV="${NATIVE_EXTRA_ENV:-}"
-NAME="ds41-1214-native"
 PORT=8000
 CONTAINER_HOME="$MODELS_DIR/.home"
 MODE="${1:---launch}"
@@ -126,7 +160,9 @@ if [ "$MODE" = --install ]; then
   scratch="$(mktemp -d "$NATIVE/.build-$C12.XXXXXX")"
   trap 'rm -rf "$scratch"' EXIT
   git -C "$DS4N_SRC" archive "$DS4N_COMMIT" | tar -x -C "$scratch"
-  docker run --rm "${container_run[@]}" -v "$scratch:/src" -w /src "$IMAGE" bash -c \
+  # seccomp lifted: ds4n_io_tests open real files through io_uring, which Docker's default profile
+  # blocks (io_uring_queue_init fails, and 10 of the 17 I/O cases with it).
+  docker run --rm "${container_run[@]}" --security-opt seccomp=unconfined -v "$scratch:/src" -w /src "$IMAGE" bash -c \
     "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc >/dev/null \
      && cmake --build build --target ds4n-serve ds4n-store-build ds4n-engram-copy ds4n_tests ds4n_io_tests \
      && build/ds4n_tests >/dev/null && build/ds4n_io_tests >/dev/null"
@@ -162,10 +198,12 @@ done
 [ -x "$ENGINE" ] && [ "$(cat "$ENGINE.commit" 2>/dev/null)" = "$DS4N_COMMIT" ] || die "engine $ENGINE is not installed: ${0##*/} --install"
 [ -f "$TOKENIZER/vocab.json" ] && [ -f "$TOKENIZER/chat_template.jinja" ] || die "tokenizer $TOKENIZER is missing: ${0##*/} --install"
 [ -f "$MAYA_SERVE/.installed" ] || die "the patched server $MAYA_SERVE is not installed: ${0##*/} --install"
-# Each built file, marked by the build with the Checkpoint it was made and checked for.
-for step in layout store backbone; do
+# Each built file, marked by the build with the source it was made and checked for.
+for step in layout store; do
   [ "$(cat "$NATIVE/.built-$step" 2>/dev/null)" = "$CHECKPOINT" ] || die "$step is not built for $CHECKPOINT: build-ds41-1214-native.sh $step"
 done
+[ "$(cat "$NATIVE/.built-$BACKBONE_STEP" 2>/dev/null)" = "$BACKBONE_SOURCE" ] ||
+  die "$BACKBONE_STEP is not built for $BACKBONE_SOURCE: build-ds41-1214-native.sh $BACKBONE_STEP"
 for f in "$BACKBONE" "$STORE" "$LAYOUT"; do [ -f "$f" ] || die "missing $f"; done
 
 # The source hf-backbone recorded in the Backbone's safetensors header (__metadata__.source).
@@ -174,7 +212,7 @@ backbone_source() {
   header="$(head -c 8 "$1" | od -An -tu8 | tr -d ' ')"
   dd if="$1" iflag=skip_bytes,count_bytes skip=8 count="$header" status=none | jq -r '.__metadata__.source // empty'
 }
-[ "$(backbone_source "$BACKBONE")" = "$CHECKPOINT" ] || die "$BACKBONE is not $CHECKPOINT's Backbone"
+[ "$(backbone_source "$BACKBONE")" = "$BACKBONE_SOURCE" ] || die "$BACKBONE is not $BACKBONE_SOURCE's Backbone (WEIGHTS=$WEIGHTS)"
 
 # Store replicas (shared/inference-store-replicas.sh): none unless STORE_REPLICAS names them.
 inference_store_replicas "$STORE" "$STORE_REPLICAS" "$MODELS_DIR" || exit 1
@@ -214,7 +252,7 @@ if [ "$MODE" = --preflight ]; then
       "${INFERENCE_REPLICA_MOUNTS[@]}" "$IMAGE" "$ENGRAM_TOOL" --check "$engram" "$HF" >/dev/null ||
       die "the Engram copy $engram does not check against $HF: build-ds41-1214-native.sh engram"
   fi
-  echo "DS4.1-1214 ds4-native preflight: PASS (image $IMAGE, engine $C12, Maya ${MAYA_SERVE##*/}, $CHECKPOINT, store $INFERENCE_STORES, Engram rows ${engram:-from the Checkpoint})"
+  echo "DS4.1-1214 ds4-native preflight: PASS (image $IMAGE, engine $C12, Maya ${MAYA_SERVE##*/}, $CHECKPOINT, $WEIGHTS Backbone $BACKBONE_SOURCE, container $NAME, store $INFERENCE_STORES, Engram rows ${engram:-from the Checkpoint})"
   exit 0
 fi
 
@@ -229,6 +267,15 @@ for row in "${gpu_rows[@]}"; do
   [[ "$name" == *"RTX PRO 6000 Blackwell"* ]] || die "GPU ${index// /} is not an RTX PRO 6000 Blackwell: $name"
   ((${memory_used// /} <= 1024)) || die "GPU ${index// /} has ${memory_used// /} MiB in use; stop every GPU workload"
 done
+# A graphical session keeps up to the gate's 1 GiB on a GPU, which the headless default has no
+# room for (shared/inference-gpu-session.sh: measured 2026-12-15 on this profile).
+if [ -z "$SLOTS_GIVEN" ]; then
+  desktop_mib="$(inference_gpu_session_mib)" || die "nvidia-smi gave no memory reading"
+  SLOTS="$(inference_session_slots "$SLOTS" "$desktop_mib")"
+  if ((desktop_mib > 256)); then
+    echo "a desktop session holds ${desktop_mib} MiB of a GPU: ${SLOTS} Slots (set SLOTS to override)"
+  fi
+fi
 inference_remove_container_if_present "$NAME"
 if ss -H -ltn | awk '{print $4}' | grep -Eq '(^|:)8000$'; then
   die "host port 8000 is already listening; stop the active profile first"
@@ -272,7 +319,8 @@ done
 docker run -d --name "$NAME" --restart no \
   --label ai.peterstorm.inference.profile="$NAME" \
   --label ai.peterstorm.inference.served-model="$SERVED_MODEL" \
-  --label ai.peterstorm.inference.backbone="$CHECKPOINT" \
+  --label ai.peterstorm.inference.backbone="$BACKBONE_SOURCE" \
+  --label ai.peterstorm.inference.weights="$WEIGHTS" \
   --label ai.peterstorm.inference.checkpoint="$CHECKPOINT" \
   --label ai.peterstorm.inference.ds4n-commit="$DS4N_COMMIT" \
   --label ai.peterstorm.inference.maya-commit="$MAYA_COMMIT" \

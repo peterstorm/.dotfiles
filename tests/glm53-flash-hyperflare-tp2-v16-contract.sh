@@ -282,8 +282,8 @@ bash "$ROOT/tests/hyperflare-variants-unit.sh" >/dev/null || fail "the Hyperflar
 bash "$ROOT/tests/glm53-stop-and-export-unit.sh" >/dev/null || fail "the stop-and-export driver failed its unit tests"
 bash "$ROOT/tests/glm53-launch-export-unit.sh" >/dev/null || fail "the export launcher failed its unit tests"
 contains "$RUNBOOK" 'launch-glm53-export.sh'
-jq -e '.defaultProvider == "desktop-vllm" and .defaultModel == "warmind-1017-native"' "$ROOT/pi/settings.json" >/dev/null ||
-  fail "pi's default model must be a primary (warmind-1017-native)"
+jq -e '.defaultProvider == "desktop-vllm" and .defaultModel == "deepseek-v4.1-flash-1214-trellismx-tp2"' "$ROOT/pi/settings.json" >/dev/null ||
+  fail "pi's default model must be a primary (deepseek-v4.1-flash-1214-trellismx-tp2, the deepseek primary)"
 
 # Thinking defaults to max everywhere a default is set (2026-11-14): Pi's global
 # default, every primary's catalog default, a cloud parent's served children, and
@@ -298,8 +298,9 @@ jq -e '.targets["served-max"] == {"served": "desktop-vllm", "thinkingLevel": "ma
   "$ROOT/pi/model-routing.json" >/dev/null || fail "a cloud parent's served children must run at max"
 contains "$ROOT/scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh" 'reasoning_effort: "max",'
 
-# The warmind primary serves WARMIND-1017 v1.1 (orth4c, 2026-11-16); v1.0 stays launchable as its
-# rollback under the same served name; any other WEIGHTS is refused before any I/O.
+# The 1017 launcher (no primary since 2026-12-16) still serves WARMIND-1017 v1.1 (orth4c,
+# 2026-11-16) by default and v1.0 as its rollback under the same served name; any other WEIGHTS
+# is refused before any I/O.
 DS41_RUN="$ROOT/scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh"
 # One WEIGHTS arm of the launcher's case: the lines from "  LABEL)" through its ";;".
 ds41_arm() { sed -n "/^  $1)\$/,/^    ;;\$/p" "$DS41_RUN"; }

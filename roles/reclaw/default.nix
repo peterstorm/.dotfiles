@@ -55,6 +55,12 @@
       openssl
     ];
 
+    # Skills that read the open web run in a sandbox (reclaw docs/adr/0017):
+    # bwrap builds it and socat links its loopback port to reclaw's egress
+    # proxy. Both must be on the service PATH below; without them every
+    # `web-reader` skill fails rather than run unsandboxed.
+    environment.systemPackages = with pkgs; [ bubblewrap socat ];
+
     # Redis instance for reclaw on port 6381. Dedicated port, not 6380: fugue's
     # hand-rolled dev redis convention (redis-server --daemonize yes, started to
     # dodge the busy 6379) grabbed 6380 on 2026-09-15 and reclaw — whose redis
@@ -164,16 +170,26 @@
         # claude-sonnet-5.5 (RECLAW_PI_PROVIDER / RECLAW_PI_MODEL below). A
         # conversation that fell back to Claude stays there until /new (reclaw
         # ADR 0015), so /new is what moves chat onto the new pin.
-        AGENT_BACKEND = "pi";
+        # 2026-12-17: back on the Claude Code backend per user request (CLI
+        # default: claude-opus-5.5 at effortLevel medium, ~/.claude/settings.json).
+        # Pi pins below stay for skills declaring `backend: pi`.
+        AGENT_BACKEND = "claude";
         # 2026-11-28: chat falls back to Claude when the pi provider cannot
         # serve (unreachable, rate limited, quota, auth — the same trigger set
         # as a skill's `fallback:`), like the scheduled skills already do. The
         # desktop (192.168.0.80:8000) dropped off the LAN 2026-11-26 19:30 and
         # chat failed every turn for two days while skills answered on Claude.
-        # No model pin: chat takes the Claude CLI default (claude-opus-5.5,
-        # see the 2026-11-24 note above). A fallback turn moves the
-        # conversation onto Claude until /new (reclaw ADR 0015).
-        RECLAW_CHAT_FALLBACK_BACKEND = "claude";
+        # 2026-12-22: an ordered list (reclaw ADR 0016), so it holds whichever
+        # backend is primary. A single "claude" could never run while
+        # AGENT_BACKEND was claude. Sonnet first: when only the primary model is
+        # refused, the conversation keeps its context. A Claude usage limit or
+        # outage skips to pi, and that turn moves the conversation until /new.
+        # Needs reclaw PR #29; older code ignores this name (no chat fallback).
+        RECLAW_CHAT_FALLBACK = "claude:sonnet,pi";
+        # Model of every Claude run that pins none (chat, skills, research), so
+        # the interactive /model default no longer decides it. An alias or a
+        # hyphenated id: reclaw refuses to start on a dotted one.
+        RECLAW_CLAUDE_MODEL = "opus";
         # Each agent run gets its own transient scope in reclaw-agents.slice
         # (defined above). A timed-out run is torn down as a whole cgroup, which
         # also reaches setsid/nohup descendants that a PID signal never could.
@@ -198,7 +214,7 @@
         # pi authenticates with its own OAuth login (~/.pi/agent/auth.json), not
         # sops keys. Not self-hosted: Copilot quota and rate limits are the new
         # failure mode, and both count as "cannot serve" — chat falls back to
-        # Claude (RECLAW_CHAT_FALLBACK_BACKEND), skills to their `fallback:`. The
+        # Claude (RECLAW_CHAT_FALLBACK), skills to their `fallback:`. The
         # earlier pins (desktop-vllm with GLM, DeepSeek or WARMIND; github-copilot
         # with claude-sonnet-5.5 or claude-opus-5.5) are in
         # `git log -p -- roles/reclaw/default.nix`.

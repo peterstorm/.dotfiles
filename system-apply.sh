@@ -13,6 +13,13 @@
 # `--boot` builds and installs the generation for the next boot without
 # activating it (`nixos-rebuild boot`): for a kernel or driver change on a box
 # that is serving, so nothing restarts under it until it reboots.
+#
+# A plain `switch` activates the BASE configuration. On the desktop that is the
+# headless inference profile, so applying from a session booted into the
+# `graphical` specialisation silently swapped its settings for the headless
+# ones (2026-12-15: the fan daemon lost FAN_AUTO and the idle-quiet curves). A
+# specialisation now writes its name to /etc/nixos-specialisation, and a switch
+# made from inside one stays in it. SPECIALISATION= (empty) forces the base.
 set -u
 START=$(date +%s)
 action=switch
@@ -20,7 +27,20 @@ if [ "${1:-}" = --boot ]; then
   action=boot
   shift
 fi
-sudo nixos-rebuild "$action" --flake .# "$@"
+spec_args=""
+case " $* " in
+  *" --specialisation "* | *" --specialisation="* | *" -c "*) given_spec=1 ;; # the caller chose; never add a second one
+  *) given_spec=0 ;;
+esac
+if [ "$action" = switch ] && [ "$given_spec" = 0 ]; then
+  spec="${SPECIALISATION-$(cat /etc/nixos-specialisation 2>/dev/null || true)}"
+  if [ -n "$spec" ]; then
+    spec_args="--specialisation $spec"
+    echo "switching within the '$spec' specialisation (SPECIALISATION= to activate the base instead)"
+  fi
+fi
+# shellcheck disable=SC2086 # spec_args is empty or exactly two words
+sudo nixos-rebuild "$action" --flake .# $spec_args "$@"
 rc=$?
 if [ "$rc" -ne 0 ]; then
   echo "nixos-rebuild $action failed (exit $rc) — skipping home recap" >&2

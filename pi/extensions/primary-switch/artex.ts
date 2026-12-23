@@ -15,26 +15,33 @@ import type { Result } from "../model-routing/policy.js";
 import { errorMessage } from "../model-routing/served.js";
 import type { Primary } from "./switch.js";
 
-/** The engines the primaries run on. */
-export type Engine = "hyperflare" | "ds4-native" | "flare";
+/**
+ * The engines the primaries run on, as their launches configure them. `flare-duo` is Flare
+ * serving the WARMIND-1214 DUO core, whose resident deployments are captured for 4 slots.
+ */
+export type Engine = "hyperflare" | "ds4-native" | "flare" | "flare-duo";
 
 export const ENGINE_OF: Readonly<Record<Primary, Engine>> = Object.freeze({
 	glm: "hyperflare",
 	uncensored: "hyperflare",
+	deepseek: "flare",
+	"deepseek-1214": "ds4-native",
 	warmind: "ds4-native",
-	deepseek: "ds4-native",
-	trellis: "flare",
+	// One Flare container for both: its 4 slots are shared by whoever uses either model.
+	duo: "flare-duo",
+	"duo-warmind": "flare-duo",
 });
 
 /**
  * Requests each engine decodes at once, as its launcher configures it, checked against
  * the launchers by artex.test.ts: Hyperflare's package has 8 slots, ds4-native runs
- * LANES=4 and TrellisMX's Flare MAX_CONCURRENCY=8 (each read from its launcher).
+ * LANES=4, TrellisMX's Flare its pins' TRELLISMX_DEFAULT_CONCURRENCY (8; the DUO's 4).
  */
 export const ENGINE_LANES: Readonly<Record<Engine, number>> = Object.freeze({
 	hyperflare: 8,
 	"ds4-native": 4,
 	flare: 8,
+	"flare-duo": 4,
 });
 
 /**

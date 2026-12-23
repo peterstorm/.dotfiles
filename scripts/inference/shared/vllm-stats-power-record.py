@@ -15,7 +15,7 @@ a long downtime records one long interval with the right energy and a low averag
 The first ever poll only seeds the baseline, like the token recorder.
 
 Environment:
-  SHELLY_HOST      plug address (default 192.168.0.58)
+  SHELLY_HOST      plug address (default shellyplugmg3-9070696e53ac.local, its mDNS name)
   SHELLY_USER      plug login (sops: secrets/hosts/desktop/shelly.yaml)
   SHELLY_PASSWORD  plug login
   VLLM_STATS_DIR   default /var/lib/vllm-stats
@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 
 DIR = os.environ.get("VLLM_STATS_DIR", "/var/lib/vllm-stats")
-HOST = os.environ.get("SHELLY_HOST", "192.168.0.58")
+HOST = os.environ.get("SHELLY_HOST", "shellyplugmg3-9070696e53ac.local")
 CSVFILE = os.path.join(DIR, "power.csv")
 STATE = os.path.join(DIR, "power-state.json")
 COLUMNS = [

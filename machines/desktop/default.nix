@@ -131,7 +131,11 @@ in
     ./comfyui.nix
     ./blender-previz.nix
     ./shelly-plug.nix
+    ./electricity-price.nix
+    ./cloudflared-tunnel.nix
+    ./wifi.nix
     ./boot-default.nix
+    ./warmind-duo-proxy.nix
   ];
 
   # MT7927 WiFi + Bluetooth. Deliberately not importing
@@ -213,10 +217,9 @@ in
     # and the homelab do not install Steam or its services.
     imports = [ ../../roles/gaming ];
 
-    # Idle-quiet fan curves, graphical profile only: the daemon drops to a
-    # gentler PECI curve while no GPU is busy. The headless inference profile
-    # leaves this unset and keeps the fixed load-tuned curves.
-    systemd.services.asus-fan-control.environment.FAN_AUTO = "1";
+    # Names the active specialisation for system-apply.sh, whose `switch` would
+    # otherwise activate the headless base from inside this profile.
+    environment.etc."nixos-specialisation".text = "graphical\n";
 
     # Specialisations inherit the base definitions, including their mkForce
     # priority (50). Priority 40 is intentionally stronger so this opt-in profile
@@ -331,10 +334,17 @@ in
     ethtool
   ];
 
-  # Always-on workstation with no battery to protect, and a CPU that has to keep
-  # up with host-side rejection sampling and input prep on the decode path —
-  # those stages are eager, not captured in the CUDA graphs.
-  powerManagement.cpuFreqGovernor = "performance";
+  # The CPU keeps up with host-side rejection sampling and input prep on the
+  # decode path (eager, not in the CUDA graphs), which is why this was
+  # `performance`. Measured 2026-12-15 on DS4.1-1214 (ds4-native, 700-token
+  # replies): performance 112.2 / 114.5 tok/s, powersave + EPP
+  # balance_performance 114.0 / 114.9 — no cost, since amd-pstate-epp still
+  # boosts at once under load — while idle PECI fell 56 -> 43 °C within 30 s.
+  # The heat it saves is what lets the fan curves below stay low.
+  powerManagement.cpuFreqGovernor = "powersave";
+  systemd.tmpfiles.rules = [
+    "w /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference - - - - balance_performance"
+  ];
 
   # /var/lib/docker is a ZFS dataset (see disks.nix), and dockerd's driver
   # auto-detection cannot land on overlay2 there: moby's overlay2 init refuses
@@ -459,7 +469,8 @@ in
   # So instead of fighting the chip's engine, this drives the cooler
   # (fan2/CPU_OPT) and the case fan (fan6) in MANUAL mode from userspace: a
   # long-running daemon (no timer unit) re-reads the CPU's PECI temp (temp8)
-  # every 20 s, interpolates the curves, and writes the duties.
+  # every 5 s and writes the duties its control law gives (fan-control/
+  # fan-law.sh, tested by tests/asus-fan-control-unit.sh).
   # Deterministic, immune to the EC re-asserting registers, and self-healing:
   # every cycle repairs an enable flip-back within seconds and
   # Restart=on-failure recovers from transient sysfs failures.
@@ -473,6 +484,11 @@ in
   # up to a minute (PECI spiked 77 °C while a stale 50 °C duty was applied).
   # Replaced 2026-09 by this daemon: the 20 s loop re-applies duties fast
   # enough to ride out the chip's register re-asserts without a timer unit.
+  #
+  # Hunting (2026-12-17): the 20 s loop mapped each instantaneous PECI sample
+  # to a duty, so bursty inference made the cooler hunt 130 <-> 213. The loop
+  # now runs every 5 s through a smoothed, rate-limited control law; the why
+  # and its constants live in fan-control/fan-law.sh.
   #
   # Curves (PECI temp → duty 0-255) — retuned 2026-09-15, then eased to the
   # midpoint the same day after the 150/205 step proved too audible: base
@@ -493,11 +509,13 @@ in
   # ceiling the case fans ramp to ~2080 RPM under load; the caps hold a
   # flat, quiet speed through the entire realistic load band (PECI 52-85 °C,
   # Tctl up to Tjmax — sustained-load probe held PECI 83-84 °C for 75 s+
-  # with the cap flat). A thermal guardrail with hysteresis releases the
-  # caps only in genuine extremes: released at PECI >= 82 °C (Tctl ~93.5,
-  # just before throttle — 85 °C fires past Tjmax), re-clamped below 76 °C;
-  # the 76-82 band holds the current state so the load's temp bouncing
-  # cannot flap the fans.
+  # with the cap flat). Above the caps a proportional guardrail (2026-12-15)
+  # raises each fan from its cap toward 255 between PECI 78 and 84 °C (Tctl
+  # ~89.5-95.5), so full speed is reached only at the CPU's own throttle
+  # point. It replaced a binary release-to-255 at PECI >= 82 (hysteresis to
+  # 76), which jumped the fans to full tilt. Heat is kept off that path at the
+  # source: the CPU's balance_performance EPP (idle PECI ~43 °C) and the GPUs'
+  # 400 W limit.
   #
   # 2026-09-14 hardware change, ear-verified A/B: the air cooler was swapped
   # for an Arctic AIO whose pump + rad fans ride one unified cable plugged
@@ -517,6 +535,12 @@ in
   # 4/5/7 (no tach) stay on BIOS/EC defaults; the remaining case fans share
   # fan6's tach or are wired without tach feedback.
   systemd.services.asus-fan-control = {
+    # Idle-quiet curves in both profiles (headless too since 2026-12-15): the
+    # daemon runs the gentler curves while no GPU is busy and switches to the
+    # load-tuned ones as soon as either GPU passes 15 % for a sample, holding
+    # them ~60 s after. A burst can start on quiet curves for up to one 5 s
+    # loop, harmless here: the cooler's speed costs <1 °C (110 vs 255 duty).
+    environment.FAN_AUTO = "1";
     description = "PECI-driven fan duty controller for the NCT6799D (ProArt X870E-CREATOR)";
     wantedBy = [ "multi-user.target" ];
     after = [ "systemd-modules-load.service" ];
@@ -527,7 +551,7 @@ in
       ExecStart = lib.getExe (pkgs.writeShellApplication {
         name = "asus-fan-control";
         runtimeInputs = [ pkgs.coreutils config.hardware.nvidia.package.bin ];
-        text = ''
+        text = builtins.readFile ./fan-control/fan-law.sh + ''
           # The /sys/class/hwmon index is probe-order dependent; find the
           # nct6799 chip by driver name instead.
           h=""
@@ -547,111 +571,55 @@ in
           set -e
           ed() { printf '%s\n' "$2" > "$h/$1"; }
 
-          # Linear interpolation between (t0,p0) and (t1,p1); temps in millidegrees.
-          interp() {
-            t=$1; t0=$2; p0=$3; t1=$4; p1=$5
-            if [ "$t" -le "$t0" ]; then echo "$p0"; return; fi
-            if [ "$t" -ge "$t1" ]; then echo "$p1"; return; fi
-            echo $(( p0 + (p1 - p0) * (t - t0) / (t1 - t0) ))
-          }
-
-          # Thermal guardrail state shared by the cooler and case-fan caps
-          # (hysteresis): released at PECI >= 82 °C, re-clamped below 76 °C.
-          # The Arctic's PECI→Tctl offset is ~11.5 °C (PECI 79 ↔ Tctl 90.6),
-          # so the old 85 °C trigger fired at Tctl ~96.5 — past Tjmax; 82 °C
-          # fires at Tctl ~93.5, just before throttle. The 76-82 band holds
-          # the current state so the load's temp bouncing cannot flap the
-          # fans. Starts clamped at boot (cold).
-          released=0
-
-          # Auto mode (FAN_AUTO=1, graphical specialisation only): while no
-          # GPU has been busy (>= 15 % util) for ~60 s, run quiet curves
-          # instead of the load-tuned ones below. Quiet curves ramp to the
-          # normal values by PECI 70 °C, and the 82/76 °C guardrail is shared,
-          # so CPU-only load (compiles, Steam) still gets full cooling.
+          # Auto mode (FAN_AUTO=1, set for both profiles): while no GPU has
+          # been busy (>= 15 % util) for ~60 s, run the quiet curves instead of
+          # the load-tuned ones (fan-law.sh). Quiet curves reach the same caps
+          # by PECI 72-75 °C and share the 78-84 °C guard, so CPU-only load
+          # (compiles, Steam) still gets full cooling.
           auto=''${FAN_AUTO:-0}
           busy_hold=0
           mode=""
+          ema=""
+          p2=""
+          p3=""
+          p6=""
 
-          # Main loop — re-apply every 20 s. Fast enough to repair the
-          # chip/EC flipping pwm*_enable back within one cycle.
+          # Main loop, every FAN_PERIOD_S (5 s): read PECI and the GPUs, run one
+          # tick of the law (fan_tick, fan-law.sh), write the duties. Writing
+          # pwm*_enable every loop also repairs the chip/EC flipping it back
+          # within seconds.
           while true; do
             peci=$(cat "$h/temp8_input")
 
-            # Shared thermal guardrail: released at PECI >= 82 °C (Tctl
-            # ~93.5, throttle approach), re-clamped below 76 °C (Tctl ~87.5);
-            # the 76-82 band holds the current state.
-            if [ "$peci" -ge 82000 ]; then
-              released=1
-            elif [ "$peci" -lt 76000 ]; then
-              released=0
-            fi
-
-            # GPU activity (auto mode only). Hold "busy" for 3 loops after the
-            # last busy sample so bursty inference does not flap the curves.
+            # GPU activity (auto mode only); fan_busy holds "busy" ~60 s after
+            # the last busy sample so bursty inference does not flap the
+            # curves. An unreadable nvidia-smi counts as busy (load curves).
             quiet=0
             if [ "$auto" = "1" ]; then
               umax=$(nvidia-smi --query-gpu=utilization.gpu \
                        --format=csv,noheader,nounits 2>/dev/null \
                      | sort -n | tail -n1 | tr -d ' ' || true)
-              if [ "''${umax:-100}" -ge 15 ]; then
-                busy_hold=3
-              elif [ "$busy_hold" -gt 0 ]; then
-                busy_hold=$((busy_hold - 1))
-              fi
+              busy_hold=$(fan_busy "$busy_hold" "''${umax:-100}")
               if [ "$busy_hold" -eq 0 ]; then quiet=1; fi
+            fi
+
+            read -r ema p2 p3 p6 <<<"$(fan_tick "$ema" "$p2" "$p3" "$p6" "$peci" "$quiet")"
+
+            if [ "$auto" = "1" ]; then
               newmode=load; [ "$quiet" -eq 1 ] && newmode=quiet
               if [ "$newmode" != "$mode" ]; then
-                echo "fan mode: $newmode (peci=$peci gpu_util=''${umax:-?})"
+                echo "fan mode: $newmode (peci=$peci smoothed=$ema gpu_util=''${umax:-?})"
                 mode=$newmode
               fi
             fi
-
-            # Cooler (fan2/CPU_OPT): Arctic AIO pump + rad fans on one cable,
-            # flat duty 130 (~1750 RPM) — live-verified: Tctl 90.6 °C at 110
-            # vs 90.0 °C at 150/255 under full GPU load; the extra airflow
-            # keeps PECI under the release trigger so the emergency valve
-            # does the rest, rarely. Quiet: duty 90 (~1300 RPM) up to 45 °C,
-            # ramping to 130 at 70 °C.
-            d2=130
-            if [ "$quiet" -eq 1 ]; then
-              d2=$(interp "$peci" 45000 90 70000 130)
-            fi
-            if [ "$released" -eq 1 ]; then
-              d2=255
-            fi
             ed pwm2_enable 1
-            ed pwm2 "$d2"
-
-            # Case fan (fan6): 115 (45 %) @ 25 °C, hard-ceilinged at duty
-            # 190 (~1560 RPM); guardrail releases at PECI >= 82 °C.
-            d6=$(interp "$peci" 25000 115 65000 255)
-            if [ "$released" -eq 1 ]; then
-              d6=255
-            elif [ "$d6" -gt 190 ]; then
-              d6=190
-            fi
-            if [ "$quiet" -eq 1 ] && [ "$released" -eq 0 ]; then
-              d6=$(interp "$peci" 35000 85 70000 190)
-            fi
-            ed pwm6_enable 1
-            ed pwm6 "$d6"
-
-            # Case fan (fan3/CHA_FAN1): user-rewired during the swap, same
-            # curve, hard-ceilinged at duty 235 (~1440 RPM live-verified).
-            d3=$(interp "$peci" 25000 115 65000 255)
-            if [ "$released" -eq 1 ]; then
-              d3=255
-            elif [ "$d3" -gt 235 ]; then
-              d3=235
-            fi
-            if [ "$quiet" -eq 1 ] && [ "$released" -eq 0 ]; then
-              d3=$(interp "$peci" 35000 85 70000 235)
-            fi
+            ed pwm2 "$p2"
             ed pwm3_enable 1
-            ed pwm3 "$d3"
+            ed pwm3 "$p3"
+            ed pwm6_enable 1
+            ed pwm6 "$p6"
 
-            sleep 20
+            sleep "$FAN_PERIOD_S"
           done
         '';
       });
@@ -743,7 +711,7 @@ in
   # reset with every container restart or runtime switch. To keep a true lifetime stat, record
   # per-interval token deltas into an append-only CSV on this box's disk
   # (/var/lib/vllm-stats/stats.csv) every 15 minutes, and render a
-  # period-scoped stats page from it (tokens, models, energy, cloud-equivalent cost).
+  # period-scoped stats page from it (tokens, models, energy, electricity price, cloud-equivalent cost).
   # The CSV survives everything except the disk.
   systemd.services.vllm-stats-record = {
     description = "Append local inference token usage deltas to the durable ledger";
@@ -751,8 +719,11 @@ in
     # the final aggregate scrape before model-aware recording. Port 8000 served
     # only Qwen through SGLang in this interval, so these rows are attributable
     # facts; older mixed-runtime rows remain Historical aggregate.
+    # Not :8002 (warmind-duo-proxy.nix): its /metrics is Flare's own on :8000, passed
+    # through, so scraping both would count every token twice.
     environment.VLLM_METRICS_URLS = "http://127.0.0.1:8000/metrics http://127.0.0.1:8001/metrics http://127.0.0.1:8010/metrics http://127.0.0.1:8011/metrics";
-    environment.SHELLY_HOST = "192.168.0.58"; # the workstation's plug; see shelly-plug.nix
+    # The workstation's plug by its mDNS name, which resolves behind either router; see shelly-plug.nix.
+    environment.SHELLY_HOST = "shellyplugmg3-9070696e53ac.local";
     # The page script reads its template, CSS and JS from here (a directory in the store, next to the script).
     environment.VLLM_STATS_PAGE_ASSETS = "${../../scripts/inference/shared/stats-page}";
     environment.VLLM_STATS_LEGACY_ATTRIBUTIONS = builtins.toJSON [
@@ -832,9 +803,11 @@ in
   };
 
   # Expose the concurrent inference endpoints (Qwen/DeepSeek/GLM on 8000 and
-  # Muse on 8001, both --network host), the native engine's metrics bridge
-  # (8010), the Hyperflare metrics bridge (8011), and the stats heatmap server
-  # (8090). sshd opens 22 itself; the wifi role opens 8081. Merges with those.
-  # The bridges are read-only and carry no secrets.
-  networking.firewall.allowedTCPPorts = [ 8000 8001 8010 8011 8090 ];
+  # Muse on 8001, both --network host), the WARMIND endpoint of the DUO primary
+  # (8002, warmind-duo-proxy.nix: ARTEX on homelab and Pi reach it over the LAN),
+  # the native engine's metrics bridge (8010), the Hyperflare metrics bridge
+  # (8011), and the stats heatmap server (8090). sshd opens 22 itself; the wifi
+  # role opens 8081. Merges with those. The bridges are read-only and carry no
+  # secrets; the proxy holds none either (callers bring their own key to Flare).
+  networking.firewall.allowedTCPPorts = [ 8000 8001 8002 8010 8011 8090 ];
 }

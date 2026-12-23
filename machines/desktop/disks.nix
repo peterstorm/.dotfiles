@@ -182,6 +182,61 @@ in
             primarycache = "all";
           };
         };
+
+        # The DeepSeek-V4.1-Flash-1214 TrellisMX Flare package (360 GiB,
+        # scripts/inference/deepseek/ds41-1214-trellismx). Flare reads its
+        # Engram tables from disk at random, ~48 rows a token, like the engine
+        # above: under the parent's 1M records with no data caching that capped
+        # decode at ~148 tok/s (2026-12-16: the pool at 6.4K reads/s, 6.1 GB/s;
+        # the card's 251-270 on the same core). Block size is per file, fixed
+        # when it is written: the weights Flare loads once at start were
+        # written at 1M, the eight engram-*.safetensors at this 16K, all with
+        # plain read/write (dd), never `cp` (block clone keeps the source's
+        # blocks). A file the downloader rewrites later takes 16K.
+        "models/ds41/trellismx-1214" = {
+          type = "zfs_fs";
+          mountpoint = "/models/ds41/trellismx-1214";
+          options = {
+            mountpoint = "legacy";
+            compression = "off";
+            recordsize = "16K";
+            primarycache = "all";
+          };
+        };
+
+        # Local Inference Lab's 1214 TrellisMX 2.65 bpw v7 package (376 GiB, gb202-tp2-pool;
+        # 2026-12-18). Its Engram tables were block-cloned from trellismx-1214's verified
+        # files (identical sha256, so they keep that dataset's 16K records), the rest
+        # downloaded. Created and filled by hand before this declaration (PR #81: declaring
+        # a dataset that does not exist yet put an unmountable entry in fstab). Its snapshot
+        # @duo-seed-2026-12-19 is the origin of warmind-1214-duo below: `zfs promote` that
+        # dataset before destroying this one.
+        "models/ds41/trellismx-1214-265" = {
+          type = "zfs_fs";
+          mountpoint = "/models/ds41/trellismx-1214-265";
+          options = {
+            mountpoint = "legacy";
+            compression = "off";
+            recordsize = "16K";
+            primarycache = "all";
+          };
+        };
+
+        # jcartu's WARMIND-1214 TrellisMX 2.65 bpw DUO package (the `duo` / `duo-warmind`
+        # primaries; scripts/inference/deepseek/ds41-1214-duo). A ZFS clone of
+        # trellismx-1214-265@duo-seed-2026-12-19: the 361 GiB of weight shards are
+        # byte-identical, the 13 GiB that differs was downloaded, and all 156 files were
+        # then hashed against jcartu's published sha256 (2026-12-19).
+        "models/ds41/warmind-1214-duo" = {
+          type = "zfs_fs";
+          mountpoint = "/models/ds41/warmind-1214-duo";
+          options = {
+            mountpoint = "legacy";
+            compression = "off";
+            recordsize = "16K";
+            primarycache = "all";
+          };
+        };
       };
     };
   };
