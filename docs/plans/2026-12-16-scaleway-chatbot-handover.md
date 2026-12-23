@@ -4,6 +4,10 @@ Moving the chatbot (`peterstorm/chatbot`) off Hetzner to Scaleway Amsterdam. Thi
 (`feat/scaleway-node`) holds everything built so far. **Nothing exists on Scaleway yet**: no
 `terraform apply` has run (verified 2026-12-16: 0 servers, 0 databases, 0 IPs in the project).
 
+**Reviewed 2026-12-23** before spending anything. The node was built and booted for the first time (a
+local 8 GB VM): k3s, Cilium, Argo CD and Redis come up in about 1.7 GB and survive a reboot. The review
+also found things that were wrong; they are fixed on this branch and listed under "Review of 2026-12-23".
+
 The detailed operator doc is `k8s/terraform-scaleway/README.md`; this file is the state and the
 road ahead.
 
@@ -13,7 +17,7 @@ road ahead.
 |---|---|
 | Scaleway, `nl-ams` (Amsterdam) | EU company and data centre for an EU-hosting pitch to Copenhagen SMBs; closest region |
 | DEV1-L (4 vCPU / 8 GB, x86_64), €31.27/mo | k3s + Cilium + Argo CD (~0.8 GiB requested) + Redis (1 GB cap) + chatbot + nix builds. Cheaper 8 GB BASIC2 types are **arm64**, which this flake's hosts and the chatbot image do not target |
-| **Managed PostgreSQL** (DB-DEV-S), €12.38/mo | Only ~€10.55/mo more than CloudNativePG in-cluster; buys a database that survives the node, Scaleway-run backups (daily, 14 days, other EU region), and a simpler DPIA |
+| **Managed PostgreSQL** (DB-DEV-S), €12.38/mo | Only ~€10.55/mo more than CloudNativePG in-cluster; buys a database that survives the node, Scaleway-run daily snapshots (14 days, **same region**; the off-region copy is our nightly dump), and a simpler DPIA |
 | k3s + Cilium + Argo CD, like the homelab | ADR-0012 in the chatbot repo picks K3s; same tooling as the homelab |
 | Cluster bootstrap by k3s auto-deployed charts (`machines/scaleway/k3s.nix`), not Terraform | No state to keep, 6443 stays closed, a reinstall is one command. Deviation from the homelab, documented in the file |
 | Redis in-cluster as an Argo CD app | Everything deploys through git |
@@ -24,29 +28,59 @@ Cost at 2026-12 list prices: **≈ €50.75/month excl. VAT** (instance 31.27, D
 1.46, DB storage 0.99, IPv4 3.65, 40 GB disk 3.45). Prices came from Scaleway's public catalog API
 (`/product-catalog/v2alpha1/public-catalog/products`); a price is `units + nanos/1e9`.
 
+## Review of 2026-12-23: what changed
+
+- **Backups never left Amsterdam.** On block storage Scaleway's automated backups are snapshots, which
+  stay in the instance's region; `backup_same_region = false` did nothing. Added a nightly `pg_dump`,
+  encrypted to the operators' age keys, to a `fr-par` bucket (`backup.tf`, `machines/scaleway/backup.nix`),
+  tested end to end by `tests/scaleway-backup-check.nix`.
+- **The homelab's ssh key opened the node**, and reclaw runs as that key's owner: the very thing the
+  reclaw decision above rules out. The node has its own key list now, the Mac and the phone only.
+- **Nothing stopped `terraform destroy` from deleting the database.** `prevent_destroy` on the instance,
+  the database and the backup bucket.
+- `FORCE_REINSTALL=1` could never work (an installed node refuses root). It is gone; reinstall by
+  replacing the server, which keeps the old disk.
+- `system.stateVersion` is 27.05, the release a first install now gets. The install contract runs on
+  Linux too (it read GNU `stat` wrongly).
+- The chatbot's production TLS defaults do not match this Redis and database: step 2 below.
+
+Still open from the review:
+
+- `terraform plan` has not run since these changes: the homelab's age key cannot decrypt
+  `secrets/hosts/scaleway`. Run it on the Mac. It is also the first check that `DB-DEV-S` accepts
+  `sbs_5k`, which Scaleway's docs do not settle (`scw rdb node-type list region=nl-ams` does).
+- **Protect `main`** (require a pull request). Argo CD deploys whatever is pushed there, so a push from
+  the homelab still reaches this cluster.
+- Nothing alerts when the nightly dump fails (`k8s/terraform-scaleway/README.md`, Backups).
+- Chatbot PR #70 says the data is in `fr-par` (Paris). It is in `nl-ams`, with encrypted dumps in
+  `fr-par`: correct it before merging.
+
 ## Done (on this branch, verified)
 
 - **Terraform** `k8s/terraform-scaleway`: private network `172.16.32.0/24`, node reserved at
   `172.16.32.10` (`machines/scaleway/network.json`, read by Terraform and NixOS), flexible IP,
   security group (22/80/443/ICMP only), DEV1-L on a 40 GB SBS volume kept on destroy, managed PG 16
-  with a non-admin `chatbot` user. `terraform plan`: **10 to add**. No secret in plan or state
+  with a non-admin `chatbot` user, and the backup bucket. `terraform plan` was **10 to add** on 2026-12-16;
+  expect 11 with the bucket. No secret in plan or state
   (ephemeral sops reads, write-only `password_wo`; checked on a saved plan).
 - **NixOS** `.#scaleway` (`machines/scaleway`): disko (BIOS+UEFI), k3s via the now-shared
   `roles/k3s` (`dotfiles.k3s.nodeAddress`; the homelab's system derivation is unchanged), Cilium
   1.19.8 and Argo CD 10.10.5 pinned by hash, slimmed (no Hubble, no dex, no notifications) with memory
-  requests/limits, root ApplicationSet over `k8s/argocd-scaleway/*`. Evaluates; both charts render
-  with `helm template` and pass kubeconform. **Not built** (no Linux builder on the Mac).
+  requests/limits, root ApplicationSet over `k8s/argocd-scaleway/*`. Both charts render
+  with `helm template` and pass kubeconform. Built and booted in a VM on 2026-12-23.
 - **Apps** `k8s/argocd-scaleway/redis`: Redis 7.4.12, AOF, `noeviction`, 1gb under a 1.5Gi limit,
   local-path volume, non-root, NetworkPolicy admitting only the `chatbot` namespace.
 - **Install** `scripts/install-scaleway-node.sh`: nixos-anywhere 1.14.0, refuses unless the target is
-  reachable, not already NixOS, has exactly the disk `disks.nix` formats, and the sealed age key is
-  `&scaleway`. Contract test (13 runs), mutation-checked.
+  reachable, not an installed node, has exactly the disk `disks.nix` formats, the sealed age key is
+  `&scaleway`, and the backup secret is committed. Contract test (15 runs).
 - **Secrets** `secrets/hosts/scaleway/`: `scw.yaml` (API key + project ID, checked against the API),
-  `age-key.yaml` (node identity), `postgres-admin.yaml`, `postgres.yaml`. `.sops.yaml` rules for
+  `age-key.yaml` (node identity), `postgres-admin.yaml`, `postgres.yaml`. `backup.yaml` is sealed after
+  `apply` (`scripts/seal-scaleway-backup.sh`). `.sops.yaml` rules for
   them and for `k8s/argocd-scaleway/**/*.enc.yaml` (operators + `&scaleway`).
 - **Flake fix**: host configs only under `x86_64-linux`; from the Mac every host used to evaluate
   with darwin packages (homelab included).
-- Tests: `tests/{install-scaleway-node,seal-scaleway-key}-contract.sh`,
+- Tests: `tests/{install-scaleway-node,seal-scaleway-key,seal-scaleway-backup,scaleway-authorized-keys}-contract.sh`,
+  `nix build .#checks.x86_64-linux.scaleway-backup`,
   `TF_DIR=k8s/terraform-scaleway sh tests/terraform-secrets-contract.sh` (new check 7: no plain
   `password =`), `tests/terraform-secrets-mutation.sh` (41 mutants killed).
 
@@ -57,7 +91,11 @@ Open questions for Peter first:
 1. **Hostname** for the API/widget, e.g. `chat.dotslash.dev` (the `dotslash` zone is on Cloudflare,
    id in `secrets/hosts/homelab/cloudflare-ids.yaml`).
 2. **Confirm option 2** (DNS-only + TLS on node) over the tunnel.
-3. **How to lock `/admin`** beyond the app's own login: IP allowlist, or a VPN (WireGuard/Tailscale).
+
+`/admin` needs no lock of its own (an earlier version of this list asked for a VPN or an IP allowlist):
+it is where the customers' own admins log in, each tied to one chatbot, so either would shut them out.
+There is no platform-wide admin in the app; operator work is scripts run on the node. Before launch, do
+fix the login-lockout race (chatbot issue #73, planned in its PR #95).
 
 Then, in order:
 
@@ -76,12 +114,25 @@ Then, in order:
      `APP_ENCRYPTION_KEY` (each ≥ 32 chars, not placeholders);
    - from `postgres.yaml`: `chatbot_password` → `DATABASE_URL`
      (`postgres://chatbot:<pw>@<database_host>:<database_port>/chatbot?sslmode=require`;
-     host/port from `terraform output` after apply);
+     host/port from `terraform output` after apply; `sslmode` covers the migration Job only, see TLS);
    - from Peter: `CLAUDE_API_KEY`, `RESEND_API_KEY` (+ `RESEND_FROM_EMAIL`);
    - plain env: `NODE_ENV=production`, `BASE_URL`, `CORS_ALLOWED_ORIGINS`, `TRUSTED_PROXY_COUNT`
      (count the ingress hops), `REDIS_URL=redis://redis.redis.svc:6379`,
      `TENANT_ORIGIN_ENFORCEMENT_MODE` (see the chatbot's `docs/runbooks/onboard-tenant.md`).
      `.env.example` in the chatbot repo lists every variable.
+   - **TLS: with `NODE_ENV=production` and nothing else, the server does not boot here.** Both flags
+     default to true in production, and both verify the certificate:
+     - `REDIS_REQUIRE_TLS=false`. This Redis speaks plaintext. That is acceptable: the traffic stays on
+       the one node and the NetworkPolicy admits only the chatbot namespace.
+     - `DATABASE_REQUIRE_TLS`: leave it true and give the app Scaleway's CA. The managed instance's
+       certificate is generated per instance, not signed by a public CA, and the app
+       (`src/shell/db.ts`: `rejectUnauthorized: true`) ignores the URL's `sslmode`. Put
+       `terraform output -raw database_ca` in a ConfigMap, mount it, and point `NODE_EXTRA_CA_CERTS` at
+       it. Not tried yet: check that Bun honours it for postgres.js and that the certificate names the
+       private address. If it does not, the app needs a CA option; do not turn verification off.
+   - Migration 030 runs `CREATE EXTENSION pg_trgm` as `chatbot`, who is not an admin. The extension is
+     available and PostgreSQL marks it trusted, so it should work; if it is refused, create it once as
+     `admin`.
 3. **Ingress + TLS**: enable Cilium's ingress controller in `machines/scaleway/k3s.nix`. There is no
    cloud LoadBalancer on a single node: check the chart's `ingressController.hostNetwork` mode
    (Cilium 1.19.8 values) for binding 80/443 on the node, or use a NodePort/externalIPs. cert-manager
@@ -100,8 +151,10 @@ Then, in order:
 1. Merge this PR (Argo CD deploys from `main`).
 2. `cd k8s/terraform-scaleway && terraform init && terraform plan && terraform apply` — **starts
    billing**.
-3. `scripts/install-scaleway-node.sh` — **erases the new server's disk**, installs NixOS.
-4. Checks in `k8s/terraform-scaleway/README.md` ("Check").
+3. Create the backup key, then `scripts/seal-scaleway-backup.sh` (reads the database's address and CA
+   from Terraform); commit and push `secrets/hosts/scaleway/backup.yaml`.
+4. `scripts/install-scaleway-node.sh` — **erases the new server's disk**, installs NixOS.
+5. Checks in `k8s/terraform-scaleway/README.md` ("Check").
 
 ## Continuing on another computer: what you need
 

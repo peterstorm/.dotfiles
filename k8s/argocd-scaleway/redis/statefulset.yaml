@@ -66,11 +66,16 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+  # apiVersion, kind and volumeMode are what the API server fills in: left out, Argo CD sees the
+  # live object differ and the app never leaves OutOfSync.
   volumeClaimTemplates:
-    - metadata:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
         name: data
       spec:
         accessModes: ["ReadWriteOnce"]
+        volumeMode: Filesystem
         storageClassName: local-path # k3s's provisioner: a directory on the node's disk
         resources:
           requests:

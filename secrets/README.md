@@ -25,7 +25,8 @@ secrets/
 │   │   ├── scw.yaml              # Terraform's project-scoped API key and its project (access_key, secret_key, project_id); operator only, read ephemerally. Sealed by scripts/seal-scaleway-key.sh
 │   │   ├── age-key.yaml          # the node's own age identity (age_key), placed at /var/lib/sops-nix/keys.txt by scripts/install-scaleway-node.sh; operator only. Its public half is &scaleway in .sops.yaml
 │   │   ├── postgres-admin.yaml   # managed PostgreSQL admin password (admin_password); operator only, sent as write-only password_wo
-│   │   └── postgres.yaml         # the chatbot's database password (chatbot_password); sealed to the node too, sent as write-only password_wo. The chatbot gets it through a ksops secret in k8s/argocd-scaleway/chatbot
+│   │   ├── postgres.yaml         # the chatbot's database password (chatbot_password); sealed to the node too, sent as write-only password_wo. The chatbot gets it through a ksops secret in k8s/argocd-scaleway/chatbot
+│   │   └── backup.yaml           # the nightly off-region dump (machines/scaleway/backup.nix): the write-only bucket key (s3_access_key, s3_secret_key) and the managed instance's address and CA (db_host, db_port, db_ca). Sealed by scripts/seal-scaleway-backup.sh, after `terraform apply`
 │   └── laptop-xps/
 │       └── example.yaml
 └── users/{username}/ # User-specific secrets (home-manager)

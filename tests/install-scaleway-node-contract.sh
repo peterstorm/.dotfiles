@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Contract for scripts/install-scaleway-node.sh, which erases a disk, so what is pinned is mostly
-# when it refuses. nixos-anywhere runs only when the target is reachable, not already NixOS (unless
-# FORCE_REINSTALL=1), has exactly one disk and it is the one the flake declares, and the sealed age
-# identity is .sops.yaml's &scaleway recipient. When it runs, it gets the flake, the target, a remote
+# when it refuses. nixos-anywhere runs only when the target is reachable, not an installed node, has
+# exactly one disk and it is the one the flake declares, the sealed age identity is .sops.yaml's
+# &scaleway recipient, and the off-region backup secret is committed. When it runs, it gets the flake, the target, a remote
 # build and an --extra-files tree holding that identity at /var/lib/sops-nix/keys.txt, mode 600;
 # the tree is gone afterwards, success or failure. Usage errors exit 2, refusals 1, a failed
 # install 3.
@@ -20,7 +20,7 @@ fail() {
   exit 1
 }
 
-for tool in sops age-keygen jq; do command -v "$tool" >/dev/null || fail "needs $tool on PATH"; done
+for tool in sops age-keygen jq git; do command -v "$tool" >/dev/null || fail "needs $tool on PATH"; done
 for f in "$SCRIPT" "$FAKE"; do [ -f "$f" ] || fail "missing $f"; done
 
 tmp=$(mktemp -d)
@@ -48,6 +48,10 @@ new_repo() { # new_repo NAME RECIPIENT: a repo whose .sops.yaml names RECIPIENT 
     | (cd "$repo" && sops --encrypt --input-type json --output-type yaml \
         --filename-override secrets/hosts/scaleway/age-key.yaml /dev/stdin) \
     >"$repo/secrets/hosts/scaleway/age-key.yaml"
+  echo sealed >"$repo/secrets/hosts/scaleway/backup.yaml"
+  git -C "$repo" init -q
+  git -C "$repo" add -A
+  git -C "$repo" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm fixture
 }
 
 OUT='' RC=0 cases=0
@@ -90,11 +94,15 @@ install "$tmp/ok" -- FAKE_TF_IP="$IP"
 [ "$RC" -eq 0 ] || fail "the terraform output target must install; exit $RC"$'\n'"$OUT"
 case "$(cat "$tmp/run")" in *"root@$IP"*) ;; *) fail "the terraform output was not the target" ;; esac
 
-# 3. An installed node is refused; FORCE_REINSTALL=1 is the deliberate way through.
-install "$tmp/ok" "$IP" -- FAKE_NIXOS=1
-refused "an installed node"
-install "$tmp/ok" "$IP" -- FAKE_NIXOS=1 FORCE_REINSTALL=1
-[ "$RC" -eq 0 ] || fail "FORCE_REINSTALL=1 must reinstall; exit $RC"$'\n'"$OUT"
+# 3. An installed node is refused, whether or not it lets root in, and nothing overrides that; the
+# installer a failed run left behind is not an installed node.
+for kind in node root; do
+  install "$tmp/ok" "$IP" -- FAKE_NIXOS=$kind FORCE_REINSTALL=1
+  refused "an installed node ($kind)"
+  case "$OUT" in *"already runs NixOS"*"-replace=scaleway_instance_server.chatbot"*) ;; *) fail "$kind: the refusal must name the way to reinstall: $OUT" ;; esac
+done
+install "$tmp/ok" "$IP" -- FAKE_NIXOS=installer
+[ "$RC" -eq 0 ] || fail "a rerun over the installer must install; exit $RC"$'\n'"$OUT"
 
 # 4. Disks: none, two, or not the declared one.
 install "$tmp/ok" "$IP" -- FAKE_DISKS=""
@@ -116,6 +124,14 @@ refused "an unreachable target"
 new_repo mismatch "$other"
 install "$tmp/mismatch" "$IP"
 refused "a mismatched identity"
+
+# 6b. No committed backup secret: an untracked file is not enough, nix does not see it.
+new_repo nobackup "$node"
+git -C "$tmp/nobackup" rm -q --cached secrets/hosts/scaleway/backup.yaml
+git -C "$tmp/nobackup" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm drop
+install "$tmp/nobackup" "$IP"
+refused "a node without its off-region backup"
+case "$OUT" in *seal-scaleway-backup.sh*) ;; *) fail "the refusal must name the seal script: $OUT" ;; esac
 
 # 7. A failed install exits 3 and still removes the tree.
 install "$tmp/ok" "$IP" -- FAKE_RUN_RC=1

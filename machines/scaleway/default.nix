@@ -14,6 +14,7 @@ in
     inputs.disko.nixosModules.disko
     ./disks.nix
     ./k3s.nix
+    ./backup.nix
   ];
 
   # The reserved private address (network.json, shared with k8s/terraform-scaleway/network.tf).
@@ -60,9 +61,9 @@ in
     after = [ "network-online.target" ];
   };
 
-  # The age identity nixos-anywhere placed (scripts/install-scaleway-node.sh, --extra-files). Not
-  # read by sops-nix here: roles/k3s copies it into the argocd namespace for ksops, which decrypts
-  # the k8s/argocd-scaleway secrets (.sops.yaml: &scaleway).
+  # The age identity nixos-anywhere placed (scripts/install-scaleway-node.sh, --extra-files) has two
+  # readers: sops-nix, for the backup job's secrets (./backup.nix), and roles/k3s, which copies it into
+  # the argocd namespace for ksops to decrypt k8s/argocd-scaleway (.sops.yaml: &scaleway).
 
   environment.systemPackages = with pkgs; [
     git
@@ -75,5 +76,5 @@ in
   environment.variables.KUBECONFIG = "/etc/rancher/k3s/k3s.yaml";
 
   # The first install's release: never bump this on upgrades (it pins stateful defaults).
-  system.stateVersion = lib.mkForce "26.11";
+  system.stateVersion = lib.mkForce "27.05";
 }

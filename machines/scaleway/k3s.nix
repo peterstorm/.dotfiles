@@ -7,7 +7,7 @@
 # Deviation from the homelab, which bootstraps the same pieces with Terraform
 # (k8s/terraform-homelab/helm-cilium, argocd, applicationset) run on the node: here there is no
 # Terraform state to keep, nothing needs the API server from outside (port 6443 stays closed), and
-# a reinstall is one command. Versions and the ksops wiring match the homelab's.
+# a reinstall brings it all back. Versions and the ksops wiring match the homelab's.
 let
   nodeAddress = config.dotfiles.k3s.nodeAddress;
 in

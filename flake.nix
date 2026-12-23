@@ -60,6 +60,8 @@
         checks.asus-fan-control = import ./tests/asus-fan-control-check.nix { inherit pkgs; };
         checks.warmind-duo-proxy = import ./tests/warmind-duo-proxy-check.nix { inherit pkgs; };
         checks.router-state = import ./tests/router-state-check.nix { inherit pkgs; };
+        # A NixOS VM test, so Linux only.
+        checks.scaleway-backup = lib.mkIf (system == "x86_64-linux") (import ./tests/scaleway-backup-check.nix { inherit pkgs; });
 
         legacyPackages.homeManagerConfigurations = {
 
@@ -243,7 +245,7 @@
               name = "peterstorm";
               groups = [ "wheel" ];
               uid = 1000;
-              ssh_keys = builtins.readFile ./authorized_keys.txt;
+              ssh_keys = builtins.readFile ./machines/scaleway/authorized_keys.txt;
             }];
             cpuCores = 4; # DEV1-L
           };

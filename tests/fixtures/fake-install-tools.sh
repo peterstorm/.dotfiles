@@ -1,7 +1,8 @@
 #!/bin/sh
 # Stand-in for ssh, nix and terraform in tests/install-scaleway-node-contract.sh, chosen by the name
 # it is called through (a symlink). Nothing here touches a network or a disk.
-#   ssh:  FAKE_SSH_DOWN=1 (connection fails), FAKE_NIXOS=1 (/etc/NIXOS exists),
+#   ssh:  FAKE_SSH_DOWN=1 (connection fails), FAKE_NIXOS=node (an installed node: root is refused,
+#         peterstorm answers) | root (NixOS that lets root in) | installer (nixos-anywhere's),
 #         FAKE_DISKS (lsblk -dnpo NAME,TYPE output; default "/dev/sda disk")
 #   nix:  eval prints FAKE_DECLARED (default /dev/sda); run records its argv in FAKE_RUN, the
 #         --extra-files directory in FAKE_FILES_DIR, and the placed key's mode and content in
@@ -12,16 +13,19 @@ set -eu
 case $(basename "$0") in
   ssh)
     [ "${FAKE_SSH_DOWN:-0}" = 1 ] && exit 255
+    user=
     while [ $# -gt 0 ]; do
       case $1 in
         -o) shift 2 ;;
-        root@*) shift; break ;;
+        *@*) user=${1%%@*}; shift; break ;;
         *) shift ;;
       esac
     done
+    case "${FAKE_NIXOS:-}:$user" in node:root | :peterstorm) exit 255 ;; esac
     case "$*" in
       true) exit 0 ;;
-      "test -e /etc/NIXOS") [ "${FAKE_NIXOS:-0}" = 1 ] ;;
+      "test -e /etc/NIXOS") [ -n "${FAKE_NIXOS:-}" ] ;;
+      "grep -q ^VARIANT_ID=.*installer /etc/os-release") [ "${FAKE_NIXOS:-}" = installer ] ;;
       lsblk*) printf '%s\n' "${FAKE_DISKS-/dev/sda disk}" ;;
       *) echo "fake ssh: unexpected command: $*" >&2; exit 99 ;;
     esac ;;
@@ -37,7 +41,7 @@ case $(basename "$0") in
         done
         printf '%s' "$dir" >"$FAKE_FILES_DIR"
         key="$dir/var/lib/sops-nix/keys.txt"
-        { stat -f %Lp "$key" 2>/dev/null || stat -c %a "$key"; cat "$key"; } >"$FAKE_KEY_SEEN"
+        { stat -c %a "$key" 2>/dev/null || stat -f %Lp "$key"; cat "$key"; } >"$FAKE_KEY_SEEN"
         exit "${FAKE_RUN_RC:-0}" ;;
       *) echo "fake nix: unexpected: $*" >&2; exit 99 ;;
     esac ;;

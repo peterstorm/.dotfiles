@@ -22,3 +22,8 @@ output "database_name" {
 output "database_user" {
   value = scaleway_rdb_user.chatbot.name
 }
+
+output "database_ca" {
+  description = "Certificate that signs the managed instance's TLS certificate (public). Clients need it to verify the connection."
+  value       = scaleway_rdb_instance.chatbot.certificate
+}

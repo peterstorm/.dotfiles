@@ -1,0 +1,25 @@
+#!/bin/sh
+# Contract for machines/scaleway/authorized_keys.txt: the chatbot's node trusts no machine that runs an
+# agent. reclaw (prompt-injectable) runs on the homelab as the user who owns its ssh key, and that key
+# also opens the desktop, so neither machine's key may open the node, under any label. Both places
+# that install keys (the flake host and Terraform's cloud-init) must read this list, not the shared one.
+set -eu
+
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+SHARED=${SHARED_KEYS:-$ROOT/authorized_keys.txt}
+NODE=${NODE_KEYS:-$ROOT/machines/scaleway/authorized_keys.txt}
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+blobs() { awk '!/^[[:space:]]*(#|$)/ { print $2 }' "$1"; }
+
+[ -n "$(blobs "$NODE")" ] || fail "no keys in $NODE: nobody could log in"
+for label in homelab desktop; do
+  key=$(awk -v l="$label" '$3 == l { print $2 }' "$SHARED")
+  [ -n "$key" ] || fail "no key labelled '$label' in $SHARED: this check would pass without checking anything"
+  if blobs "$NODE" | grep -qxF "$key"; then fail "the $label key opens the Scaleway node"; fi
+done
+
+grep -q 'machines/scaleway/authorized_keys.txt' "$ROOT/k8s/terraform-scaleway/server.tf" || fail "server.tf does not use the node's key list"
+awk '/scaleway = host.mkHost/ { on = 1 } on && /ssh_keys/ { print; exit }' "$ROOT/flake.nix" \
+  | grep -q 'machines/scaleway/authorized_keys.txt' || fail "flake .#scaleway does not use the node's key list"
+echo "PASS: scaleway authorized keys contract"

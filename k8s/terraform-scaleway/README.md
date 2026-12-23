@@ -10,7 +10,8 @@ excluding VAT at 2026-12 list prices (instance €31.27, database €12.38, IPv4
 | Instance `scaleway` (DEV1-L, 4 vCPU / 8 GB x86_64, 40 GB block volume) | `nl-ams-1` | `server.tf` |
 | NixOS, k3s (`roles/k3s`), Cilium and Argo CD (k3s-deployed charts) | the instance | `machines/scaleway`, flake `.#scaleway` |
 | Apps: Redis (AOF, `noeviction`, chatbot namespace only), later the chatbot | the cluster | `k8s/argocd-scaleway/*` |
-| Managed PostgreSQL 16 (DB-DEV-S, encrypted, daily backups kept 14 days in another region) | `nl-ams`, private network only | `database.tf` |
+| Managed PostgreSQL 16 (DB-DEV-S, encrypted, daily snapshots kept 14 days in the same region) | `nl-ams`, private network only | `database.tf` |
+| Off-region copy: a nightly `pg_dump`, encrypted to the operators, kept 14 to 28 days | `fr-par` bucket | `backup.tf`, `machines/scaleway/backup.nix`, `backup.json` |
 | Private network `172.16.32.0/24`, node at `172.16.32.10` (reserved); flexible IP; security group (22, 80, 443, ICMP) | `nl-ams` | `network.tf`, `machines/scaleway/network.json` |
 
 The database has no public endpoint. The chatbot reaches it over the private network at
@@ -28,6 +29,41 @@ node's address are chosen up front in `machines/scaleway/network.json`, which bo
 NixOS's firewall is off: it breaks Cilium's datapath (`roles/k3s`, as on the homelab). Scaleway's
 security group is the only filter, open on 22, 80 and 443. The k3s API (6443), the kubelet and
 Hubble are therefore unreachable from outside; reach the API through ssh.
+
+### Who can log in
+
+`machines/scaleway/authorized_keys.txt`, not the `authorized_keys.txt` the other hosts share. That one
+trusts the homelab, which runs reclaw, a prompt-injectable agent, as the user who owns the homelab's ssh
+key; the desktop trusts the same key. So neither may open this node, and you install and administer it
+from the Mac or the phone (`tests/scaleway-authorized-keys-contract.sh`).
+
+One path from the homelab remains: Argo CD deploys whatever is on `main` of this repository, so anyone
+who can push there can run a workload here. Protect `main` (require a pull request) before launch.
+
+## Backups
+
+| Copy | Where | Survives |
+|------|-------|----------|
+| Automated snapshots, daily, 14 days | `nl-ams`, by Scaleway | a bad migration, a deleted instance |
+| `pg-offsite-backup.timer`, nightly at 03:30 | `fr-par` bucket, versioned | the above, and losing Amsterdam |
+
+Scaleway's snapshots never leave the instance's region (only the logical backups of local-storage
+instances can), so the second copy is ours. The node encrypts it to the operators' age keys and cannot
+read it back; its bucket key can only write. `terraform destroy` refuses to delete the database or the
+bucket (`prevent_destroy`).
+
+A failed run shows in `systemctl --failed` and `journalctl -u pg-offsite-backup`. **Nothing alerts on it
+yet**: the homelab's Telegram alert uses reclaw's token, which does not belong on this node.
+
+Restore, on a machine with an operator's age key and a bucket key that can read (the Terraform key can):
+
+```zsh
+age -d -i ~/.config/sops/age/keys.txt chatbot-<time>.dump.age > chatbot.dump
+pg_restore --no-owner -d "host=<database_host> port=<database_port> user=chatbot dbname=chatbot" chatbot.dump
+```
+
+`tests/scaleway-backup-check.nix` (`nix build .#checks.x86_64-linux.scaleway-backup`) runs the dump
+against a real PostgreSQL and S3 server and restores it.
 
 ## Secrets
 
@@ -58,6 +94,20 @@ read -r 'P?Project ID: ' && read -r 'A?Access key: ' && read -rs 'S?Secret key: 
 unset A S P
 ```
 
+### The backup key
+
+A second IAM application, with one policy: **ObjectStorageObjectsWrite** on the chatbot's project. The
+node holds this key, so it must not be able to read or delete dumps; the seal script tries both and
+refuses the key if either works. It also seals the database's address and CA, so run it **after**
+`terraform apply`:
+
+```zsh
+read -r 'A?Access key: ' && read -rs 'S?Secret key: ' && echo \
+  && printf '%s\n%s\n' "$A" "$S" | scripts/seal-scaleway-backup.sh
+unset A S
+git add secrets/hosts/scaleway/backup.yaml && git commit
+```
+
 ## Bring it up
 
 Terraform 1.11+ (write-only attributes). State is local and untracked, like the homelab stack's.
@@ -69,23 +119,29 @@ terraform plan
 terraform apply
 ```
 
-The instance boots a stock Ubuntu image with your `authorized_keys.txt` for root (cloud-init). Then,
-from the repo root, with `machines/scaleway` committed (nix reads the committed tree):
+The instance boots a stock Ubuntu image with `machines/scaleway/authorized_keys.txt` for root
+(cloud-init). Seal the backup key (above), then, from the repo root, with `machines/scaleway` and the
+sealed file committed (nix reads the committed tree):
 
 ```zsh
 scripts/install-scaleway-node.sh          # target: terraform output server_ip
 ```
 
-It refuses unless the target is reachable, is not already NixOS, has exactly one disk and it is the
-one `machines/scaleway/disks.nix` formats, and the sealed age identity matches `&scaleway`. Then
+It refuses unless the target is reachable, is not an installed node, has exactly one disk and it is the
+one `machines/scaleway/disks.nix` formats, the sealed age identity matches `&scaleway`, and the backup
+secret is committed. Then
 nixos-anywhere kexecs into an installer, partitions with disko, builds `.#scaleway` on the node
 (`--build-on remote`: it is x86_64-linux, the Mac is not) and places the age identity at
-`/var/lib/sops-nix/keys.txt`. **It erases the disk.** `FORCE_REINSTALL=1` is the only way past an
-installed node. Pinned by `tests/install-scaleway-node-contract.sh`.
+`/var/lib/sops-nix/keys.txt`. **It erases the disk**, and has no override for an installed node. To
+reinstall, replace the server, which keeps the old disk (and its bill) until you delete it:
+`terraform apply -replace=scaleway_instance_server.chatbot`, then this script. Pinned by
+`tests/install-scaleway-node-contract.sh`.
 
 On first boot k3s installs Cilium (as a bootstrap chart, on the host network: there is no pod
 network before it), then Argo CD, then the root ApplicationSet, which deploys every directory of
-`k8s/argocd-scaleway` from `main` on GitHub. The apps appear once this branch is merged.
+`k8s/argocd-scaleway` from `main` on GitHub. The apps appear once this branch is merged. The
+first sync can take three minutes: the ApplicationSet controller tries before the repo server is up,
+then waits that long to retry.
 
 Check:
 
@@ -98,6 +154,9 @@ kubectl -n redis exec redis-0 -- redis-cli config get maxmemory-policy   # noevi
 PGPASSWORD=$(sops -d --extract '["chatbot_password"]' secrets/hosts/scaleway/postgres.yaml) \
   psql "host=<database_host> port=<database_port> user=chatbot dbname=chatbot sslmode=require" -c 'select 1'
 ```
+
+Run the backup once and see the object arrive: `sudo systemctl start pg-offsite-backup`, then
+`journalctl -u pg-offsite-backup -n 3` ends in `uploaded chatbot-...dump.age`.
 
 (the `psql` line from your machine through an ssh tunnel, or on the node with the password pasted.)
 
@@ -130,5 +189,7 @@ Redis's volume survives a mistaken `terraform destroy`; delete the volume by han
   the database password from `postgres.yaml`, `SESSION_SECRET`, ...), and getting traffic in: TLS
   on 80/443 (Cilium ingress or Gateway with cert-manager) and DNS.
 - The chatbot repo's compliance drafts (ROPA, DPIA, DPA) name Hetzner as the hosting subprocessor;
-  they change to Scaleway (Amsterdam, backups in a second EU region) with this move. Its ADR-0012
+  they change to Scaleway with this move: the database, its snapshots and Redis in **Amsterdam
+  (`nl-ams`)**, encrypted dumps in Paris (`fr-par`). Its PR #70 says everything is in `fr-par`; correct
+  it before merging. Its ADR-0012
   (K3s on one VPS) now has its production target.

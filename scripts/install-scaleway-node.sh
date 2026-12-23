@@ -6,13 +6,16 @@
 #   scripts/install-scaleway-node.sh 51.15.x.y  # or name it
 #
 # Before anything is erased it checks, and refuses on any failure:
-#   - the target answers ssh as root and is NOT already NixOS (/etc/NIXOS): a second run against an
-#     installed node would wipe the cluster and Redis's volume. Reinstalling is deliberate:
-#     FORCE_REINSTALL=1.
+#   - the target answers ssh as root and is NOT an installed node: installing over one would wipe the
+#     cluster and Redis's volume. (A target left in nixos-anywhere's installer by a failed run is fine:
+#     rerun.) There is no override. To reinstall, let Terraform make a new server, which keeps the old
+#     disk: terraform apply -replace=scaleway_instance_server.chatbot
 #   - the target has exactly one disk, and it is the device machines/scaleway/disks.nix declares
 #     (read from the flake, so the config stays the one definition).
 #   - the age identity sealed in secrets/hosts/scaleway/age-key.yaml is the one .sops.yaml encrypts
 #     the node's secrets to (&scaleway), so ksops (Argo CD) can decrypt them from first boot.
+#   - secrets/hosts/scaleway/backup.yaml is committed, so the node never runs without its off-region
+#     database dump (scripts/seal-scaleway-backup.sh).
 # The identity reaches the node through --extra-files as /var/lib/sops-nix/keys.txt (0600); its
 # plaintext lives only in a 0700 temp directory that is removed on exit.
 #
@@ -52,17 +55,24 @@ esac
 printf '%s\n' "$ip" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || usage "an IPv4 address, got '$ip'"
 
 # The bootstrap image's host key is thrown away with the image: do not record it.
-remote() {
+as() { # as USER COMMAND...
+  user=$1
+  shift
   "$ssh_bin" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "root@$ip" "$@"
+    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$user@$ip" "$@"
 }
+remote() { as root "$@"; }
 
-# 1. Reachable, and not an installed node.
-remote true || refuse "cannot ssh to root@$ip (is the instance up, and is your key in authorized_keys.txt?)"
-if remote test -e /etc/NIXOS; then
-  [ "${FORCE_REINSTALL:-0}" = 1 ] \
-    || refuse "root@$ip already runs NixOS; reinstalling erases its disk (Redis's data with it). Use nixos-rebuild --target-host for changes, or FORCE_REINSTALL=1 to reinstall"
-  echo "warning: FORCE_REINSTALL=1: reinstalling over an installed node" >&2
+# 1. Reachable, and not an installed node. An installed node refuses root (machines/scaleway: only
+# peterstorm has keys), so that is how one usually shows; nixos-anywhere's installer is NixOS too, and
+# is told apart by its os-release.
+installed="$ip already runs NixOS; installing would erase its disk (Redis's data with it). Use nixos-rebuild --target-host for changes. To reinstall: terraform apply -replace=scaleway_instance_server.chatbot (keeps the old disk), then this script"
+if ! remote true; then
+  if as peterstorm test -e /etc/NIXOS; then refuse "$installed"; fi
+  refuse "cannot ssh to root@$ip (is the instance up, and is your key in machines/scaleway/authorized_keys.txt?)"
+fi
+if remote test -e /etc/NIXOS && ! remote grep -q '^VARIANT_ID=.*installer' /etc/os-release; then
+  refuse "$installed"
 fi
 
 # 2. The disk the config will format is the target's only disk.
@@ -89,6 +99,10 @@ actual=$("$age_keygen" -y "$key") || refuse "the sealed age identity does not pa
 [ "$actual" = "$expected" ] \
   || refuse "the sealed age identity is $actual, but .sops.yaml encrypts the node's secrets to $expected"
 
+# 4. The database's off-region dump is configured. Asked of git, because that is what nix reads.
+git -C "$repo" cat-file -e HEAD:secrets/hosts/scaleway/backup.yaml 2>/dev/null \
+  || refuse "secrets/hosts/scaleway/backup.yaml is not committed: seal it with scripts/seal-scaleway-backup.sh, so the node never runs without its off-region backup"
+
 echo "ok: root@$ip, disk $declared, age identity $actual"
 echo "installing .#scaleway on $ip; this erases $declared"
 
@@ -98,7 +112,7 @@ if ! "$nix_bin" run "$NIXOS_ANYWHERE" -- \
   --target-host "root@$ip" \
   --build-on remote \
   --extra-files "$files"; then
-  echo "install failed: see nixos-anywhere's output above. The node may be half-installed; rerun once fixed (FORCE_REINSTALL=1 if it already reached NixOS)" >&2
+  echo "install failed: see nixos-anywhere's output above. The node may be half-installed; rerun once fixed, or replace the server if it already rebooted into NixOS" >&2
   exit 3
 fi
 

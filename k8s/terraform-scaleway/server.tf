@@ -1,8 +1,8 @@
 locals {
-  # The same keys every NixOS host trusts. They reach root on the bootstrap image only, so that
-  # nixos-anywhere can log in; NixOS then owns authorized_keys (machines/scaleway).
+  # The node's own key list, not the one the other hosts share (the file says why). They reach root on
+  # the bootstrap image only, so that nixos-anywhere can log in; NixOS then owns authorized_keys.
   authorized_keys = [
-    for line in split("\n", file("${path.module}/../../authorized_keys.txt")) : trimspace(line)
+    for line in split("\n", file("${path.module}/../../machines/scaleway/authorized_keys.txt")) : trimspace(line)
     if trimspace(line) != "" && !startswith(trimspace(line), "#")
   ]
 }
