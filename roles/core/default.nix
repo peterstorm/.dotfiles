@@ -67,6 +67,7 @@
 
   imports = [
     inputs.sops-nix.nixosModules.sops
+    ./user-generations.nix
   ];
 
   # Configure sops age key location
