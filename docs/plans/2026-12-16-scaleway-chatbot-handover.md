@@ -84,7 +84,7 @@ Still open from the review:
   `TF_DIR=k8s/terraform-scaleway sh tests/terraform-secrets-contract.sh` (new check 7: no plain
   `password =`), `tests/terraform-secrets-mutation.sh` (41 mutants killed).
 
-## Next: the chatbot side (not started)
+## Next: the chatbot side (image written, not published)
 
 Open questions for Peter first:
 
@@ -99,13 +99,17 @@ fix the login-lockout race (chatbot issue #73, planned in its PR #95).
 
 Then, in order:
 
-1. **Chatbot repo** (`peterstorm/chatbot`, private): it has **no image and no deploy pipeline**
-   (`docs/runbooks/deploy.md`: "Production target: not set up yet"). Add a Dockerfile (Bun; build
-   server `bun run build`, admin static export `bun run build:admin`, widget `bun run build:widget`;
-   start `bun run start`; `GET /health` probes PG and Redis) and a GitHub Actions workflow pushing
-   `ghcr.io/peterstorm/chatbot` by digest. x86_64 image. Note the open PR #70
+1. **Chatbot repo** (`peterstorm/chatbot`, private): **image and workflow written 2026-12-23** on the
+   branch `feat/container-image` (not merged). `Dockerfile` (server, migrations, operator scripts and
+   `/admin` in one image), `scripts/image-smoke.sh` (runs it as below: non-root, read-only, private-CA
+   TLS to PostgreSQL 16, plaintext Redis) and `image.yml`, which publishes
+   `ghcr.io/peterstorm/chatbot` by digest from `main`. Its `docs/runbooks/deploy.md` lists what the
+   container needs. **Blocked:** GitHub Actions refuses to start any job in that repo (failed payment
+   or spending limit), so nothing is published until that is fixed. Note the open PR #70
    (`docs/scaleway-compliance`, worktree `~/dev/chatbot-scaleway-compliance` on the work Mac):
    compliance docs moved to Scaleway, from another session.
+   **No production home for the widget yet:** the server serves `chatbot.js` in development only, so
+   customers' sites need it hosted somewhere (`embed-snippet-hardening.md` there).
 2. **`k8s/argocd-scaleway/chatbot`**: Deployment (image by digest), Service, a migration Job before
    the new code (`bun run db:migrate`: the server refuses to boot with `PENDING_MIGRATIONS`; Argo
    `PreSync` hook), `imagePullSecret` for ghcr (private package), and ksops secrets
@@ -113,13 +117,18 @@ Then, in order:
    - generated: `SESSION_SECRET`, `ADMIN_SESSION_SECRET`, `EMAIL_HMAC_SECRET`,
      `APP_ENCRYPTION_KEY` (each ≥ 32 chars, not placeholders);
    - from `postgres.yaml`: `chatbot_password` → `DATABASE_URL`
-     (`postgres://chatbot:<pw>@<database_host>:<database_port>/chatbot?sslmode=require`;
-     host/port from `terraform output` after apply; `sslmode` covers the migration Job only, see TLS);
+     (`postgres://chatbot:<pw>@<database_host>:<database_port>/chatbot?sslmode=verify-full`;
+     host/port from `terraform output` after apply; `sslmode` covers the migration Job only, and `require` would not
+     verify the certificate, see TLS);
    - from Peter: `CLAUDE_API_KEY`, `RESEND_API_KEY` (+ `RESEND_FROM_EMAIL`);
-   - plain env: `NODE_ENV=production`, `BASE_URL`, `CORS_ALLOWED_ORIGINS`, `TRUSTED_PROXY_COUNT`
-     (count the ingress hops), `REDIS_URL=redis://redis.redis.svc:6379`,
-     `TENANT_ORIGIN_ENFORCEMENT_MODE` (see the chatbot's `docs/runbooks/onboard-tenant.md`).
-     `.env.example` in the chatbot repo lists every variable.
+   - plain env: `NODE_ENV=production`, `BASE_URL`, `ADMIN_BASE_URL` (the same origin), `CORS_ALLOWED_ORIGINS`,
+     `ADMIN_CORS_ALLOWED_ORIGINS`, `CHAT_GLOBAL_DAILY_COST_HARD_LIMIT_USD` (at least the per-chatbot cap,
+     100 by default), `TRUSTED_PROXY_COUNT` (count the ingress hops), `REDIS_URL=redis://redis.redis.svc:6379`,
+     `TENANT_ORIGIN_ENFORCEMENT_MODE=deny_unconfigured` (see the chatbot's `docs/runbooks/onboard-tenant.md`).
+     `.env.example` in the chatbot repo lists every variable; the environment in its
+     `scripts/image-smoke.sh` is a complete set that boots.
+   - **Probes must send `X-Forwarded-Proto: https`** and use `/health` for readiness only. Without the
+     header the server answers 301, which Kubernetes counts as healthy. `terminationGracePeriodSeconds: 45`.
    - **TLS: with `NODE_ENV=production` and nothing else, the server does not boot here.** Both flags
      default to true in production, and both verify the certificate:
      - `REDIS_REQUIRE_TLS=false`. This Redis speaks plaintext. That is acceptable: the traffic stays on
@@ -128,11 +137,17 @@ Then, in order:
        certificate is generated per instance, not signed by a public CA, and the app
        (`src/shell/db.ts`: `rejectUnauthorized: true`) ignores the URL's `sslmode`. Put
        `terraform output -raw database_ca` in a ConfigMap, mount it, and point `NODE_EXTRA_CA_CERTS` at
-       it. Not tried yet: check that Bun honours it for postgres.js and that the certificate names the
-       private address. If it does not, the app needs a CA option; do not turn verification off.
-   - Migration 030 runs `CREATE EXTENSION pg_trgm` as `chatbot`, who is not an admin. The extension is
-     available and PostgreSQL marks it trusted, so it should work; if it is refused, create it once as
-     `admin`.
+       it. Proven with the real image against PostgreSQL 16 with a private CA. Still to check on the real
+       instance: that its certificate names the private address. If it does not, the app needs a CA
+       option; do not turn verification off.
+   - **Schema rights, before the first migration:** on PostgreSQL 15 and later, `ALL` on a database (what
+     `scaleway_rdb_privilege` appears to give) does not allow creating tables, and Scaleway owns the
+     database itself. Unless Scaleway grants more than that, migration 001 fails with
+     `permission denied for schema public`. Check as `chatbot`:
+     `SELECT has_schema_privilege('public', 'CREATE')`. If false, as `admin` on the `chatbot` database:
+     `GRANT USAGE, CREATE ON SCHEMA public TO chatbot`. With that grant all migrations apply (tested).
+   - Migration 030 runs `CREATE EXTENSION pg_trgm` as `chatbot`, who is not an admin. That works on
+     stock PostgreSQL 16 with these rights; if Scaleway refuses it, create it once as `admin`.
 3. **Ingress + TLS**: enable Cilium's ingress controller in `machines/scaleway/k3s.nix`. There is no
    cloud LoadBalancer on a single node: check the chart's `ingressController.hostNetwork` mode
    (Cilium 1.19.8 values) for binding 80/443 on the node, or use a NodePort/externalIPs. cert-manager
