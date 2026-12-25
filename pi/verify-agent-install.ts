@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createAgentSession, getAgentDir, ModelRuntime, parseFrontmatter, SessionManager } from "@earendil-works/pi-coding-agent";
 import { loadModelRoutingPolicy } from "./extensions/model-routing/config";
-import { parseModelReference, resolveModelRoute, servedProviders, type ServedModels } from "./extensions/model-routing/policy";
+import { NO_BACKEND_OBSERVATION, parseModelReference, resolveModelRoute, servedProviders, type ServedModels } from "./extensions/model-routing/policy";
 import { PRIMARY_PROVIDER } from "./extensions/primary-switch/switch";
 import { discoverAgents, resolvePackageAgentDirs } from "./extensions/subagent/agents";
 
@@ -175,9 +175,10 @@ const routeTo = (
   parent: Parameters<typeof resolveModelRoute>[1]["parent"],
   served: ServedModels | undefined,
   agent: string = reviewer.agent,
+  logins: Readonly<Record<string, boolean>> = {},
 ) => resolveModelRoute(
   loadedRouting.value.policy,
-  { ...reviewer, agent, parent, declared: declaredCloud, ...(served ? { served } : {}) },
+  { ...reviewer, agent, parent, declared: declaredCloud, backends: { ...NO_BACKEND_OBSERVATION, logins }, ...(served ? { served } : {}) },
   loadedRouting.value.digest,
 );
 const expectRoute = (
@@ -197,7 +198,7 @@ const expectRoute = (
 };
 // A desktop parent's children follow the served model at max effort, whatever the parent's
 // own effort, even when the parent session is pinned to another primary (model-routing.json
-// `served-max`; owner's change 2026-11-17, 4732782d — before it, children kept the parent's effort).
+// `local`; owner's change 2026-11-17, 4732782d — before it, children kept the parent's effort).
 expectRoute(
   routeTo({ model: warmindModel.value, thinkingLevel: "max" }, servedAs(glmModel.value)),
   { provider: "desktop-vllm", id: "glm-5.3-flash-hyperflare-tp2-v18", thinkingLevel: "max" },
@@ -227,23 +228,27 @@ expectRoute(
   { provider: "openai-codex", id: "gpt-5.6-sol", thinkingLevel: "xhigh" },
   "a cloud parent's worker does not stay on the parent",
 );
-// Not knowing what is served is an error, never a silent fallback.
-const blind = routeTo({ model: cloudModel.value, thinkingLevel: "high" }, undefined);
-if (blind.ok || blind.error.kind !== "served-model-unknown") {
-  fail("routing without a served model does not fail closed");
-}
-// A failed probe fails closed too, and the refusal carries the probe's reason.
-const unreachable = routeTo(
-  { model: cloudModel.value, thinkingLevel: "high" },
-  { "desktop-vllm": { ok: false, error: "cannot reach desktop-vllm: connect ECONNREFUSED" } },
+// With the desktop down they run on the parent's own model, at its thinking level...
+const desktopDown: ServedModels = { "desktop-vllm": { ok: false, error: "cannot reach desktop-vllm: connect ECONNREFUSED" } };
+expectRoute(
+  routeTo({ model: cloudModel.value, thinkingLevel: "high" }, desktopDown, reviewer.agent, { "openai-codex": true }),
+  { provider: "openai-codex", id: "gpt-5.6-sol", thinkingLevel: "high" },
+  "a cloud parent's child does not fall back to its parent while the desktop is down",
 );
-if (
-  unreachable.ok ||
-  unreachable.error.kind !== "served-model-unknown" ||
-  !JSON.stringify(unreachable.error).includes("ECONNREFUSED")
-) {
-  fail(`routing after a failed probe does not fail closed with its reason: ${JSON.stringify(unreachable)}`);
+// ...and are refused, with each backend's reason, when that has no saved login either. Not knowing
+// what is served counts as down: never a stale id.
+for (const served of [undefined, desktopDown]) {
+  const refused = routeTo({ model: cloudModel.value, thinkingLevel: "high" }, served);
+  if (refused.ok || refused.error.kind !== "no-backend-available" || refused.error.skipped.length !== 2) {
+    fail(`routing with no backend available does not fail closed: ${JSON.stringify(refused)}`);
+  }
+  if (served !== undefined && !JSON.stringify(refused.error).includes("ECONNREFUSED")) {
+    fail(`the refusal does not carry the probe's reason: ${JSON.stringify(refused.error)}`);
+  }
 }
+// A desktop parent has no other model to fall back to, so its rule names the served target alone.
+const desktopOnly = routeTo({ model: glmModel.value, thinkingLevel: "max" }, desktopDown);
+if (desktopOnly.ok || desktopOnly.error.kind !== "served-model-unknown") fail("a desktop parent's child is routed while the desktop is down");
 
 const desktopProvider = field(field(readJson(modelsLink), "providers"), "desktop-vllm");
 if (text(field(desktopProvider, "baseUrl")) !== "http://192.168.0.80:8000/v1") {

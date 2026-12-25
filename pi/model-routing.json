@@ -9,12 +9,15 @@
     ]
   },
   "targets": {
-    "served": {
-      "served": "desktop-vllm"
-    },
-    "served-max": {
+    "local": {
       "served": "desktop-vllm",
       "thinkingLevel": "max"
+    },
+    "default": {
+      "firstAvailable": [
+        "local",
+        "parent"
+      ]
     }
   },
   "rules": [
@@ -26,7 +29,7 @@
       },
       "use": {
         "kind": "named",
-        "target": "served-max"
+        "target": "local"
       }
     },
     {
@@ -56,7 +59,7 @@
       },
       "use": {
         "kind": "named",
-        "target": "served-max"
+        "target": "default"
       }
     }
   ]

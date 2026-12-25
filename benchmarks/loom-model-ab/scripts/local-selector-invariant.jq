@@ -4,7 +4,7 @@
 # (parentClass "local" or unconstrained) and every such rule gives children
 # either the parent itself, or the model its provider serves now (a served
 # target, on a rule scoped to that provider's parents) at the arm's thinking
-# level: no pinned thinkingLevel, or one equal to $level. So a served-max route
+# level: no pinned thinkingLevel, or one equal to $level. So a route pinned at max
 # keeps a :max arm's selector and moves an :xhigh arm's children.
 #
 # Shared by scripts/verify-harness.sh (gates every attended local arm) and

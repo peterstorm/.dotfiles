@@ -210,7 +210,7 @@ LOCAL_SELECTOR="$BENCH/scripts/local-selector-invariant.jq"
 selector_keeps() { jq -e --arg level "$1" -f "$LOCAL_SELECTOR" >/dev/null; }
 selector_keeps max <"$ROOT/pi/model-routing.json" \
   || fail "Pi routing does not keep a :max local arm's children on its selector"
-# The served route pins max (pi/model-routing.json served-max, 2026-11-17), so an
+# The served route pins max (pi/model-routing.json local, 2026-11-17), so an
 # :xhigh arm's desktop children would run at max: not that arm's selector.
 if selector_keeps xhigh <"$ROOT/pi/model-routing.json"; then
   fail "local-selector predicate accepts children at max for an :xhigh arm"
@@ -221,10 +221,11 @@ while IFS= read -r mutation; do
     fail "local-selector predicate accepts a policy that moves local children: $mutation"
   fi
 done <<'MUTATIONS'
-.targets["served-max"].thinkingLevel = "high"
-.targets["served-max"] = {"model": "desktop-vllm/pinned-id"}
+.targets.local.thinkingLevel = "high"
+.targets.local = {"model": "desktop-vllm/pinned-id"}
 .rules |= map(if .when.parentModel == "desktop-vllm/*" then .when.parentModel = "llama.cpp/*" else . end)
-.rules |= map(if .when.parentClass == "local" and .use.kind == "parent" then .use = {"kind": "named", "target": "served-max"} else . end)
+.rules |= map(if .when.parentClass == "local" and .use.kind == "parent" then .use = {"kind": "named", "target": "local"} else . end)
+.rules |= map(if .when.parentClass == "local" and .use.kind == "named" then .use.target = "default" else . end)
 .rules |= map(select(.when.parentClass == "cloud"))
 .rules += [{"id": "any-worker-declared", "when": {"agent": "worker"}, "use": {"kind": "declared"}}]
 MUTATIONS
