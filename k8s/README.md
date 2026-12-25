@@ -247,6 +247,11 @@ listens on loopback. Nothing it does requires privilege.
 vllm-forward            # or `vllm-forward 9000` for a different local port
 ```
 
+It puts desktop's primary on `localhost:8000` (this hostname) and WARMIND, the
+`duo-warmind` primary, on `localhost:8002` (over `ssh desktop`, reconnected when it
+drops). Pi's catalog there points at both; after editing `pi/models.json`, run
+`./hm-apply.sh`, since on a Mac it is generated, not linked.
+
 Then, in another shell, run an OpenAI-compatible client under the `vllm` secret
 set: `with-secrets` loads `OPENAI_API_KEY` and `OPENAI_BASE_URL` from sops into
 that one process only. Quote anything that expands them, so the child expands
@@ -256,7 +261,7 @@ them rather than your shell:
 with-secrets vllm -- sh -c 'curl -H "Authorization: Bearer $OPENAI_API_KEY" "$OPENAI_BASE_URL/models"'
 ```
 
-`vllm-forward` is defined in `roles/home-manager/core-apps/darwin/default.nix`.
+`vllm-forward` is defined in `lib/vllm-forward.nix` and installed by the darwin role.
 It reads the Access service token from a sops template rather than the
 environment, so the credential never reaches shell history or scrollback.
 
