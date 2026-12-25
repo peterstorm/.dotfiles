@@ -804,8 +804,12 @@ is already running keeps the outages it met itself, also after `/backends reset`
 
 Loom decides the same routes with its own resolver (its ADR-0180 and ADR-0181), from the same file and the same
 session choice. `model-routing/routing-contract.json` holds the cases both must pass: change it in
-both repositories together. A Loom version without that ADR refuses a policy that has a
-`firstAvailable` list, so update Loom first.
+both repositories together.
+
+**Switching it on, and off.** A Loom without that ADR refuses a policy that has a `firstAvailable` list. So
+does a Pi session that was already running when this launcher came, since it keeps the old one in memory.
+Every `subagent` call in such a session then fails. So first update Loom and run `loom-sync`, then this
+launcher, then restart every Pi session, and only then add a list. To go back, take the list out first.
 
 A parallel `subagent` call names at most 8 tasks and runs up to 8 at once
 (`MAX_PARALLEL_TASKS`, `MAX_CONCURRENCY` in `extensions/subagent/index.ts`; separate knobs).
