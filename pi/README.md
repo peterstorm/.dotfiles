@@ -254,7 +254,7 @@ with its weights; `warmind` returned on 2026-12-17 as WARMIND-1214:
 
 Thinking defaults to **max** everywhere (2026-11-14): each primary's `defaultThinkingLevel`,
 Pi's global `defaultThinkingLevel` (cloud models start at `max` too; Home Manager copies
-`settings.json` into `~/.pi/agent` on activation), the `served-max` target for a cloud parent's children, and the ds41 engine's server-side
+`settings.json` into `~/.pi/agent` on activation), the `local` routing target for subagents, and the ds41 engine's server-side
 `reasoning_effort` for requests that name none. Choose less per session with `Shift+Tab` or a
 `:low`/`:high` suffix; reclaw pins `:medium` on purpose (`roles/reclaw/default.nix`).
 
@@ -718,34 +718,10 @@ instead of a fixed id:
 
 | Active parent | Subagent launch binding |
 |---|---|
-| desktop-vllm model (any primary, even one that is not the served one) | The model desktop-vllm serves now, at the **parent's** thinking level (`local-desktop-children-use-served`) |
+| desktop-vllm model (any primary, even one that is not the served one) | The model desktop-vllm serves now, at `max` (`local-desktop-children-use-served`). Refused while the desktop is down: such a parent has no other model |
 | Any other local model (e.g. `llama.cpp/*`) | The local parent itself (`other-local-children-inherit-parent`): desktop-vllm's served model says nothing about it |
 | Cloud model, agent `worker` | The cloud parent itself (`cloud-workers-use-parent`) |
-| Any other cloud or unknown model | The model desktop-vllm serves now, at `max` (`served-max`) |
-
-```json
-{
-  "targets": {
-    "served": { "served": "desktop-vllm" },
-    "served-max": { "served": "desktop-vllm", "thinkingLevel": "max" }
-  }
-}
-```
-
-A target names exactly one of `model` (a fixed `provider/id`) or `served` (a provider). The
-policy stays pure: once per `subagent` tool call the extension asks each provider a rule
-depends on for `GET {baseUrl}/models` (with the provider's catalog key), requires exactly
-one model that is in Pi's catalog, and passes that answer into routing as data
-(`model-routing/served.ts`). A served target without `thinkingLevel` inherits the
-parent's; with one, it is pinned (cloud efforts such as `xhigh` do not exist on the local
-models). If the probe fails, routing fails before spawn with the reason ("cannot reach
-desktop-vllm: …"): a served target never falls back to a stale id. Children therefore follow
-`scripts/inference/switch-primary.sh` without any config change, and get the served model's
-own catalog limits (GLM's 400K cap, WARMIND's 262K).
-
-### Falling back to another backend
-
-A target may instead list backends to try in order. Nothing falls back without such a list.
+| Any other cloud or unknown model | The model desktop-vllm serves now, at `max`; the cloud parent itself while the desktop is down (`cloud-children-use-served`) |
 
 ```json
 {
@@ -755,6 +731,23 @@ A target may instead list backends to try in order. Nothing falls back without s
   }
 }
 ```
+
+A target names exactly one of `model` (a fixed `provider/id`), `served` (a provider) or
+`firstAvailable` (a list, see below). The
+policy stays pure: once per `subagent` tool call the extension asks each provider a rule
+depends on for `GET {baseUrl}/models` (with the provider's catalog key), requires exactly
+one model that is in Pi's catalog, and passes that answer into routing as data
+(`model-routing/served.ts`). A served target without `thinkingLevel` inherits the
+parent's; with one, it is pinned (cloud efforts such as `xhigh` do not exist on the local
+models). If the probe fails, a served target is never given a stale id: a list goes on to its next
+backend, and a rule that names the target alone fails before spawn with the reason ("cannot reach
+desktop-vllm: …"). Children therefore follow
+`scripts/inference/switch-primary.sh` without any config change, and get the served model's
+own catalog limits (GLM's 400K cap, WARMIND's 262K).
+
+### Falling back to another backend
+
+The `default` target above lists backends to try in order. Nothing falls back without such a list.
 
 An entry is another target's name, or `parent` for the model your session runs on. The first
 available one takes the launch. A backend is passed over when:

@@ -293,8 +293,9 @@ jq -e '.defaultThinkingLevel == "max"' "$ROOT/pi/settings.json" >/dev/null ||
 # (Which primaries there are is the v18 contract's exact id list; this checks each one's default.)
 jq -e '[.providers["desktop-vllm"].models[].defaultThinkingLevel] | length > 0 and all(. == "max")' \
   "$PI_MODELS" >/dev/null || fail "every primary must default to max thinking"
-jq -e '.targets["served-max"] == {"served": "desktop-vllm", "thinkingLevel": "max"}
-  and any(.rules[]; .when.parentClass == "cloud" and .use.target == "served-max")' \
+jq -e '.targets.local == {"served": "desktop-vllm", "thinkingLevel": "max"}
+  and .targets.default.firstAvailable[0] == "local"
+  and any(.rules[]; .when.parentClass == "cloud" and .use.target == "default")' \
   "$ROOT/pi/model-routing.json" >/dev/null || fail "a cloud parent's served children must run at max"
 contains "$ROOT/scripts/inference/deepseek/ds41-1017-native/run-ds41-1017-native.sh" 'reasoning_effort: "max",'
 
