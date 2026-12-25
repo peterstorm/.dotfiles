@@ -766,8 +766,10 @@ connection), the task starts again on the next one. That happens only if the sub
 nothing but `read`, `grep`, `find` and `ls`; after any other tool the failure is returned as it is,
 because the task may have changed something. A bad answer, or an error that is not known to be an
 outage, never moves a task. A Loom task with an emission descriptor also runs once, on the route Loom
-admitted, and so does one with Loom's one-time write grant: a second child could edit nothing. Loom then
-issues the task again, and that launch takes the next backend.
+admitted, and so does one with Loom's one-time write grant: a second child could edit nothing. That holds
+for `maxAttempts` of a pooled call too. Loom then issues the task again, and that launch takes the next
+backend. Only a child that Pi refused to start for want of a login leaves the grant whole, and then the
+next backend gets the task at once.
 
 **`claude` and `agy`** are programs, not models Pi can talk to. A target whose provider is one of these
 names hands the whole task to that program, signed in with the login you gave it in a terminal, so it uses
