@@ -830,13 +830,13 @@ describe("subagent execution shell", () => {
 				const task = emissionTask(slot, behavior);
 				const result = await runSingleAgent(
 					dir, [agent], agent.name, task, undefined, undefined, undefined, undefined,
-					details, snapshot(), launchPort(() => admitted(directive(behavior)), 50)(slot),
+					details, snapshot(), launchPort(() => admitted(directive(behavior)), 1_000)(slot),
 				);
 				expect(result.exitCode).toBe(1);
 				expect(result.launchOutcome).toBeUndefined();
 				expect(loggedCommands(logPath).some((command) => command.message === task)).toBe(true);
 				if (behavior === "task-refuse") expect(result.errorMessage).toContain("task refused");
-				else expect(result.errorMessage).toContain("Task prompt timed out after 50ms");
+				else expect(result.errorMessage).toContain("Task prompt timed out after 1000ms");
 			});
 		});
 	}
