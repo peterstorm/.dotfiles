@@ -73,7 +73,7 @@ import {
 	viewChanges,
 	type BackendsView,
 } from "./backends-view.js";
-import { backendFailure, backendOutage, isSpentByOneChild, mayRunAgain } from "./failover.js";
+import { backendFailure, backendOutage, isGoodForOneChild, mayRunAgain, neverBegan } from "./failover.js";
 import { runRpcAgent } from "./rpc-launcher.js";
 import { GROUP_KILL_GRACE_MS, killProcessGroup, spawnDetachedOptions } from "./process-group.js";
 import {
@@ -1131,7 +1131,8 @@ async function runOnFirstAvailable(
 		if (provider === undefined) return result;
 		if (outage !== undefined) outages.record(provider, outage);
 		const failure = resultFailed(result) && !signal?.aborted ? backendFailure(result, outage) : undefined;
-		if (singleUse || isSpentByOneChild(task) || failure === undefined || !mayRunAgain(result)) return result;
+		const isSpent = isGoodForOneChild(task) && !neverBegan(result);
+		if (singleUse || isSpent || failure === undefined || !mayRunAgain(result)) return result;
 		failed = { ...failed, [provider]: failure };
 		snapshot = withOutages(snapshot, outages.current(), failed);
 		const next = resolveSubagentRoute(snapshot, agent);
@@ -1278,8 +1279,8 @@ async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<S
 			return {
 				id: `${toolCallId}#${index}`,
 				payload: task,
-				// Emission tasks are single-use: their staged expectation dies with the attempt.
-				retryable: descriptor.ok && descriptor.value === null,
+				// Emission tasks are single-use: their staged expectation dies with the attempt. So does a permission to write.
+				retryable: descriptor.ok && descriptor.value === null && !isGoodForOneChild(task.task),
 			};
 		}),
 		maxAttempts,
