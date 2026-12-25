@@ -20,6 +20,12 @@ describe("backendOutage", () => {
 		expect(backendOutage({ ...end, messages: [failed], stopReason: "error", errorMessage }, 0)?.reason).toBe("server unavailable");
 	});
 
+	it("takes a CLI worker's own word, also about a run that answered or a text that reads like an outage", () => {
+		const outage = { reason: "usage limit reached", until: 1 };
+		expect(backendOutage({ ...end, outage }, 0)).toEqual(outage);
+		expect(backendOutage({ ...end, exitCode: 1, stopReason: "error", errorMessage: DOWN, outage: null }, 0)).toBeUndefined();
+	});
+
 	it("reads a missing login from stderr when the child never spoke", () => {
 		const stderr = "Extension notice\nNo API key found for openai-codex.\n\nUse /login";
 		expect(backendOutage({ ...end, exitCode: 1, stderr }, 0)?.reason).toBe("login refused");

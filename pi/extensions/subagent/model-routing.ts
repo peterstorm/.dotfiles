@@ -27,6 +27,8 @@ export type SubagentRoutingSnapshot = Readonly<{
 	served?: ServedModels;
 	/** What was observed for the policy's `firstAvailable` lists, once per tool call (model-routing/backends.ts). */
 	backends?: BackendObservation;
+	/** Whether CLI backends can do the work (`RoutingRequest.cliRefusal`): the session's answer, then each task's own. */
+	cliRefusal?: string | null;
 }>;
 
 export type RoutingAudit = Readonly<{
@@ -119,6 +121,7 @@ export function resolveSubagentRoute(
 			agent: agent.name,
 			served: snapshot.served,
 			backends: snapshot.backends,
+			cliRefusal: snapshot.cliRefusal,
 		},
 		snapshot.policyDigest,
 	);

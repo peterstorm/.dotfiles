@@ -176,9 +176,10 @@ const routeTo = (
   served: ServedModels | undefined,
   agent: string = reviewer.agent,
   logins: Readonly<Record<string, boolean>> = {},
+  cliRefusal: string | null = null,
 ) => resolveModelRoute(
   loadedRouting.value.policy,
-  { ...reviewer, agent, parent, declared: declaredCloud, backends: { ...NO_BACKEND_OBSERVATION, logins }, ...(served ? { served } : {}) },
+  { ...reviewer, agent, parent, declared: declaredCloud, cliRefusal, backends: { ...NO_BACKEND_OBSERVATION, logins }, ...(served ? { served } : {}) },
   loadedRouting.value.digest,
 );
 const expectRoute = (
@@ -235,11 +236,21 @@ expectRoute(
   { provider: "openai-codex", id: "gpt-5.6-sol", thinkingLevel: "high" },
   "a cloud parent's child does not fall back to its parent while the desktop is down",
 );
-// ...and are refused, with each backend's reason, when that has no saved login either. Not knowing
+// ...then on the operator's own claude, when they only read...
+const onlyClaude = { claude: true };
+expectRoute(
+  routeTo({ model: cloudModel.value, thinkingLevel: "high" }, desktopDown, reviewer.agent, onlyClaude),
+  { provider: "claude", id: "claude-opus-5-6", thinkingLevel: "high" },
+  "a read-only child does not fall back to claude while the desktop and the parent are out",
+);
+if (routeTo({ model: cloudModel.value, thinkingLevel: "high" }, desktopDown, reviewer.agent, onlyClaude, "it may write").ok) {
+  fail("a child that may write is routed to claude");
+}
+// ...and are refused, with each backend's reason, when none of them has a login either. Not knowing
 // what is served counts as down: never a stale id.
 for (const served of [undefined, desktopDown]) {
   const refused = routeTo({ model: cloudModel.value, thinkingLevel: "high" }, served);
-  if (refused.ok || refused.error.kind !== "no-backend-available" || refused.error.skipped.length !== 2) {
+  if (refused.ok || refused.error.kind !== "no-backend-available" || refused.error.skipped.length !== 4) {
     fail(`routing with no backend available does not fail closed: ${JSON.stringify(refused)}`);
   }
   if (served !== undefined && !JSON.stringify(refused.error).includes("ECONNREFUSED")) {

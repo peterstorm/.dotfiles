@@ -6,6 +6,7 @@ import {
 	backendEntries,
 	backendStatus,
 	formatModelBinding,
+	isCliBackend,
 	NO_SESSION_BACKENDS,
 	sessionBackendEntries,
 	type BackendStatus,
@@ -15,10 +16,17 @@ import {
 } from "../model-routing/policy.js";
 import type { SubagentRoutingSnapshot } from "./model-routing.js";
 
-/** Every backend this session's subagents can use, in the order tried, and which one they get now. */
+/** Whether only subagents that do nothing but read can use this backend. */
+const isReadOnly = (status: BackendStatus): boolean => status.kind === "available" && isCliBackend(status.binding.model.provider);
+
+/**
+ * Every backend this session's subagents can use, in the order tried, and which one they get now:
+ * `current` when they only read, `others` when they do more, which a CLI backend cannot.
+ */
 export type BackendsView = Readonly<{
 	statuses: readonly BackendStatus[];
 	current: string | undefined;
+	others: string | undefined;
 	session: SessionBackends;
 }>;
 
@@ -32,17 +40,26 @@ export function backendsView(snapshot: SubagentRoutingSnapshot): BackendsView {
 	return Object.freeze({
 		statuses: Object.freeze(ordered),
 		current: ordered.find(({ kind }) => kind === "available")?.entry,
+		others: ordered.find((status) => status.kind === "available" && !isReadOnly(status))?.entry,
 		session,
 	});
 }
 
 const reasonOf = (status: BackendStatus): string => (status.kind === "available" ? "available" : status.reason);
 
+/** Which backend subagents get, in a sentence. */
+function usageLine({ current, others }: BackendsView): string {
+	if (current === undefined) return "No backend is available: subagents are refused.";
+	if (current === others) return `Subagents use ${current}.`;
+	return `Subagents that only read use ${current}; the others ${others === undefined ? "are refused" : `use ${others}`}.`;
+}
+
 /** The footer text: nothing while the first backend is in use. */
-export function backendsStatusLine({ statuses, current }: BackendsView): string | undefined {
+export function backendsStatusLine({ statuses, current, others }: BackendsView): string | undefined {
 	const [first] = statuses;
 	if (first === undefined || first.entry === current) return undefined;
-	return `subagents: ${current ?? "no backend"} (${first.entry}: ${reasonOf(first)})`;
+	const used = current === others ? (current ?? "no backend") : `${current} to read, ${others ?? "no backend"} for the rest`;
+	return `subagents: ${used} (${first.entry}: ${reasonOf(first)})`;
 }
 
 export function backendsReport(view: BackendsView): string {
@@ -52,11 +69,10 @@ export function backendsReport(view: BackendsView): string {
 	const rows = statuses.map((status) => {
 		const name = status.entry.padEnd(width);
 		if (status.kind === "unavailable") return `✗ ${name}  ${status.reason}`;
-		return `${status.entry === current ? "●" : "○"} ${name}  ${formatModelBinding(status.binding)}`;
+		return `${status.entry === current ? "●" : "○"} ${name}  ${formatModelBinding(status.binding)}${isReadOnly(status) ? "  only for subagents that just read" : ""}`;
 	});
-	const heading = current === undefined ? "No backend is available: subagents are refused." : `Subagents use ${current}.`;
 	const chosen = session.first !== null || session.off.length > 0;
-	return [heading, ...rows, ...(chosen ? ["Changed for this session; /backends reset undoes it."] : [])].join("\n");
+	return [usageLine(view), ...rows, ...(chosen ? ["Changed for this session; /backends reset undoes it."] : [])].join("\n");
 }
 
 /**
@@ -76,7 +92,7 @@ export function viewChanges(
 	const text = [
 		...down.map((status) => `Backend ${status.entry} is unavailable: ${reasonOf(status)}.`),
 		...back.map(({ entry }) => `Backend ${entry} is available again.`),
-		after.current === undefined ? "No backend is left: subagents are refused." : `Subagents use ${after.current}.`,
+		usageLine(after),
 	].join(" ");
 	return Object.freeze({ text, level: down.length > 0 ? "warning" : "info" });
 }

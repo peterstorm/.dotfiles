@@ -13,10 +13,20 @@
       "served": "desktop-vllm",
       "thinkingLevel": "max"
     },
+    "claude": {
+      "model": "claude/claude-opus-5-6",
+      "thinkingLevel": "high"
+    },
+    "gemini": {
+      "model": "agy/gemini-helium",
+      "thinkingLevel": "high"
+    },
     "default": {
       "firstAvailable": [
         "local",
-        "parent"
+        "parent",
+        "claude",
+        "gemini"
       ]
     }
   },

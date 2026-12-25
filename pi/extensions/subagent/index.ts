@@ -17,7 +17,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
 	type ExtensionAPI,
@@ -39,6 +39,7 @@ import {
 	type Outages,
 } from "../model-routing/backends.js";
 import { defaultAgentDir, loadModelRoutingPolicy, type LoadedModelRoutingPolicy } from "../model-routing/config.js";
+import { type CliBackend, isCliBackend } from "../model-routing/policy.js";
 import { servedModelSourceFromRegistry } from "../model-routing/served.js";
 import {
 	buildRoutingSnapshot,
@@ -49,6 +50,7 @@ import {
 	type RoutingAudit,
 	type SubagentRoutingSnapshot,
 } from "./model-routing.js";
+import { type CliStep, type CliWorkerPort, type CliWorkerResult, connectCliWorkers } from "./loom-cli-port.js";
 import {
 	advertiseSubagentLaunchPort,
 	LOOM_EMISSION_BINDING_ENV,
@@ -239,7 +241,15 @@ export type EmissionStartupRefusedLaunchOutcome = Readonly<{
 	reason: string;
 }>;
 
-export interface SingleResult {
+/**
+ * What a CLI backend's result adds. Loom reads the first three from the tool result, by these names:
+ * they say that the answer in `messages` is all there is to judge the child by.
+ */
+interface CliResultFields extends Pick<CliWorkerResult, "backend" | "evidence" | "outcome" | "outage"> {
+	steps: readonly CliStep[];
+}
+
+export interface SingleResult extends Partial<CliResultFields> {
 	agent: string;
 	agentSource: "package" | "user" | "project" | "unknown";
 	task: string;
@@ -289,8 +299,9 @@ function getFinalOutput(messages: Message[]): string {
 
 type DisplayItem = { type: "text"; text: string } | { type: "toolCall"; name: string; args: Record<string, unknown> };
 
-function getDisplayItems(messages: Message[]): DisplayItem[] {
-	const items: DisplayItem[] = [];
+/** A child's rows: a Pi child's tool calls are in its messages, a CLI worker's in its steps. */
+function getDisplayItems({ messages, steps = [] }: Pick<SingleResult, "messages" | "steps">): DisplayItem[] {
+	const items: DisplayItem[] = steps.map((step) => ({ type: "toolCall", ...step }));
 	for (const msg of messages) {
 		if (msg.role === "assistant") {
 			for (const part of msg.content) {
@@ -326,7 +337,7 @@ function addExpandedResultSection(
 	mdTheme: ReturnType<typeof getMarkdownTheme>,
 ): void {
 	const rIcon = r.exitCode === 0 ? themeFg("success", "✓") : themeFg("error", "✗");
-	const displayItems = getDisplayItems(r.messages);
+	const displayItems = getDisplayItems(r);
 	const finalOutput = getFinalOutput(r.messages);
 
 	container.addChild(new Spacer(1));
@@ -707,6 +718,35 @@ function descriptorMismatch(descriptor: EmissionDescriptor, binding: EmissionDes
 	return undefined;
 }
 
+/** A CLI worker's end as the result of a child: its answer is the one message there is. */
+function cliResultFields(end: CliWorkerResult, model: string): Partial<SingleResult> {
+	const { backend, evidence, outcome, outage, exitCode, stopReason, answer, errorMessage, usage, stderr } = end;
+	return {
+		backend, evidence, outcome, outage, exitCode, stopReason, stderr,
+		usage: { ...usage },
+		messages: answer === null ? [] : [cliAnswer(backend, model, answer, usage)],
+		...(errorMessage === null ? {} : { errorMessage }),
+	};
+}
+
+const cliAnswer = (backend: CliBackend, model: string, text: string, usage: CliWorkerResult["usage"]): AssistantMessage => ({
+	role: "assistant",
+	content: [{ type: "text", text }],
+	api: backend,
+	provider: backend,
+	model,
+	usage: {
+		input: usage.input,
+		output: usage.output,
+		cacheRead: usage.cacheRead,
+		cacheWrite: usage.cacheWrite,
+		totalTokens: usage.contextTokens,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: usage.cost },
+	},
+	stopReason: "stop",
+	timestamp: Date.now(),
+});
+
 async function runSingleAgentUnsafe(
 	defaultCwd: string,
 	agents: readonly AgentConfig[],
@@ -719,6 +759,7 @@ async function runSingleAgentUnsafe(
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
 	routingSnapshot: SubagentRoutingSnapshot,
 	launch: LaunchContext,
+	cliWorkers: CliWorkerPort | undefined,
 ): Promise<SingleResult> {
 	const agent = agents.find((a) => a.name === agentName);
 
@@ -816,6 +857,27 @@ async function runSingleAgentUnsafe(
 	}
 	if (reply.kind === "refused") {
 		return failBeforeSpawn(`Loom subagent launch was refused: ${reply.reason}`);
+	}
+	if (effectiveModel && isCliBackend(effectiveModel.provider)) {
+		if (cliWorkers === undefined) return failBeforeSpawn(`Loom runs ${effectiveModel.provider}, and it is not loaded in this session`);
+		const steps: CliStep[] = [];
+		currentResult.steps = steps;
+		const end = await cliWorkers.run({
+			backend: effectiveModel.provider,
+			model: effectiveModel.id,
+			thinking: route.value.decision.effective?.thinkingLevel,
+			agent: agentName,
+			tools: agent.tools ?? null,
+			systemPrompt: agent.systemPrompt,
+			task,
+			cwd: childCwd,
+			signal,
+			onStep: (step) => {
+				steps.push(step);
+				emitUpdate();
+			},
+		});
+		return Object.assign(currentResult, cliResultFields(end, effectiveModel.id));
 	}
 	if (descriptor.value && reply.kind === "not-admitted") {
 		return failBeforeSpawn("Loom emission task was not admitted for emission RPC");
@@ -1067,7 +1129,7 @@ async function runOnFirstAvailable(
 		const outage = backendOutage(result, Date.now());
 		if (provider === undefined || outage === undefined) return result;
 		outages.record(provider, outage);
-		if (singleUse || !mayRunAgain(result)) return result;
+		if (singleUse || !resultFailed(result) || !mayRunAgain(result)) return result;
 		failed = { ...failed, [provider]: outage };
 		snapshot = withOutages(snapshot, { ...outages.current(), ...failed });
 		const next = resolveSubagentRoute(snapshot, agent);
@@ -1097,13 +1159,16 @@ export async function runSingleAgent(
 	routingSnapshot: SubagentRoutingSnapshot,
 	launch: LaunchContext,
 ): Promise<SingleResult> {
-	const attempt = (snapshot: SubagentRoutingSnapshot): Promise<SingleResult> =>
-		runSingleAgentUnsafe(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, snapshot, launch);
 	try {
+		const cliWorkers = connectCliWorkers(launch.events);
 		const agent = agents.find((candidate) => candidate.name === agentName);
+		const cliRefusal = agent && cliWorkers?.refusal({ agent: agent.name, tools: agent.tools ?? null, task });
+		const admitted: SubagentRoutingSnapshot = Object.freeze({ ...routingSnapshot, cliRefusal });
+		const attempt = (snapshot: SubagentRoutingSnapshot): Promise<SingleResult> =>
+			runSingleAgentUnsafe(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, snapshot, launch, cliWorkers);
 		return agent && launch.outages
-			? await runOnFirstAvailable(attempt, agent, task, routingSnapshot, launch.outages)
-			: await attempt(routingSnapshot);
+			? await runOnFirstAvailable(attempt, agent, task, admitted, launch.outages)
+			: await attempt(admitted);
 	} catch (cause) {
 		const message = `Subagent launch failed: ${cause instanceof Error ? cause.message : String(cause)}`;
 		const result = placeholderResult(agentName, task);
@@ -1401,13 +1466,17 @@ export default function (pi: ExtensionAPI) {
 	const sharedOutages = (): OutageBook => fileOutageBook(defaultAgentDir());
 
 	/** Probe and observe once: the routing one tool call, or one `/backends`, sees throughout. */
-	const observeRouting = (loaded: LoadedModelRoutingPolicy, ctx: ExtensionContext): Promise<SubagentRoutingSnapshot> =>
-		buildRoutingSnapshot(
+	const observeRouting = async (loaded: LoadedModelRoutingPolicy, ctx: ExtensionContext): Promise<SubagentRoutingSnapshot> => {
+		const cliWorkers = connectCliWorkers(pi.events);
+		const snapshot = await buildRoutingSnapshot(
 			loaded,
 			parentBinding(ctx.model, ctx.thinkingLevel),
 			servedModelSourceFromRegistry(ctx.modelRegistry),
-			(providers) => observeBackends(providers, ctx.modelRegistry, defaultAgentDir(), sharedOutages(), process.env),
+			(providers) => observeBackends(providers, ctx.modelRegistry, defaultAgentDir(), sharedOutages(), process.env, (backend) => cliWorkers?.signedIn(backend) === true),
 		);
+		// With Loom loaded they can do some subagents' work; `runSingleAgent` asks again for each task.
+		return cliWorkers === undefined ? snapshot : Object.freeze({ ...snapshot, cliRefusal: null });
+	};
 
 	/** What the user was last shown, so a backend going down or coming back is announced once. */
 	let shownBackends: BackendsView | undefined;
@@ -1853,7 +1922,7 @@ export default function (pi: ExtensionAPI) {
 				const r = details.results[0];
 				const isError = r.exitCode !== 0 || r.stopReason === "error" || r.stopReason === "aborted";
 				const icon = isError ? theme.fg("error", "✗") : theme.fg("success", "✓");
-				const displayItems = getDisplayItems(r.messages);
+				const displayItems = getDisplayItems(r);
 				const finalOutput = getFinalOutput(r.messages);
 
 				if (expanded) {
@@ -1957,7 +2026,7 @@ export default function (pi: ExtensionAPI) {
 					theme.fg("accent", `${successCount}/${details.results.length} steps`);
 				for (const r of details.results) {
 					const rIcon = r.exitCode === 0 ? theme.fg("success", "✓") : theme.fg("error", "✗");
-					const displayItems = getDisplayItems(r.messages);
+					const displayItems = getDisplayItems(r);
 					text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}${theme.fg("dim", rowNote(r))}`;
 					if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
 					else text += `\n${renderDisplayItems(displayItems, 5)}`;
@@ -2008,7 +2077,7 @@ export default function (pi: ExtensionAPI) {
 					let rIcon = theme.fg("error", "✗");
 					if (r.exitCode === -1) rIcon = theme.fg("warning", "⏳");
 					else if (r.exitCode === 0) rIcon = theme.fg("success", "✓");
-					const displayItems = getDisplayItems(r.messages);
+					const displayItems = getDisplayItems(r);
 					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}${theme.fg("dim", rowNote(r))}`;
 					if (displayItems.length === 0)
 						text += `\n${theme.fg("muted", r.exitCode === -1 ? "(running...)" : "(no output)")}`;

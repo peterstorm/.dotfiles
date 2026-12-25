@@ -13,16 +13,19 @@ export type AttemptEnd = Readonly<{
 	stopReason?: string;
 	errorMessage?: string;
 	protocolErrors?: readonly string[];
+	/** What a CLI worker reports about its backend, which decides instead of the error's text. A Pi child reports nothing. */
+	outage?: BackendOutage | null;
 }>;
 
 /** How Pi reports a login it lacks or cannot refresh: on stderr, before the child sends any message. */
 const NO_LOGIN = /^(?:Error: )?(?:No API key (?:found )?for|Authentication failed for|OAuth refresh failed for) .*$/mu;
 
 /**
- * The outage that ended an attempt, or undefined when the attempt succeeded or failed for any other
- * reason. Only the provider's own error counts: never the child's prose, a tool's output or a crash.
+ * The outage an attempt met, or undefined when it met none. A CLI worker can meet one and still answer:
+ * its run used up what the backend may be used for. In a Pi child it is what ended the attempt: only the provider's own error counts: never the child's prose, a tool's output or a crash.
  */
 export function backendOutage(end: AttemptEnd, now: number): BackendOutage | undefined {
+	if (end.outage !== undefined) return end.outage ?? undefined;
 	if (end.stopReason === "error") {
 		// Pi has already retried an error it counts as transient, so one that still ends the child has lasted.
 		const last = end.messages.findLast((message) => message.role === "assistant");
