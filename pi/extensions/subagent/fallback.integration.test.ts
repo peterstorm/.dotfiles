@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import subagentExtension, { type SubagentDetails } from "./index";
+import { LOOM_SUBAGENT_LAUNCH_CHANNEL } from "./loom-launch-port";
 import { LOOM_CLI_WORKER_CHANNEL, type CliWorkerPort, type CliWorkerRequest, type CliWorkerResult } from "./loom-cli-port";
 
 const LOCAL = "desktop-vllm/glm";
@@ -86,15 +87,17 @@ afterEach(async () => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-function host(cliWorkers?: CliWorkerPort) {
+/** A session's host. `refusal` is why Loom's launch port refuses every launch it is asked about; left out, it knows of none. */
+function host(cliWorkers?: CliWorkerPort, refusal?: string) {
 	let tool: Tool | undefined;
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 	const notices: string[] = [];
 	let status: string | undefined;
 	subagentExtension({
 		events: {
-			emit: (channel: string, event: { respond?: (port: CliWorkerPort) => void }) => {
+			emit: (channel: string, event: { kind?: string; respond?: (answer: unknown) => void }) => {
 				if (channel === LOOM_CLI_WORKER_CHANNEL && cliWorkers) event.respond?.(cliWorkers);
+				if (channel === LOOM_SUBAGENT_LAUNCH_CHANNEL && event.kind === "resolve" && refusal !== undefined) event.respond?.({ kind: "refused", reason: refusal });
 			},
 			on: () => () => {},
 		},
@@ -391,6 +394,24 @@ describe("a CLI backend on a firstAvailable route", () => {
 		const chain = await pi.run({ chain: [{ agent: "reader", task: "first" }, { agent: "reader", task: "after {previous}" }] });
 		expect(chain.details.results).toHaveLength(2);
 		expect(requests.map(({ task }) => task)).toEqual(["first", "after answered by agy"]);
+	});
+
+	it("does each pooled task once, and goes on to the next backend there too", async () => {
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
+		const pi = host(port);
+		const result = await pi.run({ pool: true, tasks: [{ agent: "reader", task: "one" }, { agent: "reader", task: "two" }] });
+		expect(result.details.results.map(answer)).toEqual([expect.stringContaining("answered by agy"), expect.stringContaining("answered by agy")]);
+		expect(requests.filter(({ backend }) => backend === "agy").map(({ task }) => task).toSorted()).toEqual(["one", "two"]);
+		expect(launched()).toEqual([]);
+	});
+
+	it("starts no worker, on any backend, when Loom refuses the launch", async () => {
+		const { port, requests } = loom();
+		const result = await host(port, "the checkout moved").one({}, "reader");
+		expect(result).toMatchObject({ exitCode: 1, messages: [] });
+		expect(result.stderr).toContain("Loom subagent launch was refused: the checkout moved");
+		expect(requests).toEqual([]);
+		expect(existsSync(outageFile())).toBe(false);
 	});
 
 	it("is quiet about programs this machine does not have", async () => {
