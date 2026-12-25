@@ -90,7 +90,7 @@ Still open from the review:
 The image is PR #144 in `peterstorm/chatbot` (not published: GitHub Actions starts no job in that
 repo, failed payment or spending limit; its `docs/runbooks/deploy.md` says how to publish by hand). The
 manifests are `k8s/argocd-scaleway/chatbot`, the secrets come from `scripts/seal-scaleway-chatbot.sh`,
-the ingress and cert-manager are in `machines/scaleway/k3s.nix`. How to bring it up is in
+the ingress controller and cert-manager are in `machines/scaleway/k3s.nix`. How to bring it up is in
 `k8s/terraform-scaleway/README.md`, "The chatbot".
 
 All of it ran in a local VM of this node, with the real image, against a stand-in PostgreSQL 16 with a
@@ -126,9 +126,11 @@ Confirmed by Peter on 2026-12-25 (each a line or two in `settings.env` and `ingr
 4. at most 1 US dollar per day, for now. The rest of the limits in `settings.env` follow from it;
 5. the chatbot's server serves the widget script itself, at `/widget/chatbot.js`.
 
-The first image must therefore contain three pull requests of `peterstorm/chatbot`: #144 (the image), #145
-(the widget script) and #146 (the limit per visitor). Without #146 the server ignores
-`CHAT_VISITOR_DAILY_COST_HARD_LIMIT_USD`, and one visitor can use up the dollar.
+The first image must therefore contain four pull requests of `peterstorm/chatbot`: #144 (the image), #145
+(the widget script), #146 (the limit per visitor) and #147 (the sites an admin may save). Without #146 the
+server ignores `CHAT_VISITOR_DAILY_COST_HARD_LIMIT_USD`, and one visitor can use up the dollar. Without
+#147 a customer's admin can save a site that `CORS_ALLOWED_ORIGINS` lacks, and the next restart then fails for
+every chatbot.
 
 The server's limits work on its own count of the cost. Set a monthly spend limit in the Claude Console too:
 it also holds if that count is wrong or the key leaks.

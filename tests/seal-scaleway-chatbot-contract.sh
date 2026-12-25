@@ -101,6 +101,15 @@ host=$(object Ingress chatbot | jq -re '[.spec.rules[].host, .spec.tls[].hosts[]
 for k in BASE_URL ADMIN_BASE_URL ADMIN_CORS_ALLOWED_ORIGINS; do
   [ "$(setting $k)" = "https://$host" ] || fail "$k is not the ingress's host"
 done
+# The dollar limits decide: a visitor's inside the chatbot's inside the whole, each warning before its
+# limit, and never so few tokens (0.10 dollars a million, the cheapest there is) that they stop it first.
+object ConfigMap chatbot-settings | jq -e '.data | map_values(tonumber? // null)
+  | .CHAT_VISITOR_DAILY_COST_HARD_LIMIT_USD < .CHAT_DAILY_COST_HARD_LIMIT_USD
+  and .CHAT_DAILY_COST_HARD_LIMIT_USD <= .CHAT_GLOBAL_DAILY_COST_HARD_LIMIT_USD
+  and .CHAT_DAILY_COST_ALERT_USD < .CHAT_DAILY_COST_HARD_LIMIT_USD
+  and .CHAT_DAILY_TOKEN_ALERT_THRESHOLD < .CHAT_DAILY_TOKEN_HARD_LIMIT
+  and .CHAT_DAILY_TOKEN_HARD_LIMIT >= .CHAT_DAILY_COST_HARD_LIMIT_USD * 10000000
+  and .CHAT_VISITOR_DAILY_COST_HARD_LIMIT_USD > 0' >/dev/null || fail "the daily limits in settings.env do not fit together"
 # With the redirect on, no certificate is ever issued.
 object Ingress chatbot | jq -e '.metadata.annotations["ingress.cilium.io/force-https"] == "disabled"' >/dev/null || fail "Cilium must not force HTTPS"
 for kind in Deployment Job; do

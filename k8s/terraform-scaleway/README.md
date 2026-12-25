@@ -166,7 +166,7 @@ reinstall, replace the server, which keeps the old disk (and its bill) until you
 
 On first boot k3s installs Cilium (as a bootstrap chart, on the host network: there is no pod
 network before it), then Argo CD, then the root ApplicationSet, which deploys every directory of
-`k8s/argocd-scaleway` from `main` on GitHub. The apps appear once this branch is merged. The
+`k8s/argocd-scaleway` from `main` on GitHub. Only what is on `main` is deployed. The
 first sync can take three minutes: the ApplicationSet controller tries before the repo server is up,
 then waits that long to retry.
 
@@ -200,7 +200,8 @@ ssh peterstorm@<ip> kubectl -n argocd get secret argocd-initial-admin-secret -o 
 Before this, Argo CD shows `chatbot` with a comparison error and deploys nothing of it.
 
 1. **Publish the image** and note its digest: `docs/runbooks/deploy.md` in `peterstorm/chatbot`, step 3.
-   It must contain that repo's #144, #145 and #146 (the handover says why).
+   It must contain that repo's #144 (the image), #145 (serves the widget script), #146 (without it the server
+   ignores the limit per visitor) and #147 (without it a customer's admin can stop the next restart).
 2. **Give the database user its rights.** `ALL` on a database does not include creating tables. Through the
    ssh tunnel, as `chatbot`: `SELECT has_schema_privilege('public', 'CREATE')`. If that is false, as
    `admin` on the `chatbot` database: `GRANT USAGE, CREATE ON SCHEMA public TO chatbot`. If `chatbot`
