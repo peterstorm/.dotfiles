@@ -1,7 +1,8 @@
 # WARMIND DUO: stock and WARMIND from one Flare server, switched without a reload (2026-12-18)
 
-Status: **steps 1–4 built and tested (branch `inference/warmind-duo-switching`); waiting on the
-package for step 5.** Target: jcartu's `WARMIND-1214-TrellisMX-2.60bpw-DUO-FLARE-gb202`
+Status: **done; the package is jcartu's DUO v4.0 (PAIR8K 2.60 bpw) since 2026-12-25** (the 2.65 bpw v2.1
+served from 2026-12-19). What serves now: `scripts/inference/runbooks/ds41-1214-duo-flare-runbook-2026-12-19.md`.
+The rest of this file is the plan as written on 2026-12-18. Target then: jcartu's `WARMIND-1214-TrellisMX-2.60bpw-DUO-FLARE-gb202`
 ("2.60 bpw DUO v2.1 Core"), linked from the `WARMIND-1214-DUO-FLARE-gb202` card but answering 401 on
 the Hub on 2026-12-18 (private, or not uploaded yet). When it lands it becomes the main model,
 replacing both `deepseek` (1214 TrellisMX core v4 QAD) and the native `warmind` (ds4-native,

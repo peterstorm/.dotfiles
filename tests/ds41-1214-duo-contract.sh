@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Static contract for the WARMIND-1214 TrellisMX 2.65 bpw DUO Flare profile
+# Static contract for the WARMIND-1214 PAIR8K 2.60 bpw DUO (v4.0) Flare profile
 # (scripts/inference/deepseek/ds41-1214-duo/). Without Docker, a GPU or the network it proves that
-# the DUO pins agree with their checked-in manifest (digest, census, closure: the three TP2
-# deployments and no TP1, the core and publisher files, both ranks' deployments, the Engram
-# tables); that the trust pins are jcartu's key (fingerprint = sha256 of the key); that the
-# runtime is Local Inference Lab's pinned image with the pinned Flare 0.7.7 release binary
+# the DUO pins agree with their checked-in manifest (digest, census, closure: the one
+# deployment, the core and publisher files, both ranks' weights, the Engram tables, which are the
+# 2.35 package's byte for byte); that the trust pins are jcartu's key (fingerprint = sha256 of the key); that the
+# runtime is Local Inference Lab's pinned image with the pinned Flare 0.7.9 release binary
 # (Dockerfile.flare-binary checks its sha256 and version); that the serving pins are the card's
-# resident command as Flare 0.7.7 takes it (gb202-tp2-dcp2, 4 slots, adaptive MTP 7) with no server-wide steering
+# resident command as Flare 0.7.9 takes it (gb202-tp2-dcp2, 8 of 16 slots, MTP 7) with no server-wide steering
 # (stock on :8000); that the names agree with switch-primary.sh, warmind-duo-proxy and Pi's
 # catalog; that the wrappers select the DUO pins through the shared scripts; and that the
 # dataset is declared and the container catalogued.
@@ -20,6 +20,7 @@ PINS="$DIR/pins.sh"
 MANIFEST="$DIR/package.manifest"
 RUN="$DIR/run-ds41-1214-duo.sh"
 SWITCH="$DIR/switch-ds41-1214-duo.sh"
+DOWNLOAD="$DIR/download-ds41-1214-duo.sh"
 DOCKERFILE="$SHARED/Dockerfile.flare-binary"
 BUILD="$SHARED/build-ds41-trellismx-image.sh"
 CATALOG="$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
@@ -30,21 +31,21 @@ PI_MODELS="$ROOT/pi/models.json"
 INDEX="$ROOT/scripts/inference/INDEX.md"
 
 # The pins, restated: a re-pin is a deliberate edit of both files.
-REPO="jcartu/WARMIND-1214-TrellisMX-2.65bpw-DUO-FLARE-gb202"
-REVISION="d752d4d196703987be06e3c56945b63750f101d4"
+REPO="jcartu/WARMIND-1214-BVT33-PAIR8K-DUO-v4.0-TP2-FLARE-gb202"
+REVISION="5589ba8d87d90997a032cf9486b7ca4df353cc61"
 BASE_IMAGE="ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d8993bd8d33f7f0aaf1ab893235866dbb65d57b1dd03c1e86b1"
-FLARE_BINARY_SHA256="7c7c167fb871d5d9b38ca0403ca40513526db21ad132f2e801ae74f2a099c844"
-FLARE_REVISION="7af47681272586bf3d106b432e8cfc7f54444a2a"
+FLARE_BINARY_SHA256="e6cbc172f0b5640fe3ca4b87f63093a43e59a91551f52b12be70df027c5903d4"
+FLARE_REVISION="1eb3ad4557466162a463270542217440d2ac24da"
 FINGERPRINT="52bdd3a8dc62a31049a3bb038437e9857678e022f5d02ecc8795ee467cc3bdb8"
 CONTAINER="ds41-1214-flash-duo-tp2"
 SERVED="deepseek-v4.1-flash-1214-duo-tp2"
 ALIAS="warmind-1214-duo-tp2"
-DATASET_ROOT="/models/ds41/warmind-1214-duo"
+DATASET_ROOT="/models/ds41/warmind-1214-duo-v4"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -Fq -- "$2" "$1" || fail "${1#"$ROOT"/} is missing: $2"; }
 
-for script in "$RUN" "$SWITCH"; do
+for script in "$RUN" "$SWITCH" "$DOWNLOAD"; do
   [ -x "$script" ] || fail "${script#"$ROOT"/} is not executable"
   bash -n "$script" || fail "${script#"$ROOT"/} does not parse"
 done
@@ -62,18 +63,19 @@ source "$PINS"
 while read -r _sha _size path; do
   trellismx_in_closure "$path" || fail "package.manifest's $path is outside TRELLISMX_CLOSURE_PATTERNS"
 done <"$MANIFEST"
-! grep -Eq ' (weights/tp1|deployments/gb202-tp1-pool)/' "$MANIFEST" || fail "package.manifest holds TP1 files"
+[ -z "$(grep -Eo ' deployments/[^/]+/' "$MANIFEST" | sort -u | grep -vFx " deployments/$TRELLISMX_DEPLOYMENT/")" ] \
+  || fail "package.manifest holds a deployment that is not served"
 grep -Eq "^$TRELLISMX_CORE_SHA256 [1-9][0-9]* model\.safetensors$" "$MANIFEST" || fail "the core is not the manifest's model.safetensors"
 grep -Eq "^$TRELLISMX_PUBLISHER_KEYS_SHA256 [1-9][0-9]* publisher\.json$" "$MANIFEST" || fail "the publisher profile is not the manifest's publisher.json"
-for deployment in gb202-tp2 gb202-tp2-dcp2 gb202-tp2-pool; do
-  grep -Eq " deployments/$deployment/rank-[01]/" "$MANIFEST" || fail "manifest lacks deployment $deployment"
-done
 for rank in 0 1; do
   grep -Eq " deployments/$TRELLISMX_DEPLOYMENT/rank-$rank/" "$MANIFEST" || fail "manifest lacks rank $rank of the served deployment"
-  [ "$(grep -Ec " weights/tp2/rank-$rank/group-[0-9]{3}\.safetensors$" "$MANIFEST")" -ge 1 ] || fail "manifest lacks rank $rank's weight groups"
+  [ "$(grep -Ec " weights/tp2/rank-$rank/(layer-[0-9]{3}|misc)\.safetensors$" "$MANIFEST")" = 41 ] || fail "manifest lacks some of rank $rank's 40 layers and misc"
 done
-[ "$(grep -Ec ' weights/shard-0[01]/engram-[01]-(weights|scales)\.safetensors$' "$MANIFEST")" = 8 ] \
-  || fail "manifest lacks the 8 Engram table files"
+# The Engram tables are the 2.35 package's, byte for byte: what let them be cloned, not downloaded.
+engram_hashes() { grep -E '/engram-[^/]*(weights|scales)\.safetensors$' "$1" | cut -d' ' -f1,2 | sort; }
+[ "$(engram_hashes "$MANIFEST" | wc -l)" = 8 ] || fail "manifest lacks the 8 Engram table files"
+[ "$(engram_hashes "$MANIFEST")" = "$(engram_hashes "$ROOT/scripts/inference/deepseek/ds41-1214-trellismx/package.manifest")" ] \
+  || fail "the Engram tables differ from the 1214 TrellisMX package's"
 
 # --- trust: jcartu's key -------------------------------------------------------------------
 [ "$TRELLISMX_PUBLISHER" = jcartu ] && [ "$TRELLISMX_SIGNING_KEY_FINGERPRINT" = "$FINGERPRINT" ] || fail "the trust pins are not jcartu's"
@@ -83,14 +85,14 @@ key_escapes="$(sed 's/../\\x&/g' <<<"$TRELLISMX_SIGNING_PUBLIC_KEY")"
 [ "$(printf "$key_escapes" | sha256sum | cut -d' ' -f1)" = "$TRELLISMX_SIGNING_KEY_FINGERPRINT" ] \
   || fail "TRELLISMX_SIGNING_KEY_FINGERPRINT is not the sha256 of TRELLISMX_SIGNING_PUBLIC_KEY"
 
-# --- the runtime: LIL's base image + the pinned Flare 0.7.7 release binary -----------------
+# --- the runtime: LIL's base image + the pinned Flare 0.7.9 release binary -----------------
 [ "$TRELLISMX_FLARE_IMAGE" = "$BASE_IMAGE" ] || fail "the base image changed"
-[ "$TRELLISMX_FLARE_VERSION" = 0.7.7 ] && [ "$TRELLISMX_FLARE_REVISION" = "$FLARE_REVISION" ] || fail "the DUO core needs Flare 0.7.7 at $FLARE_REVISION"
+[ "$TRELLISMX_FLARE_VERSION" = 0.7.9 ] && [ "$TRELLISMX_FLARE_REVISION" = "$FLARE_REVISION" ] || fail "the DUO core needs Flare 0.7.9 at $FLARE_REVISION"
 [ "$TRELLISMX_DOCKERFILE" = Dockerfile.flare-binary ] || fail "the DUO runtime is built with Dockerfile.flare-binary"
 [ "$TRELLISMX_FLARE_BINARY_SHA256" = "$FLARE_BINARY_SHA256" ] || fail "the Flare binary's sha256 changed"
 [ "$TRELLISMX_FLARE_BINARY_URL" = "https://github.com/NVIDIA/hyperflare-inference/releases/download/v$TRELLISMX_FLARE_VERSION/flare-linux-amd64.tgz" ] \
   || fail "the Flare binary must be NVIDIA/hyperflare-inference's v$TRELLISMX_FLARE_VERSION release"
-[ "$TRELLISMX_IMAGE" = "peterstorm/flare-ds41-trellismx:flare-0.7.7-${BASE_IMAGE: -64:12}" ] || fail "the image tag must name Flare 0.7.7 and its base digest"
+[ "$TRELLISMX_IMAGE" = "peterstorm/flare-ds41-trellismx:flare-0.7.9-${BASE_IMAGE: -64:12}" ] || fail "the image tag must name Flare 0.7.9 and its base digest"
 [ "${TRELLISMX_RUNTIME_ENV[*]}" = CUDA_DEVICE_MAX_CONNECTIONS=32 ] || fail "the card's CUDA_DEVICE_MAX_CONNECTIONS=32 is missing"
 contains "$DOCKERFILE" 'sha256sum -c -'
 contains "$DOCKERFILE" 'test "$(/usr/local/bin/flare --version)" = "flare ${FLARE_VERSION}"'
@@ -101,15 +103,18 @@ contains "$BUILD" '--build-arg "FLARE_BINARY_SHA256=$TRELLISMX_FLARE_BINARY_SHA2
 
 # --- serving: the card's resident command, stock by default ----------------------------------
 [ "$TRELLISMX_DEPLOYMENT" = gb202-tp2-dcp2 ] || fail "the DUO serves the resident gb202-tp2-dcp2 deployment"
-[ "$TRELLISMX_CORE_SLOTS" = 4 ] && [ "$TRELLISMX_DEFAULT_CONCURRENCY" = 4 ] || fail "v2.1's resident deployments are captured for 4 slots"
+[ "$TRELLISMX_CORE_SLOTS" = 16 ] && [ "$TRELLISMX_DEFAULT_CONCURRENCY" = 8 ] || fail "v4.0 is captured for 16 slots and serves 8"
+# Every slot can hold a whole conversation at Pi's cap: the reason for 8 rather than 16.
+KV_TOKENS=4485376 # the card's, at 16 slots; fewer slots leave more
+context_cap="$(jq --arg id "$SERVED" '.providers["desktop-vllm"].models[] | select(.id == $id) | .contextWindow' "$PI_MODELS")"
+((TRELLISMX_DEFAULT_CONCURRENCY * context_cap <= KV_TOKENS)) || fail "$TRELLISMX_DEFAULT_CONCURRENCY slots at Pi's $context_cap tokens do not fit $KV_TOKENS KV tokens"
 card=" ${TRELLISMX_CARD_ARGS[*]} "
-for arg in '--mtp-draft-tokens 7' '--mtp-adaptive-verification ' '--kv-cache-limit memory'; do
+for arg in '--mtp-draft-tokens 7 ' '--kv-cache-limit memory '; do
   [[ "$card" == *" $arg"* ]] || fail "TRELLISMX_CARD_ARGS lacks the card's $arg"
 done
-# Released 0.7.7 refuses these two (its first launch, 2026-12-19): the core's settings apply.
-for arg in --mtp-max-verification-token-budget --mtp-adaptive-verification-alpha; do
-  [[ "$card" != *" $arg "* ]] || fail "TRELLISMX_CARD_ARGS passes $arg, which Flare 0.7.7's CLI refuses"
-done
+# 0.7.9's `flare run` has no adaptive-verification option at all: the core's settings apply.
+[[ "$card" != *adaptive-verification* && "$card" != *verification-token-budget* ]] \
+  || fail "TRELLISMX_CARD_ARGS passes an adaptive-verification flag, which Flare 0.7.9's CLI refuses"
 # :8000 is stock: a server-wide steering default would make every client WARMIND.
 [[ "$card" != *core-parameter* ]] || fail "the DUO must not set a server-wide --core-parameter (stock on :8000)"
 ! grep -q -- '--core-parameter' "$SHARED/run-ds41-trellismx.sh" || fail "the shared launcher must not set --core-parameter"
@@ -131,13 +136,16 @@ contains "$RUN" 'export TRELLISMX_PROFILE=duo'
 contains "$RUN" '/../ds41-trellismx/run-ds41-trellismx.sh" "$@"'
 contains "$SWITCH" 'export TRELLISMX_PROFILE=duo'
 contains "$SWITCH" '/../ds41-trellismx/switch-ds41-trellismx.sh" "$@"'
+contains "$DOWNLOAD" 'export TRELLISMX_PROFILE=duo'
+contains "$DOWNLOAD" '/../ds41-trellismx/download-ds41-trellismx.sh" "$@"'
 [ "$(TRELLISMX_PROFILE=duo bash -c "source '$SHARED/select-pins.sh' && echo \$TRELLISMX_CONTAINER \$TRELLISMX_REPO \${TRELLISMX_PINS_DIR##*/}")" \
   = "$CONTAINER $REPO ds41-1214-duo" ] || fail "select-pins.sh does not select the DUO pins and manifest"
 
 # --- declared, catalogued, documented ---------------------------------------------------------
-contains "$DISKS" '"models/ds41/warmind-1214-duo" = {'
+contains "$DISKS" '"models/ds41/warmind-1214-duo-v4" = {'
 contains "$DISKS" "mountpoint = \"$DATASET_ROOT\";"
-contains "$DISKS" '"models/ds41/trellismx-1214-265" = {'
+# The 2.65 datasets are gone: declared but absent, they would drop desktop to the emergency shell.
+! grep -Eq '"models/ds41/(trellismx-1214-265|warmind-1214-duo)" = ' "$DISKS" || fail "disks.nix still declares a 2.65 dataset"
 [ "$(grep -cx "  $CONTAINER" "$CATALOG")" = 1 ] || fail "the catalog must list $CONTAINER exactly once"
 contains "$INDEX" 'ds41-1214-duo-contract.sh'
 

@@ -95,7 +95,7 @@ const REQUEST_HELP: Readonly<Record<SwitchRequest, string>> = {
 	deepseek: "DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare (8 slots, 400K context cap)",
 	"deepseek-1214": "stock DeepSeek-V4.1-Flash-1214 on ds4-native (exact MXFP4), built from its own Checkpoint",
 	warmind: "WARMIND-1214 (jcartu's abliterated 1214) on ds4-native: deepseek-1214 with WARMIND's Backbone",
-	duo: "stock DeepSeek-V4.1-Flash-1214 from jcartu's WARMIND-1214 DUO core on Flare (:8000; instant to and from duo-warmind)",
+	duo: "stock DeepSeek-V4.1-Flash-1214 from jcartu's WARMIND-1214 DUO v4.0 core (PAIR8K 2.60 bpw) on Flare (:8000; instant to and from duo-warmind)",
 	"duo-warmind": "WARMIND-1214 from the same DUO container, steered by desktop's proxy (:8002; instant to and from duo)",
 	status: "what serves now, what toggle would do, and whether ARTEX matches",
 };

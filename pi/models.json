@@ -169,7 +169,7 @@
         },
         {
           "id": "deepseek-v4.1-flash-1214-duo-tp2",
-          "name": "DeepSeek-V4.1-Flash-1214, stock, from the WARMIND-1214 DUO core on Flare (TP2, steering_scale 0.0; the same container serves WARMIND on desktop-warmind; target core: jcartu's TrellisMX 2.60 bpw DUO; 400K ctx cap until its card is read)",
+          "name": "DeepSeek-V4.1-Flash-1214, stock, from jcartu's WARMIND-1214 DUO v4.0 core (PAIR8K 2.60 bpw, QAD v2.2) on Flare 0.7.9 (TP2, all weights resident, DSpark MTP7, 8 slots, vision, steering_scale 0.0; the same container serves WARMIND on desktop-warmind; 400K ctx cap of the engine's 1M)",
           "reasoning": true,
           "defaultThinkingLevel": "max",
           "thinkingLevelMap": {
@@ -181,7 +181,8 @@
             "max": "max"
           },
           "input": [
-            "text"
+            "text",
+            "image"
           ],
           "contextWindow": 400000,
           "maxTokens": 262144,
@@ -208,7 +209,7 @@
       "models": [
         {
           "id": "warmind-1214-duo-tp2",
-          "name": "WARMIND-1214 from the DUO core on Flare (TP2, the DUO container's steered model: desktop's warmind-duo-proxy adds steering_scale 1.0; target core: jcartu's TrellisMX 2.60 bpw DUO; 400K ctx cap until its card is read)",
+          "name": "WARMIND-1214 from the same DUO v4.0 container on Flare 0.7.9 (TP2, 8 slots shared with stock, vision; desktop's warmind-duo-proxy adds steering_scale 1.0; 400K ctx cap of the engine's 1M)",
           "reasoning": true,
           "defaultThinkingLevel": "max",
           "thinkingLevelMap": {
@@ -220,7 +221,8 @@
             "max": "max"
           },
           "input": [
-            "text"
+            "text",
+            "image"
           ],
           "contextWindow": 400000,
           "maxTokens": 262144,
