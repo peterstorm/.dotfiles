@@ -112,17 +112,11 @@ echo "ok: the token can pull $package"
 
 new="$sealed.new"
 # One List, so that one file holds three Secrets. needs-hash puts a hash of the content in the name of the
-# two the server reads, so a new value rolls it; those are never pruned (kustomization.yaml says why). The
-# wave puts all of them before the migrations.
+# two the server reads, so a new value rolls it. How Argo CD treats them is in kustomization.yaml.
 if ! G="$generated" C="$CLAUDE" R="$RESEND" P="$db_password" H="$db_host" T="$db_port" CA="$db_ca" \
   U="$owner" K="$GITHUB" jq -n '
-  def secret(name; hash): {apiVersion: "v1", kind: "Secret", metadata: {name: name, annotations: (
-    {"argocd.argoproj.io/sync-wave": "-2"}
-    + if hash then {
-        "kustomize.config.k8s.io/needs-hash": "true",
-        "argocd.argoproj.io/sync-options": "Prune=false",
-        "argocd.argoproj.io/compare-options": "IgnoreExtraneous"
-      } else {} end)}};
+  def secret(name; hash): {apiVersion: "v1", kind: "Secret", metadata: ({name: name}
+    + if hash then {annotations: {"kustomize.config.k8s.io/needs-hash": "true"}} else {} end)};
   {apiVersion: "v1", kind: "List", items: [
     secret("chatbot-env"; true) + {type: "Opaque", stringData: ((env.G | fromjson) + {
       CLAUDE_API_KEY: env.C,

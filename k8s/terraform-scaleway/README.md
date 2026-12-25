@@ -224,7 +224,7 @@ What a failure looks like, each tried in a local VM of this node on 2026-12-25:
 
 | What fails | What happens |
 |---|---|
-| A migration | The old server keeps answering, and can restart. The migrations before the failed one stay applied. Argo CD retries five times, each time with the newest commit |
+| A migration | The old server keeps answering. The migrations before the failed one stay applied, and unless one of them extended the list of audit events (the runbook's "Rollback"), the old server can restart. Argo CD retries five times, each time with the newest commit |
 | A setting or key the server refuses | The new pod restarts with the reason in its log, the old one keeps answering |
 | The node reboots | The site is back after about two and a half minutes. The server restarts a few times until Redis answers |
 

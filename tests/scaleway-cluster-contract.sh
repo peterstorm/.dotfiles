@@ -2,6 +2,7 @@
 # Contract for machines/scaleway/k3s.nix: what a trial in a VM showed the chatbot's rollout and ingress
 # depend on, and that the versions it repeats from the homelab's Terraform still match. A mistake in any of
 # these builds without complaint and shows only on the running node.
+# shellcheck disable=SC2016 # the dollars in single quotes are jq's
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,13 +23,17 @@ holds() { jq -e "$2" >/dev/null <<<"$k3s" || fail "$1"; }
 
 holds "Cilium must serve HTTP on node port 80 and HTTPS on 443" \
   '.charts.cilium.values.ingressController | .enabled and .service.type == "NodePort" and .service.insecureNodePort == 80 and .service.secureNodePort == 443'
-# shellcheck disable=SC2016 # jq's variables
 holds "the API server and Cilium must allow the same node ports, 80 and 443 among them" \
   '(.charts.cilium.values.nodePort.range | split(",") | map(tonumber)) as [$from, $to]
    | $from <= 80 and $to >= 443 and (.flags | tostring | contains("--service-node-port-range=\($from)-\($to)"))'
 holds "a retried sync must take the newest commit" '[.appset | .. | objects | .retry? // empty] | length == 1 and .[0].refresh'
 holds "Argo CD must call an Ingress without a load balancer healthy" \
   '.charts["argo-cd"].values.configs.cm["resource.customizations.health.networking.k8s.io_Ingress"] | contains("Healthy")'
+holds "Argo CD must build with ksops" '.charts["argo-cd"].values.configs.cm["kustomize.buildOptions"] == "--enable-alpha-plugins --enable-exec"'
+holds "the repo server must have ksops, kustomize and the node's age key" '.charts["argo-cd"].values.repoServer
+  | (.volumeMounts | map(.mountPath)) as $at | (.volumeMounts[] | select(.name == "sops-age-key").mountPath) as $key
+  | any($at[]; . == "/usr/local/bin/ksops") and any($at[]; . == "/usr/local/bin/kustomize")
+  and any(.env[]; .name == "SOPS_AGE_KEY_FILE" and (.value | startswith($key)))'
 holds "cert-manager must install its CRDs" '.charts["cert-manager"].values.crds.enabled'
 
 for pair in cilium:helm-cilium cert-manager:helm-cert-manager argo-cd:argocd; do

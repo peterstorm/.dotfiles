@@ -62,7 +62,7 @@ fresh
 seal "$good"; sealed_ok "a first run"
 [ "$(env_of CLAUDE_API_KEY)|$(env_of RESEND_API_KEY)" = "$CLAUDE|$RESEND" ] || fail "the API keys"
 [ "$(env_of DATABASE_URL)" = 'postgres://chatbot:p%40ss%2Fw%3Ard%231@172.16.32.7:5432/chatbot?sslmode=verify-full' ] || fail "DATABASE_URL: $(env_of DATABASE_URL)"
-env_of APP_ENCRYPTION_KEY | jq -e '.current.key_id == "v1" and (.current.key | @base64d | length) > 0 and .retired == []' >/dev/null || fail "APP_ENCRYPTION_KEY"
+env_of APP_ENCRYPTION_KEY | jq -e '.current.key_id == "v1" and (.current.key | test("^[A-Za-z0-9+/]{43}=$")) and .retired == []' >/dev/null || fail "APP_ENCRYPTION_KEY"
 [ "$(generated | sort -u | wc -l)" -eq 4 ] || fail "the four generated secrets must differ"
 sops -d --output-type json "$sealed" | jq -e --arg a "$(printf 'peterstorm:%s' "$GITHUB" | base64 | tr -d '\n')" \
   '.items[] | select(.metadata.name == "ghcr").stringData[".dockerconfigjson"] | fromjson | .auths["ghcr.io"].auth == $a' >/dev/null || fail "the pull secret"
@@ -82,6 +82,7 @@ SENT
 for k in SESSION_SECRET ADMIN_SESSION_SECRET EMAIL_HMAC_SECRET; do
   if grep -qF -- "$(env_of $k)" "$tmp/argv"; then fail "$k reached argv"; fi
 done
+if grep -qF -- "$(env_of APP_ENCRYPTION_KEY | jq -r .current.key)" "$tmp/argv"; then fail "the encryption key reached argv"; fi
 
 # The manifests with it.
 build >"$tmp/first.yaml" || fail "the manifests do not build"
@@ -106,6 +107,24 @@ for kind in Deployment Job; do
   mount=$(object $kind chatbot | jq -re '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "database-ca").mountPath')
   [ "$(setting NODE_EXTRA_CA_CERTS)" = "$mount/database-ca.crt" ] || fail "$kind: NODE_EXTRA_CA_CERTS is not where the CA is mounted"
 done
+object Deployment chatbot | jq -e '.spec.strategy.rollingUpdate == {maxSurge: 1, maxUnavailable: 0}
+  and (.spec.template.spec.containers[0].readinessProbe.httpGet | .path == "/health" and .httpHeaders == [{name: "X-Forwarded-Proto", value: "https"}])' >/dev/null \
+  || fail "the old server must stay until the new one answers /health over what looks like HTTPS"
+# A Job cannot be changed, so each sync needs a new one.
+object Job chatbot-migrate | jq -e '.metadata.annotations | .["argocd.argoproj.io/hook"] == "Sync" and .["argocd.argoproj.io/hook-delete-policy"] == "BeforeHookCreation"' >/dev/null \
+  || fail "the migrations must be a new Job in each sync"
+# Names that kustomize does not check: from the ingress to the pod, the issuer, the pull secret.
+yq -o json -I0 . "$tmp/first.yaml" | jq -se '(map({key: .kind, value: .}) | from_entries) as $o
+  | ([.[] | select(.kind == "Secret").metadata.name]) as $secrets
+  | $o.Ingress.spec.rules[0].http.paths[0].backend.service as $to | $o.Deployment.spec.template as $pod
+  | $to.name == $o.Service.metadata.name and any($o.Service.spec.ports[]; .name == $to.port.name)
+  and ($o.Service.spec.selector | to_entries | all(.value == $pod.metadata.labels[.key]))
+  and any($pod.spec.containers[0].ports[]; .name == $o.Service.spec.ports[0].targetPort)
+  and $o.Ingress.metadata.annotations["cert-manager.io/issuer"] == $o.Issuer.metadata.name
+  and ([$pod, $o.Job.spec.template] | all(.spec.imagePullSecrets[0].name | IN($secrets[])))' >/dev/null || fail "a name in the manifests points at nothing"
+# The node must be able to decrypt the file: the repository's own rule for this path.
+yq -o json . "$ROOT/.sops.yaml" | jq -e --arg f "$APP/secrets.enc.yaml" --arg node "$(sed -n 's/^ *- &scaleway \(age1[0-9a-z]*\).*/\1/p' "$ROOT/.sops.yaml")" \
+  'first(.creation_rules[] | select(.path_regex as $r | $f | test($r))) | [.. | strings] | index($node) and ($node | length > 0)' >/dev/null || fail ".sops.yaml does not seal $APP to the node"
 # Settings and secrets, then the migrations, then the rest; nothing may come later (kustomization.yaml).
 waves=$(yq -o json -I0 . "$tmp/first.yaml" | jq -r '"\(.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0") \(.kind)"' | sort -u)
 [ "$waves" = "$(printf '%s\n' '-1 Job' '-2 ConfigMap' '-2 Secret' '0 Deployment' '0 Ingress' '0 Issuer' '0 Service' | sort)" ] || fail "the order of a sync:"$'\n'"$waves"

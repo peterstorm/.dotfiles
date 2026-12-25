@@ -144,7 +144,8 @@ in
         configs.cm = {
           "kustomize.buildOptions" = "--enable-alpha-plugins --enable-exec";
           # Argo CD calls an Ingress healthy once a load balancer has given it an address. Here none ever
-          # does (node ports), and the app would say Progressing for good.
+          # does (node ports), and the app would say Progressing for good. So Healthy says nothing about
+          # whether an Ingress is served: ask /health and the certificate.
           "resource.customizations.health.networking.k8s.io_Ingress" = ''
             return { status = "Healthy", message = "served on the node's own ports" }
           '';
