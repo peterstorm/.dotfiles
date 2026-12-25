@@ -38,7 +38,7 @@ import {
 	type OutageBook,
 } from "../model-routing/backends.js";
 import { defaultAgentDir, loadModelRoutingPolicy, type LoadedModelRoutingPolicy } from "../model-routing/config.js";
-import { type CliBackend, isCliBackend } from "../model-routing/policy.js";
+import { type CliBackend, cliRefusalsBy, isCliBackend } from "../model-routing/policy.js";
 import { servedModelSourceFromRegistry } from "../model-routing/served.js";
 import {
 	buildRoutingSnapshot,
@@ -242,7 +242,7 @@ export type EmissionStartupRefusedLaunchOutcome = Readonly<{
 
 /**
  * What a CLI backend's result adds. Loom reads the first three from the tool result, by these names:
- * they say that the answer in `messages` is all there is to judge the child by.
+ * they say whether `messages` holds the answer alone or everything the child did.
  */
 interface CliResultFields extends Pick<CliWorkerResult, "backend" | "evidence" | "outcome" | "outage" | "backendFailed"> {
 	steps: readonly CliStep[];
@@ -718,13 +718,15 @@ function descriptorMismatch(descriptor: EmissionDescriptor, binding: EmissionDes
 	return undefined;
 }
 
-/** A CLI worker's end as the result of a child: its answer is the one message there is. */
+/** A CLI worker's end as the result of a child: the messages it handed over, or else its answer as the only one. */
 function cliResultFields(end: CliWorkerResult, model: string): Partial<SingleResult> {
-	const { backend, evidence, outcome, outage, backendFailed, exitCode, stopReason, answer, errorMessage, usage, stderr } = end;
+	const { backend, evidence, outcome, outage, backendFailed, exitCode, stopReason, answer, messages, errorMessage, usage, stderr } = end;
+	const answered = answer === null ? [] : [cliAnswer(backend, model, answer, usage)];
 	return {
 		backend, evidence, outcome, outage, backendFailed, exitCode, stopReason, stderr,
 		usage: { ...usage },
-		messages: answer === null ? [] : [cliAnswer(backend, model, answer, usage)],
+		// A transcript holds the tool calls that were shown as steps while it ran.
+		...(messages ? { messages: [...messages], steps: [] } : { messages: answered }),
 		...(errorMessage === null ? {} : { errorMessage }),
 	};
 }
@@ -1165,8 +1167,9 @@ export async function runSingleAgent(
 	try {
 		const cliWorkers = connectCliWorkers(launch.events);
 		const agent = agents.find((candidate) => candidate.name === agentName);
-		const cliRefusal = agent && cliWorkers?.refusal({ agent: agent.name, tools: agent.tools ?? null, task });
-		const admitted: SubagentRoutingSnapshot = Object.freeze({ ...routingSnapshot, cliRefusal });
+		const childCwd = path.resolve(defaultCwd, cwd ?? ".");
+		const cliRefusals = agent && cliWorkers && cliRefusalsBy((backend) => cliWorkers.refusal({ agent: agent.name, tools: agent.tools ?? null, task }, { backend, cwd: childCwd }));
+		const admitted: SubagentRoutingSnapshot = Object.freeze({ ...routingSnapshot, cliRefusals });
 		const attempt = (snapshot: SubagentRoutingSnapshot): Promise<SingleResult> =>
 			runSingleAgentUnsafe(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, snapshot, launch, cliWorkers);
 		return agent && launch.outages
@@ -1478,7 +1481,7 @@ export default function (pi: ExtensionAPI) {
 			(providers) => observeBackends(providers, ctx.modelRegistry, defaultAgentDir(), sharedOutages(), process.env, (backend) => cliWorkers?.signedIn(backend) === true),
 		);
 		// With Loom loaded they can do some subagents' work; `runSingleAgent` asks again for each task.
-		return cliWorkers === undefined ? snapshot : Object.freeze({ ...snapshot, cliRefusal: null });
+		return cliWorkers === undefined ? snapshot : Object.freeze({ ...snapshot, cliRefusals: cliRefusalsBy(() => null) });
 	};
 
 	/** What the user was last shown, so a backend going down or coming back is announced once. */

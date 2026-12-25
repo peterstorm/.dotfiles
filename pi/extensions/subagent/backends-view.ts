@@ -10,18 +10,30 @@ import {
 	NO_SESSION_BACKENDS,
 	sessionBackendEntries,
 	type BackendStatus,
+	type CliBackend,
 	type ModelRoutingPolicy,
 	type Result,
 	type SessionBackends,
 } from "../model-routing/policy.js";
 import type { SubagentRoutingSnapshot } from "./model-routing.js";
 
-/** Whether only subagents that do nothing but read can use this backend. */
-const isReadOnly = (status: BackendStatus): boolean => status.kind === "available" && isCliBackend(status.binding.model.provider);
+/** The subagents a CLI backend can take; any other takes every one. */
+type Limit = Readonly<{ row: string; short: string; sentence: string }>;
+const LIMITS: Readonly<Record<CliBackend, Limit>> = Object.freeze({
+	agy: Object.freeze({ row: "only for subagents that just read", short: "to read", sentence: "Subagents that only read" }),
+	claude: Object.freeze({
+		row: "only for subagents that just read, and implementers in a worktree of their own",
+		short: "to read or implement",
+		sentence: "Subagents that only read, and implementers in a worktree of their own,",
+	}),
+});
+
+const limitOf = (status: BackendStatus | undefined): Limit | undefined =>
+	status?.kind === "available" && isCliBackend(status.binding.model.provider) ? LIMITS[status.binding.model.provider] : undefined;
 
 /**
  * Every backend this session's subagents can use, in the order tried, and which one they get now:
- * `current` when they only read, `others` when they do more, which a CLI backend cannot.
+ * `current` when it takes what they do, `others` when they do more than a CLI backend takes.
  */
 export type BackendsView = Readonly<{
 	statuses: readonly BackendStatus[];
@@ -40,23 +52,25 @@ export function backendsView(snapshot: SubagentRoutingSnapshot): BackendsView {
 	return Object.freeze({
 		statuses: Object.freeze(ordered),
 		current: ordered.find(({ kind }) => kind === "available")?.entry,
-		others: ordered.find((status) => status.kind === "available" && !isReadOnly(status))?.entry,
+		others: ordered.find((status) => status.kind === "available" && limitOf(status) === undefined)?.entry,
 		session,
 	});
 }
 
 /** Which backend subagents get, in a sentence. */
-function usageLine({ current, others }: BackendsView): string {
+function usageLine({ statuses, current, others }: BackendsView): string {
 	if (current === undefined) return "No backend is available: subagents are refused.";
-	if (current === others) return `Subagents use ${current}.`;
-	return `Subagents that only read use ${current}; the others ${others === undefined ? "are refused" : `use ${others}`}.`;
+	const limit = limitOf(statuses.find(({ entry }) => entry === current));
+	if (limit === undefined) return `Subagents use ${current}.`;
+	return `${limit.sentence} use ${current}; the others ${others === undefined ? "are refused" : `use ${others}`}.`;
 }
 
 /** The footer text: nothing while every subagent gets the first backend. */
 export function backendsStatusLine({ statuses, current, others }: BackendsView): string | undefined {
 	const [first] = statuses;
 	if (first === undefined || (first.entry === current && current === others)) return undefined;
-	const used = current === others ? (current ?? "no backend") : `${current} to read, ${others ?? "no backend"} for the rest`;
+	const limit = limitOf(statuses.find(({ entry }) => entry === current));
+	const used = limit === undefined ? (current ?? "no backend") : `${current} ${limit.short}, ${others ?? "no backend"} for the rest`;
 	return `subagents: ${used}${first.kind === "available" ? "" : ` (${first.entry}: ${first.reason})`}`;
 }
 
@@ -65,9 +79,10 @@ export function backendsReport(view: BackendsView): string {
 	if (statuses.length === 0) return "No firstAvailable list in model-routing.json applies to this session's model: subagents have one fixed route and no fallback.";
 	const width = Math.max(...statuses.map(({ entry }) => entry.length));
 	const rows = statuses.map((status) => {
+		const limit = limitOf(status);
 		const name = status.entry.padEnd(width);
 		if (status.kind === "unavailable") return `✗ ${name}  ${status.reason}`;
-		return `${status.entry === current ? "●" : "○"} ${name}  ${formatModelBinding(status.binding)}${isReadOnly(status) ? "  only for subagents that just read" : ""}`;
+		return `${status.entry === current ? "●" : "○"} ${name}  ${formatModelBinding(status.binding)}${limit === undefined ? "" : `  ${limit.row}`}`;
 	});
 	const chosen = session.first !== null || session.off.length > 0;
 	return [usageLine(view), ...rows, ...(chosen ? ["Changed for this session; /backends reset undoes it."] : [])].join("\n");
