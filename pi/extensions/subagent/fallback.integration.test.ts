@@ -220,6 +220,14 @@ describe("a subagent on a firstAvailable route", () => {
 		expect(launched()).toEqual([LOCAL, PARENT]);
 	});
 
+	it("gives a one-time write grant to the next backend when no child began, so nothing spent it", async () => {
+		serves = null;
+		const task = `Implement it.\n\n<!-- LOOM_PI_WRITE_GRANT:${"a".repeat(64)} -->`;
+		const result = await host().run({ agent: "fixture", task }, { [PARENT]: { stderr: "No API key found for openai-codex.\n" } });
+		expect(launched()).toEqual([PARENT, GEMINI]);
+		expect(result.details.results[0]?.exitCode).toBe(0);
+	});
+
 	it("tells the caller of a parallel call why a task failed", async () => {
 		const step = { agent: "fixture", task: "look" };
 		const { content } = await host().run({ tasks: [step, step] }, { [LOCAL]: { error: "400 no such tool" } });

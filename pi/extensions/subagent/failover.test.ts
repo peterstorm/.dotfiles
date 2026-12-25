@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Message } from "@earendil-works/pi-ai";
-import { backendOutage, isSpentByOneChild, mayRunAgain } from "./failover";
+import { backendOutage, isGoodForOneChild, mayRunAgain, neverBegan } from "./failover";
 
 const said = (...content: unknown[]): Message => ({ role: "assistant", content }) as unknown as Message;
 const text = (value: string) => ({ type: "text", text: value });
@@ -50,10 +50,22 @@ describe("backendOutage", () => {
 	});
 });
 
-describe("isSpentByOneChild", () => {
+describe("isGoodForOneChild", () => {
 	it("is a task that carries Loom's one-time permission to write", () => {
-		expect(isSpentByOneChild(`Implement it.\n\n<!-- LOOM_PI_WRITE_GRANT:${"a".repeat(64)} -->`)).toBe(true);
-		expect(isSpentByOneChild("Explain what LOOM_PI_WRITE_GRANT is.")).toBe(false);
+		expect(isGoodForOneChild(`Implement it.\n\n<!-- LOOM_PI_WRITE_GRANT:${"a".repeat(64)} -->`)).toBe(true);
+	});
+
+	it.each(["Explain what LOOM_PI_WRITE_GRANT is.", "What reads <!-- LOOM_PI_WRITE_GRANT:<token> -->?"])("is not one that only speaks of it: %s", (task) => {
+		expect(isGoodForOneChild(task)).toBe(false);
+	});
+});
+
+describe("neverBegan", () => {
+	const stderr = "No API key found for openai-codex.\n";
+	it("is a child Pi refused for want of a login, and no other", () => {
+		expect(neverBegan({ ...end, exitCode: 1, stderr })).toBe(true);
+		expect(neverBegan({ ...end, exitCode: 1, stderr, messages: [said(text("hi"))] })).toBe(false);
+		expect(neverBegan({ ...end, exitCode: 1, stderr: "crashed" })).toBe(false);
 	});
 });
 
