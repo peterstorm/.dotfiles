@@ -167,12 +167,12 @@ describe("the agent shape an engine allows", () => {
 		expect(targetFor("warmind")).toEqual({ ...targetFor("deepseek-1214"), model: "warmind-1214-native" });
 	});
 
-	it("hands ARTEX either DUO model on the one DUO container's shape: they share its 4 slots", () => {
+	it("hands ARTEX either DUO model on the one DUO container's shape: they share its 8 slots", () => {
 		expect(targetFor("duo")).toEqual({
 			model: "deepseek-v4.1-flash-1214-duo-tp2",
 			baseUrl: BASE,
 			contextWindowK: 400,
-			shape: { workers: 3, tasks: 1 },
+			shape: { workers: 3, tasks: 2 },
 		});
 		expect(targetFor("duo-warmind")).toEqual({ ...targetFor("duo"), model: "warmind-1214-duo-tp2" });
 	});

@@ -7,12 +7,12 @@
 #                   the package, the runtime image (Flare 0.7.5, its image tag and
 #                   TRELLISMX_RUNTIME_ENV), its names and its root; its run and switch scripts
 #                   are wrappers that set TRELLISMX_PROFILE=1214
-#   duo             deepseek/ds41-1214-duo: jcartu's WARMIND-1214 DUO core (2.65 bpw, stock
-#                   and WARMIND per request) on Flare 0.7.7; its wrappers set
+#   duo             deepseek/ds41-1214-duo: jcartu's WARMIND-1214 DUO core (v4.0, 2.60 bpw, stock
+#                   and WARMIND per request) on Flare 0.7.9; its wrappers set
 #                   TRELLISMX_PROFILE=duo, and switch-primary.sh serves it as duo/duo-warmind
 # Exported, so the run script the switch launches serves the same package. Sets
 # TRELLISMX_PINS_DIR (the pins' directory: its package.manifest and downloader). The image
-# build (build-ds41-trellismx-image.sh) sources this too, so it builds the selected runtime.
+# build (build-ds41-trellismx-image.sh) and the downloader (download-ds41-trellismx.sh) source this too.
 case "${TRELLISMX_PROFILE:-1017}" in
   1017) TRELLISMX_PINS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" ;;
   1214) TRELLISMX_PINS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../ds41-1214-trellismx" && pwd)" ;;

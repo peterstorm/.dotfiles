@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Safely start/stop the WARMIND-1214 TrellisMX 2.65 bpw DUO profile: the shared TrellisMX switch
+# Safely start/stop the WARMIND-1214 PAIR8K 2.60 bpw DUO (v4.0) profile: the shared TrellisMX switch
 # (deepseek/ds41-trellismx/switch-ds41-trellismx.sh, the Hyperflare transaction) serving this
 # package. It idle-gates and stops whatever serves, launches at restart=no, accepts only a boot
 # that serves deepseek-v4.1-flash-1214-duo-tp2 and decodes, then promotes it to unless-stopped;

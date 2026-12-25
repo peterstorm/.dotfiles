@@ -1,12 +1,65 @@
-# WARMIND-1214 TrellisMX 2.65 bpw DUO on Flare 0.7.7 (TP2) — runbook, 2026-12-19
+# WARMIND-1214 DUO on Flare (TP2) — runbook, 2026-12-19
 
-Status: **the `duo` / `duo-warmind` primaries** (from 2026-12-19). Profile `ds41-1214-flash-duo-tp2`,
+Status: **the `duo` / `duo-warmind` primaries** (from 2026-12-19). The pins are **v4.0** (PAIR8K 2.60 bpw,
+below) since 2026-12-25; every section after it describes the TrellisMX 2.65 bpw v2.1 it replaced, except
+*Steering*, which holds for both. Profile `ds41-1214-flash-duo-tp2`,
 served id `deepseek-v4.1-flash-1214-duo-tp2` on :8000 (stock) and `warmind-1214-duo-tp2` on :8002
 (WARMIND, through `warmind-duo-proxy`). Scripts in `scripts/inference/deepseek/ds41-1214-duo/`,
 contract `tests/ds41-1214-duo-contract.sh`. Plan and history:
 `docs/plans/2026-12-18-warmind-duo-switching.md`.
 
-## What it is
+## v4.0 (2026-12-25): PAIR8K 2.60 bpw, replacing 2.65
+
+[`jcartu/WARMIND-1214-BVT33-PAIR8K-DUO-v4.0-TP2-FLARE-gb202`](https://huggingface.co/jcartu/WARMIND-1214-BVT33-PAIR8K-DUO-v4.0-TP2-FLARE-gb202)
+@ `5589ba8d`: Festr's PAIR8K 2.60 bpw weights (full 543.6B QAD v2.2) with jcartu's smaller MTP-7 draft
+bank, 4-way vision and the same per-request steering. It took over the `duo` names (container, served
+ids, `:8002` proxy, Pi and ARTEX entries), which never named a bit width, so no client changed.
+
+| | 2.65 v2.1 (retired) | v4.0 |
+|---|---|---|
+| Flare | 0.7.7 | **0.7.9** (the card's minimum; LIL's image + the upstream binary, as before) |
+| slots | 4 of 4 | **8 of 16** |
+| KV tokens | 2.45M (measured, C=4) | 4.49M (card, C=16) |
+| vision | not offered | offered in Pi's catalog on both models |
+| package | 156 files, 376.75 GiB | 100 files, 374.87 GiB, one deployment (`gb202-tp2-dcp2`) |
+
+- **8 slots**, not the card's 16: eight conversations at Pi's 400K cap need 3.2M KV tokens and fit;
+  sixteen need 6.4M and do not. ARTEX goes from 1 task at once to 2.
+- **0.7.9 has no adaptive-verification flags.** `--mtp-adaptive-verification`, which 0.7.7 took, is gone
+  from `flare run --help`; the pins pass only `--mtp-draft-tokens 7 --kv-cache-limit memory`.
+- The card starts the server with `--core-parameter steering_scale=1.0`. **We do not**: :8000 is stock.
+
+### Package and storage
+
+`/models/ds41/warmind-1214-duo-v4` (`rpool/models/ds41/warmind-1214-duo-v4`, 16K records). The eight Engram
+files (188.83 GiB) are byte-identical to the 2.35 and 2.65 packages' under other names
+(`deployments/gb202-tp2-dcp2/engram-T-shard-S-*` = `weights/shard-0S/engram-T-*`), so they were
+block-cloned and only the other 186 GiB downloaded. `cp --reflink=always` fails between two datasets
+("Invalid cross-device link"); plain `cp` clones (`copy_file_range`), shown by the pool's `bclonesaved`
+going from 202G to 390G. The clones are in 16K blocks (`zdb`), which decode needs (below).
+
+    scripts/inference/deepseek/ds41-1214-duo/download-ds41-1214-duo.sh --wait     # download, then hash all 100 files
+    TRELLISMX_PROFILE=duo scripts/inference/deepseek/ds41-trellismx/build-ds41-trellismx-image.sh
+    scripts/inference/deepseek/ds41-1214-duo/run-ds41-1214-duo.sh --preflight
+
+### Cutover and retiring 2.65
+
+v4.0 reuses the container name, so a failed v4.0 launch cannot restart the 2.65 container: until 2.65 is
+deleted, the way back is `switch-ds41-1214-duo.sh start` from a checkout with the 2.65 pins. In order:
+
+1. `PCIE_PERF_CHECK=bypass switch-ds41-1214-duo.sh start` from the v4.0 checkout (`switch-primary.sh duo` is
+   a no-op while the 2.65 container serves, since it knows a primary by its container);
+2. check it (*Verify*), merge, `./system-apply.sh` on desktop: disks.nix drops both 2.65 datasets and
+   declares v4.0's. **Apply before destroying**: a declared dataset that is gone drops desktop to the
+   emergency shell at boot (PR #81);
+3. `zfs destroy` `warmind-1214-duo` (the clone), then `trellismx-1214-265` with its snapshot (the origin).
+
+### Verify
+
+Steering, temperature 0: :8000 with no parameter ≡ `steering_scale: 0.0`; :8002 ≡ :8000 with 1.0; an image
+through both ports; KV tokens in the boot receipt; decode at C=1 and C=8. Results: *pending the first boot*.
+
+## What it is (2.65 v2.1)
 
 [`jcartu/WARMIND-1214-TrellisMX-2.65bpw-DUO-FLARE-gb202`](https://huggingface.co/jcartu/WARMIND-1214-TrellisMX-2.65bpw-DUO-FLARE-gb202)
 v2.1 (`d752d4d1`, 2026-12-19): Festr's DeepSeek-V4.1-Flash-1214 TrellisMX 2.65 bpw v7 QAD weights

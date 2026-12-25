@@ -74,6 +74,8 @@ TRELLISMX_SERVED="deepseek-v4.1-flash-trellismx-tp2"
 # The switch's name for it in messages, and its accepted-boot receipt (~/.local/state/ds41/).
 TRELLISMX_PROFILE_LABEL="ds41-trellismx"
 TRELLISMX_BOOT_RECEIPT_NAME="trellismx-boot-receipt.txt"
+# The downloader's receipt for a verified package, in the same directory.
+TRELLISMX_PACKAGE_RECEIPT_NAME="trellismx-package.txt"
 # package/ (the hf --local-dir checkout, mounted read-only) and flare-home/ (the
 # trust store) live here. The Engram tables are read from it while serving, so it
 # must be local NVMe.

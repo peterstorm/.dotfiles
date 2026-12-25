@@ -240,8 +240,9 @@ this server with the real Neovim adapter, and reads replies this extension write
 
 ## Local AI Workstation
 
-`models.json` registers one OpenAI-compatible provider on the `desktop` workstation
-with the five **primary** models, served by three engines that take turns on port 8000
+`models.json` registers two OpenAI-compatible providers on the `desktop` workstation:
+`desktop-vllm` with six **primary** models, served by engines that take turns on port 8000,
+and `desktop-warmind` with the seventh, the DUO container's WARMIND on port 8002
 (the full table, with launchers and pins, is `scripts/inference/INDEX.md`). Every
 DeepSeek-V4.1-Flash-1017 model (`warmind`, the 1017 `deepseek`, `trellis`) retired on 2026-12-16
 with its weights; `warmind` returned on 2026-12-17 as WARMIND-1214:
@@ -251,6 +252,7 @@ with its weights; `warmind` returned on 2026-12-17 as WARMIND-1214:
 - `desktop-vllm/deepseek-v4.1-flash-1214-trellismx-tp2` — the `deepseek` primary since 2026-12-16 and **Pi's default model**: DeepSeek-V4.1-Flash-1214 as Local Inference Lab's signed TrellisMX 2.35 bpw package (calibrated pre-QAD) on their Flare 0.7.4, every weight resident on the GPUs, the Engram tables read from the NVMe (their own 16K-record dataset), DSpark MTP 7, 8 slots, ~6.60M KV tokens, text only (core v3). Measured headless on desktop: 229 tok/s decode at c1, 542 aggregate at c8, ~21-22k tok/s prefill; on the paired task bench's 8 tasks × 3 reps it passed 24/24 (mean 43 s, 12.6K completion tokens a task, no Flare HTTP 500). The engine serves 1,048,576 tokens; the catalog caps it at **400K**, like GLM. Known risk carried over from the 1017 package: Flare answers HTTP 500 when the model emits a tool call with a repeated argument name. No toggle counterpart. Runbook `scripts/inference/runbooks/ds41-1214-trellismx-flare-runbook-2026-12-16.md`.
 - `desktop-vllm/deepseek-v4.1-flash-1214-native` — the `deepseek-1214` primary since 2026-12-15: DeepSeek's 1214 release (DeepSeek-V4.1-Flash-1214) on ds4-native behind Maya's server, in its own container (`ds41-1214-native`), every served file built from its own released Checkpoint (no GGUF): Experts streamed from the NVMe, DSpark, the Engram copy, 262,144-token context, the 1017 profile's settings (4 Lanes). Toggles with `warmind`. Runbook `scripts/inference/runbooks/ds41-1214-native-runbook-2026-12-14.md`.
 - `desktop-vllm/warmind-1214-native` — the `warmind` primary since 2026-12-17: jcartu's WARMIND-1214 (a norm-preserving subspace abliteration of 1214's 132 `attn.wo_b` and `ffn.shared_experts.w2` tensors in layers 4-36; every other tensor DeepSeek's) on the same launcher as `deepseek-1214` (`WEIGHTS=warmind`), in its own container (`ds41-1214-warmind-native`): 1214's Checkpoint, Expert store, layout file and Engram copy with WARMIND's Backbone, which the build checks byte for byte against DeepSeek's. Same 262K context and 4 Lanes. Toggle counterpart of `deepseek-1214`, and what ARTEX runs after `/switch warmind`. Runbook: the `ds41-1214-native` one, *WARMIND-1214*.
+- `desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2` and `desktop-warmind/warmind-1214-duo-tp2` — the `duo` and `duo-warmind` primaries (since 2026-12-19; on jcartu's DUO **v4.0**, PAIR8K 2.60 bpw on Flare 0.7.9, since 2026-12-25): stock 1214 and WARMIND-1214 from **one** container, chosen per request by `steering_scale`. The second provider is desktop's `warmind-duo-proxy` (:8002), which adds the steering Pi cannot send. `/switch duo` ↔ `/switch duo-warmind`, or toggle from a session on either, reloads nothing. 8 slots shared by both, text and images, 400K catalog cap. Runbook `scripts/inference/runbooks/ds41-1214-duo-flare-runbook-2026-12-19.md`.
 
 Thinking defaults to **max** everywhere (2026-11-14): each primary's `defaultThinkingLevel`,
 Pi's global `defaultThinkingLevel` (cloud models start at `max` too; Home Manager copies
@@ -263,7 +265,7 @@ Switch the primary with `scripts/inference/switch-primary.sh` (from any machine;
 
 ```bash
 scripts/inference/switch-primary.sh            # toggle stock <-> uncensored on the same engine: GLM <-> uncensored, deepseek-1214 <-> warmind (none for deepseek on Flare)
-scripts/inference/switch-primary.sh glm        # or uncensored / deepseek / deepseek-1214 / warmind: exactly that one
+scripts/inference/switch-primary.sh glm        # or uncensored / deepseek / deepseek-1214 / warmind / duo / duo-warmind: exactly that one
 scripts/inference/switch-primary.sh status
 ```
 
@@ -279,7 +281,7 @@ From inside Pi, `/switch` does the same and moves the session along
 
 ```text
 /switch                 toggle, like the script with no argument
-/switch glm             or uncensored / deepseek / deepseek-1214 / warmind
+/switch glm             or uncensored / deepseek / deepseek-1214 / warmind / duo / duo-warmind
 /switch status          what serves now, what toggle would do, and whether ARTEX matches
 ```
 
@@ -312,6 +314,7 @@ ARTEX runs at once, all through ARTEX's HTTP API, hot-applied, no restart:
   |---|---|---|---|
   | `glm`, `uncensored` (Hyperflare) | 8 | 3 | 2 |
   | `deepseek` (Flare, 1214 TrellisMX) | 8 | 3 | 2 |
+  | `duo`, `duo-warmind` (Flare, one DUO container) | 8 | 3 | 2 |
   | `deepseek-1214`, `warmind` (ds4-native) | 4 | 3 | 1 |
 
   ARTEX reads the worker count when a task starts, so running tasks keep theirs.
