@@ -19,7 +19,7 @@ ids, `:8002` proxy, Pi and ARTEX entries), which never named a bit width, so no 
 |---|---|---|
 | Flare | 0.7.7 | **0.7.9** (the card's minimum; LIL's image + the upstream binary, as before) |
 | slots | 4 of 4 | **8 of 16** |
-| KV tokens | 2.45M (measured, C=4) | 4.49M (card, C=16) |
+| KV tokens | 2.45M (measured, C=4) | **5,155,328** (measured, 8 slots; card: 4.49M at C=16) |
 | vision | not offered | offered in Pi's catalog on both models |
 | package | 156 files, 376.75 GiB | 100 files, 374.87 GiB, one deployment (`gb202-tp2-dcp2`) |
 
@@ -63,10 +63,29 @@ and none to core v4's, which `deepseek` serves (KLD 0.133 against 0.1006, LIL's 
 replace `deepseek`, and beside it would be a third container for a WARMIND that `duo-warmind` already
 serves from newer weights (operator's choice: skipped). Look again if jcartu re-exports it on core v4.
 
-### Verify
+### Verify (2026-12-25, all passed)
 
-Steering, temperature 0: :8000 with no parameter ≡ `steering_scale: 0.0`; :8002 ≡ :8000 with 1.0; an image
-through both ports; KV tokens in the boot receipt; decode at C=1 and C=8. Results: *pending the first boot*.
+- **Boot:** 43 s from the switch to promoted; 92.16 GiB loaded a GPU, 5,155,328 KV tokens, 610 shared
+  snapshot slots. All 100 files hashed first (`--wait`).
+- **Steering**, on the first token's top-5 logprobs, one request at a time, three prompts: :8000 with no
+  parameter = `steering_scale: 0.0`, :8002 = :8000 at 1.0, and :8002 with an explicit 0.0 = stock, each with
+  a difference of 0.0000; 1.0 differs from stock on all three. Compare logprobs sequentially, not whole
+  answers in parallel: at temperature 0 batching alone changes the text (2.65 failed that comparison too).
+- **Vision:** a two-colour test image was read correctly on both ports.
+- **Speed**, same probe on both builds (1,200-token essays, half of them on :8002, prefill included):
+
+| aggregate tok/s | C=1 | C=4 | C=8 |
+|---|---|---|---|
+| 2.65 v2.1 (4 slots) | 196 | 361 | 370 |
+| v4.0 (8 slots) | 207 | 452 | **667** |
+
+Not measured: a task bench against `deepseek`, and decode at long context.
+
+### Applied without the pending nixpkgs bump
+
+`main` also carries NixOS 27.05 (flake.lock 4921d142: kernel 6.18.68, NVIDIA 595 -> 620). A plain `switch` to
+that leaves new NVIDIA userspace on the old kernel module until a reboot, so this change was applied from
+`main` with desktop's previous flake.lock. Take the bump with `./system-apply.sh --boot` and a reboot.
 
 ## What it is (2.65 v2.1)
 
