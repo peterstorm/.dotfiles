@@ -54,6 +54,15 @@ deleted, the way back is `switch-ds41-1214-duo.sh start` from a checkout with th
    emergency shell at boot (PR #81);
 3. `zfs destroy` `warmind-1214-duo` (the clone), then `trellismx-1214-265` with its snapshot (the origin).
 
+### Not taken: jcartu's 2.35 bpw DUO (checked 2026-12-25)
+
+[`jcartu/WARMIND-1214-TrellisMX-2.35bpw-DUO-FLARE-gb202`](https://huggingface.co/jcartu/WARMIND-1214-TrellisMX-2.35bpw-DUO-FLARE-gb202)
+@ `0637088a` (Flare 0.7.5) would give `deepseek` a WARMIND side, but on the weights before Local
+Inference Lab's QAD release: of the files QAD changed, 17 (6.55 GiB) are byte-identical to core v3's
+and none to core v4's, which `deepseek` serves (KLD 0.133 against 0.1006, LIL's card). So it must not
+replace `deepseek`, and beside it would be a third container for a WARMIND that `duo-warmind` already
+serves from newer weights (operator's choice: skipped). Look again if jcartu re-exports it on core v4.
+
 ### Verify
 
 Steering, temperature 0: :8000 with no parameter ≡ `steering_scale: 0.0`; :8002 ≡ :8000 with 1.0; an image

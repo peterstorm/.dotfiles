@@ -72,7 +72,7 @@ for rank in 0 1; do
   [ "$(grep -Ec " weights/tp2/rank-$rank/(layer-[0-9]{3}|misc)\.safetensors$" "$MANIFEST")" = 41 ] || fail "manifest lacks some of rank $rank's 40 layers and misc"
 done
 # The Engram tables are the 2.35 package's, byte for byte: what let them be cloned, not downloaded.
-engram_hashes() { grep -E '/engram-[^/]*-?(weights|scales)\.safetensors$' "$1" | cut -d' ' -f1,2 | sort; }
+engram_hashes() { grep -E '/engram-[^/]*(weights|scales)\.safetensors$' "$1" | cut -d' ' -f1,2 | sort; }
 [ "$(engram_hashes "$MANIFEST" | wc -l)" = 8 ] || fail "manifest lacks the 8 Engram table files"
 [ "$(engram_hashes "$MANIFEST")" = "$(engram_hashes "$ROOT/scripts/inference/deepseek/ds41-1214-trellismx/package.manifest")" ] \
   || fail "the Engram tables differ from the 1214 TrellisMX package's"
