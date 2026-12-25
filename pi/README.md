@@ -776,7 +776,7 @@ shown the same way. Three limits:
 
 - Only a subagent whose `tools` are all `read`, `grep`, `find` or `ls` runs there, and two of Loom's
   verifiers. Any other goes to the next backend, or is refused with the reason.
-- Loom runs them (its ADR-0181), so its package must be loaded in the session.
+- Loom runs them (its ADR-0183), so its package must be loaded in the session.
 - Once subagents find 80% of your Claude week used, `claude` counts as out until the week resets, so the
   rest is yours. For another share, set `PI_CLAUDE_WEEKLY_SHARE` (1 to 100) before you start Pi. If
   `claude` is already out because of the share, also run `/backends reset`.
@@ -802,7 +802,7 @@ usage limit without one, 5 for a refused login, 1 or 2 for the rest). Pi has ret
 is over the backend is tried again; if it still fails, that costs one failed launch. A `subagent` call that
 is already running keeps the outages it met itself, also after `/backends reset`.
 
-Loom decides the same routes with its own resolver (its ADR-0180 and ADR-0181), from the same file and the same
+Loom decides the same routes with its own resolver (its ADR-0180 and ADR-0183), from the same file and the same
 session choice. `model-routing/routing-contract.json` holds the cases both must pass: change it in
 both repositories together.
 
