@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { parseModelRoutingPolicy } from "../model-routing/policy";
 import { runSingleAgent, type SingleResult } from "./index";
 import { parentBinding } from "./model-routing";
+import type { OutageBook } from "../model-routing/backends";
+import type { BackendOutage } from "../model-routing/policy";
 import type { AgentConfig } from "./agents";
 import {
 	advertiseSubagentLaunchPort,
@@ -126,6 +128,11 @@ process.stdin.on("data", (chunk) => {
       }
       send({ id: command.id, type: "response", command: command.type, success: true });
       const finish = () => {
+        if (behavior === "provider-down") {
+          send({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "Connection error.: connect ECONNREFUSED 192.0.2.1:8000" } });
+          send({ type: "agent_settled" });
+          return;
+        }
         send({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "rpc:" + command.message }], provider: selected.provider, model: selected.id, usage: { input: 2, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 5, cost: { total: 0 } }, stopReason: "stop" } });
         send({ type: "tool_result_end", message: { role: "toolResult", toolCallId: "emission", toolName: "loom_emit", content: [{ type: "text", text: "emitted" }], isError: false, timestamp: Date.now() } });
         send({ type: "agent_settled" });
@@ -830,13 +837,13 @@ describe("subagent execution shell", () => {
 				const task = emissionTask(slot, behavior);
 				const result = await runSingleAgent(
 					dir, [agent], agent.name, task, undefined, undefined, undefined, undefined,
-					details, snapshot(), launchPort(() => admitted(directive(behavior)), 50)(slot),
+					details, snapshot(), launchPort(() => admitted(directive(behavior)), 1_000)(slot),
 				);
 				expect(result.exitCode).toBe(1);
 				expect(result.launchOutcome).toBeUndefined();
 				expect(loggedCommands(logPath).some((command) => command.message === task)).toBe(true);
 				if (behavior === "task-refuse") expect(result.errorMessage).toContain("task refused");
-				else expect(result.errorMessage).toContain("Task prompt timed out after 50ms");
+				else expect(result.errorMessage).toContain("Task prompt timed out after 1000ms");
 			});
 		});
 	}
@@ -907,6 +914,41 @@ describe("subagent execution shell", () => {
 				expect(result.launchOutcome).toBeUndefined();
 			}
 			expect(readLog(logPath)).toEqual([]);
+		});
+	});
+
+	it("starts an emission task once, on the route Loom admitted, whatever outages are known", async () => {
+		const parsed = parseModelRoutingPolicy({
+			schemaVersion: 1,
+			defaultClass: "cloud",
+			modelClasses: { local: ["desktop-vllm/*"] },
+			targets: { other: { model: "openai-codex/gpt", thinkingLevel: "high" }, list: { firstAvailable: ["parent", "other"] } },
+			rules: [{ id: "local", when: { parentClass: "local" }, use: { kind: "named", target: "list" } }],
+		});
+		if (!parsed.ok) throw new Error(parsed.error.join("\n"));
+		const routing = {
+			...snapshot(),
+			policy: parsed.value,
+			backends: { logins: { "desktop-vllm": true, "openai-codex": true }, outages: {}, session: { first: null, off: [] } },
+		};
+		await usingFakePi("provider-down", async ({ dir, logPath }) => {
+			// An outage another task of the call met must not move this one off the route it was issued for.
+			const known = new Map<string, BackendOutage>([["desktop-vllm", { reason: "unreachable", until: Date.now() + 60_000 }]]);
+			const recorded: string[] = [];
+			const outages: OutageBook = {
+				current: () => Object.fromEntries(known),
+				record: (provider, outage) => { recorded.push(provider); known.set(provider, outage); },
+				clear: () => known.clear(),
+			};
+			const slot = { kind: "single", index: 0 } as const;
+			const result = await runSingleAgent(
+				dir, [agent], agent.name, emissionTask(slot), undefined, undefined, undefined, undefined, details, routing,
+				{ ...launchPort(() => admitted(directive("once")), 2_000)(slot), outages },
+			);
+			expect(readLog(logPath).filter((record) => record.kind === "spawn")).toHaveLength(1);
+			expect(result.routing?.backend?.entry).toBe("parent");
+			expect(result.errorMessage).toContain("ECONNREFUSED");
+			expect(recorded).toEqual(["desktop-vllm"]);
 		});
 	});
 

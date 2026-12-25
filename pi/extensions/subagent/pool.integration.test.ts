@@ -382,6 +382,15 @@ describe("subagent pool", () => {
 		});
 	}, 20_000);
 
+	it("never retries a task with a one-time write grant: a second child could edit nothing", async () => {
+		await withFixture({}, async (fixture) => {
+			const task = `flaky sleep=5\n\n<!-- LOOM_PI_WRITE_GRANT:${"a".repeat(64)} -->`;
+			const result = await host().execute("call-grant", taskParams([task], { maxAttempts: 3 }), undefined, undefined, context(fixture.projectDir));
+			expect(result.details?.results[0]?.exitCode).not.toBe(0);
+			expect(readLog(fixture.logPath).filter((record) => record.kind === "spawn")).toHaveLength(1);
+		});
+	});
+
 	it("never retries a Loom emission task: the descriptor makes it single-use (I5)", async () => {
 		await withFixture({}, async (fixture) => {
 			const { execute } = host();

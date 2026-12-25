@@ -1,0 +1,330 @@
+/**
+ * Fallback through the registered `subagent` tool: a real model listing over HTTP, a fake Pi child
+ * that fails or answers by the model it was started with, and the outage file on disk.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import subagentExtension, { type SubagentDetails } from "./index";
+
+const LOCAL = "desktop-vllm/glm";
+const PARENT = "openai-codex/gpt";
+const GEMINI = "agy/gemini-helium";
+const UNREACHABLE = { error: "Connection error.: connect ECONNREFUSED 192.0.2.1:8000" };
+const QUOTA = { error: "You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min." };
+
+/** What the child does on each model: fail with `error`, after calling `tools` or once the file `waitsFor` is there, or answer with the model's name. */
+type Behavior = Readonly<Record<string, Readonly<{ error?: string; stderr?: string; tools?: readonly string[]; waitsFor?: string }>>>;
+
+const FAKE_PI = `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const model = args[args.indexOf("--model") + 1];
+fs.appendFileSync(process.env.FAKE_PI_LOG, model + "\\n");
+const { error, stderr, tools = [], waitsFor } = JSON.parse(process.env.FAKE_PI_BEHAVIOR)[model] ?? {};
+while (waitsFor && !fs.existsSync(waitsFor)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+if (stderr) { process.stderr.write(stderr); process.exit(1); }
+const usage = { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 11, cost: { total: 0 } };
+const send = (message) => process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", usage, ...message } }) + "\\n");
+if (tools.length > 0) send({ content: tools.map((name) => ({ type: "toolCall", id: name, name, arguments: {} })), stopReason: "toolUse" });
+if (error) send({ content: [], stopReason: "error", errorMessage: error });
+else send({ content: [{ type: "text", text: "answered by " + model }], stopReason: "stop" });
+`;
+
+type Tool = Readonly<{
+	execute: (id: string, params: unknown, signal: AbortSignal | undefined, onUpdate: undefined, ctx: unknown) => Promise<AgentToolResult<SubagentDetails>>;
+	renderResult: (result: unknown, options: { expanded: boolean }, theme: unknown, context: unknown) => { render: (width: number) => string[] };
+}>;
+
+const ENV = ["PI_CODING_AGENT_DIR", "FAKE_PI_LOG", "FAKE_PI_BEHAVIOR", "PI_BACKENDS_SESSION"] as const;
+const execPath = process.execPath;
+const savedEnv = new Map(ENV.map((key) => [key, process.env[key]]));
+
+let root: string;
+let server: ReturnType<typeof Bun.serve>;
+let serves: string | null;
+let logins: Record<string, boolean>;
+
+beforeEach(() => {
+	root = mkdtempSync(join(tmpdir(), "subagent-fallback-"));
+	serves = "glm";
+	logins = { "openai-codex": true, agy: true };
+	server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (serves === null ? new Response("down", { status: 503 }) : Response.json({ data: [{ id: serves }] })) });
+	mkdirSync(join(root, ".pi", "agents"), { recursive: true });
+	writeFileSync(join(root, ".pi", "agents", "fixture.md"), "---\nname: fixture\ndescription: fallback fixture\n---\nDo the task.\n");
+	writeFileSync(join(root, "model-routing.json"), JSON.stringify({
+		schemaVersion: 1,
+		defaultClass: "cloud",
+		modelClasses: { local: ["desktop-vllm/*"] },
+		targets: {
+			local: { served: "desktop-vllm", thinkingLevel: "max" },
+			gemini: { model: GEMINI, thinkingLevel: "high" },
+			list: { firstAvailable: ["local", "parent", "gemini"] },
+		},
+		rules: [{ id: "cloud", when: { parentClass: "cloud" }, use: { kind: "named", target: "list" } }],
+	}));
+	const child = join(root, "fake-pi");
+	writeFileSync(child, FAKE_PI);
+	chmodSync(child, 0o755);
+	Object.defineProperty(process, "execPath", { value: child, configurable: true });
+	process.env.PI_CODING_AGENT_DIR = root;
+	process.env.FAKE_PI_LOG = join(root, "log");
+	delete process.env.PI_BACKENDS_SESSION;
+});
+
+afterEach(async () => {
+	Object.defineProperty(process, "execPath", { value: execPath, configurable: true });
+	for (const [key, value] of savedEnv) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	await server.stop(true);
+	rmSync(root, { recursive: true, force: true });
+});
+
+function host() {
+	let tool: Tool | undefined;
+	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+	const notices: string[] = [];
+	let status: string | undefined;
+	subagentExtension({
+		events: { emit: () => {}, on: () => () => {} },
+		registerTool: (registered: unknown) => { tool = registered as Tool; },
+		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, command),
+		sendMessage: () => {},
+		on: () => {},
+	} as unknown as ExtensionAPI);
+	if (tool === undefined) throw new Error("the subagent tool was not registered");
+	const registered = tool;
+	const ctx = {
+		cwd: root,
+		hasUI: true,
+		ui: {
+			notify: (text: string) => notices.push(text),
+			setStatus: (_key: string, text: string | undefined) => { status = text; },
+			confirm: async () => true,
+		},
+		model: { provider: "openai-codex", id: "gpt" },
+		thinkingLevel: "high",
+		modelRegistry: {
+			getAll: () => [{ provider: "desktop-vllm", baseUrl: `http://127.0.0.1:${server.port}/v1` }],
+			find: () => ({}),
+			getApiKeyForProvider: async () => "k",
+			getProviderAuthStatus: (provider: string) => (logins[provider] ? { configured: true, source: "stored" } : { configured: false }),
+		},
+		sessionManager: { getSessionId: () => "session" },
+	};
+	const run = (params: Record<string, unknown>, behavior: Behavior = {}) => {
+		process.env.FAKE_PI_BEHAVIOR = JSON.stringify(behavior);
+		return registered.execute("call", { agentScope: "project", confirmProjectAgents: false, ...params }, undefined, undefined, ctx);
+	};
+	return {
+		run,
+		one: async (behavior: Behavior = {}) => {
+			const result = await run({ agent: "fixture", task: "look" }, behavior);
+			const [only] = result.details.results;
+			if (only === undefined) throw new Error("no result");
+			return only;
+		},
+		backends: async (args: string) => { await commands.get("backends")?.handler(args, ctx); return notices.at(-1); },
+		rendered: (result: unknown, expanded = false) =>
+			registered.renderResult(result, { expanded }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}).render(400).join("\n"),
+		notices,
+		status: () => status,
+	};
+}
+
+const launched = (): string[] => (existsSync(join(root, "log")) ? readFileSync(join(root, "log"), "utf8").trim().split("\n") : []);
+const outageFile = (): string => join(root, "cache", "backend-outages.json");
+const answer = (result: { messages: readonly unknown[] }): string => JSON.stringify(result.messages.at(-1));
+
+describe("a subagent on a firstAvailable route", () => {
+	it("runs on the first backend, quietly, while it works", async () => {
+		const pi = host();
+		const result = await pi.one();
+		expect(launched()).toEqual([LOCAL]);
+		expect(result.routing?.backend).toEqual({ entry: "local", skipped: [] });
+		expect([pi.notices, pi.status()]).toEqual([[], undefined]);
+	});
+
+	it("goes straight to the parent's model when the local server is down, and says so once", async () => {
+		serves = null;
+		const pi = host();
+		expect(answer(await pi.one())).toContain(`answered by ${PARENT}`);
+		await pi.one();
+		expect(launched()).toEqual([PARENT, PARENT]);
+		expect(pi.notices).toHaveLength(1);
+		expect(pi.notices[0]).toMatch(/^Backend local is unavailable: .*503.* Subagents use parent\.$/);
+		expect(pi.status()).toMatch(/^subagents: parent \(local: /);
+		serves = "glm";
+		await pi.one();
+		expect(pi.notices[1]).toBe("Backend local is available again. Subagents use local.");
+		expect(pi.status()).toBeUndefined();
+	});
+
+	it("runs the task again on the next backend when one fails under it, down the whole list", async () => {
+		const pi = host();
+		const result = await pi.one({ [LOCAL]: { ...UNREACHABLE, tools: ["read"] }, [PARENT]: QUOTA });
+		expect(launched()).toEqual([LOCAL, PARENT, GEMINI]);
+		expect(result.exitCode).toBe(0);
+		expect(result.errorMessage).toBeUndefined();
+		expect(result.routing?.backend?.entry).toBe("gemini");
+		expect(result.routing?.backend?.skipped.map(({ entry }) => entry)).toEqual(["local", "parent"]);
+		// The failed attempts' tokens were spent, so they are counted: two on local, one each on the others.
+		expect(result.usage).toMatchObject({ turns: 4, input: 40 });
+	});
+
+	it("shares what is out with other sessions, each for as long as it lasts", async () => {
+		await host().one({ [LOCAL]: UNREACHABLE, [PARENT]: QUOTA });
+		const { outages } = JSON.parse(readFileSync(outageFile(), "utf8"));
+		expect(Object.keys(outages).sort()).toEqual(["desktop-vllm", "openai-codex"]);
+		expect(outages["openai-codex"].until - Date.now()).toBeGreaterThan(41 * 60_000);
+		expect(outages["desktop-vllm"].until - Date.now()).toBeLessThanOrEqual(60_000);
+		await host().one();
+		expect(launched().slice(3)).toEqual([GEMINI]);
+	});
+
+	it("keeps the next call off a server that lists its model and cannot run it", async () => {
+		const pi = host();
+		const broken = { [LOCAL]: { error: "500 EngineCore encountered an issue", tools: ["bash"] } };
+		expect((await pi.one(broken)).stopReason).toBe("error");
+		expect((await pi.one(broken)).exitCode).toBe(0);
+		expect(launched()).toEqual([LOCAL, PARENT]);
+	});
+
+	it("reads a refused login from a child that never started", async () => {
+		serves = null;
+		const result = await host().one({ [PARENT]: { stderr: "No API key found for openai-codex.\n" } });
+		expect(launched()).toEqual([PARENT, GEMINI]);
+		expect(result.exitCode).toBe(0);
+	});
+
+	it.each([
+		["the child may have changed something", { [LOCAL]: { ...UNREACHABLE, tools: ["bash"] } }],
+		["the failure is the task's", { [LOCAL]: { error: "400 maximum context length exceeded" } }],
+	])("never runs a task twice when %s", async (_label, behavior) => {
+		const result = await host().one(behavior);
+		expect(launched()).toEqual([LOCAL]);
+		expect(result.stopReason).toBe("error");
+	});
+
+	it("gives a task with a one-time write grant to one child only, and the next one to a backend that works", async () => {
+		const pi = host();
+		const issued = () => pi.run({ agent: "fixture", task: `Implement it.\n\n<!-- LOOM_PI_WRITE_GRANT:${"a".repeat(64)} -->` }, { [LOCAL]: UNREACHABLE });
+		expect((await issued()).isError).toBe(true);
+		expect(launched()).toEqual([LOCAL]);
+		expect((await issued()).details.results[0]?.exitCode).toBe(0);
+		expect(launched()).toEqual([LOCAL, PARENT]);
+	});
+
+	it("gives a one-time write grant to the next backend when no child began, so nothing spent it", async () => {
+		serves = null;
+		const task = `Implement it.\n\n<!-- LOOM_PI_WRITE_GRANT:${"a".repeat(64)} -->`;
+		const result = await host().run({ agent: "fixture", task }, { [PARENT]: { stderr: "No API key found for openai-codex.\n" } });
+		expect(launched()).toEqual([PARENT, GEMINI]);
+		expect(result.details.results[0]?.exitCode).toBe(0);
+	});
+
+	it("tells the caller of a parallel call why a task failed", async () => {
+		const step = { agent: "fixture", task: "look" };
+		const { content } = await host().run({ tasks: [step, step] }, { [LOCAL]: { error: "400 no such tool" } });
+		expect(JSON.stringify(content).match(/failed\\n\\n400 no such tool/g)).toHaveLength(2);
+	});
+
+	it("does not call a server back that a later call saw go down", async () => {
+		const pi = host();
+		await pi.backends("use parent");
+		const slow = pi.run({ agent: "fixture", task: "look" }, { [PARENT]: { ...QUOTA, waitsFor: join(root, "go") } });
+		while (launched().length === 0) await Bun.sleep(5);
+		serves = null;
+		await pi.one();
+		writeFileSync(join(root, "go"), "");
+		await slow;
+		expect(pi.notices.slice(1).map((notice) => notice.split(":")[0])).toEqual(["Backend local is unavailable", "Backend parent is unavailable"]);
+		expect(pi.status()).toMatch(/^subagents: gemini /);
+	});
+
+	it("keeps the provider's error and names every reason when no backend is left", async () => {
+		const result = await host().one({ [LOCAL]: UNREACHABLE, [PARENT]: QUOTA, [GEMINI]: UNREACHABLE });
+		expect(launched()).toEqual([LOCAL, PARENT, GEMINI]);
+		expect(result.errorMessage).toBe(UNREACHABLE.error);
+		expect(result.stderr).toMatch(/no backend is available: local: unreachable.*; parent: usage limit reached.*; gemini: unreachable/);
+	});
+
+	it("tries each backend once for a task, also when attempts outlast the outages", async () => {
+		const now = Date.now;
+		// Every launch takes an hour, so each outage has ended by the time the next backend fails.
+		Date.now = () => now() + launched().length * 3_600_000;
+		try {
+			await host().one({ [LOCAL]: UNREACHABLE, [PARENT]: UNREACHABLE, [GEMINI]: UNREACHABLE });
+		} finally {
+			Date.now = now;
+		}
+		expect(launched()).toEqual([LOCAL, PARENT, GEMINI]);
+	});
+
+	it("returns to a backend whose outage ended while the call was running", async () => {
+		mkdirSync(join(root, "cache"));
+		const until = Date.now() + 60_000;
+		writeFileSync(outageFile(), JSON.stringify({ schemaVersion: 1, outages: { "desktop-vllm": { reason: "unreachable", until } } }));
+		const now = Date.now;
+		Date.now = () => now() + launched().length * 3_600_000;
+		try {
+			const step = { agent: "fixture", task: "look" };
+			await host().run({ chain: [step, step] });
+		} finally {
+			Date.now = now;
+		}
+		expect(launched()).toEqual([PARENT, LOCAL]);
+	});
+
+	it("spares the later steps of a chain, and later pooled tasks, a backend that failed", async () => {
+		const step = { agent: "fixture", task: "look" };
+		await host().run({ chain: [step, step] }, { [LOCAL]: UNREACHABLE });
+		expect(launched()).toEqual([LOCAL, PARENT, PARENT]);
+	});
+
+	it("falls back for each parallel task and shows it on each row", async () => {
+		const pi = host();
+		const step = { agent: "fixture", task: "look" };
+		for (const pool of [undefined, true]) {
+			const result = await pi.run({ tasks: [step, step], ...(pool ? { pool } : {}) }, { [LOCAL]: UNREACHABLE });
+			expect(result.details.results.map((each) => each.routing?.backend?.entry)).toEqual(["parent", "parent"]);
+			for (const expanded of [false, true]) {
+				expect(pi.rendered(result, expanded).match(/↪ parent \(local: unreachable, back \d\d:\d\d\)/g)).toHaveLength(2);
+			}
+		}
+	});
+});
+
+describe("/backends", () => {
+	it("changes which backend subagents get, for this session only, until reset", async () => {
+		const pi = host();
+		expect(await pi.backends("use gemini")).toStartWith("Subagents use gemini.");
+		await pi.one();
+		expect(await pi.backends("off gemini")).toStartWith("Subagents use local.");
+		await pi.backends("off local");
+		await pi.one();
+		expect(launched()).toEqual([GEMINI, PARENT]);
+		expect(pi.status()).toBe("subagents: parent (local: switched off for this session)");
+		expect(await pi.backends("reset")).not.toContain("reset undoes it");
+		expect(process.env.PI_BACKENDS_SESSION).toBeUndefined();
+		expect(pi.status()).toBeUndefined();
+	});
+
+	it("reset also forgets recorded outages", async () => {
+		serves = null;
+		const pi = host();
+		await pi.one({ [PARENT]: QUOTA });
+		expect(await pi.backends("")).toMatch(/✗ parent +usage limit reached, back /);
+		expect(await pi.backends("reset")).toContain(`● parent  ${PARENT}:high`);
+	});
+
+	it("refuses an unknown name and changes nothing", async () => {
+		expect(await host().backends("use nothing")).toStartWith("No backend 'nothing'.");
+		expect(process.env.PI_BACKENDS_SESSION).toBeUndefined();
+	});
+});

@@ -1,0 +1,184 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	callOutageBook,
+	classifyOutage,
+	fileOutageBook,
+	observeBackends,
+	parseOutages,
+	parseSessionBackends,
+	serializeOutages,
+	type OutageBook,
+} from "./backends";
+import { NO_SESSION_BACKENDS, outageEnd } from "./policy";
+
+const NOW = 1_000_000;
+const MINUTE = 60_000;
+
+describe("classifyOutage", () => {
+	it.each([
+		["429 quota exceeded", "usage limit reached", 15],
+		["You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.", "usage limit reached", 42],
+		["Error: 429 Too Many Requests", "rate limited", 2],
+		["Connection error.: connect EHOSTUNREACH 192.0.2.1:8000", "unreachable", 1],
+		["Connection error.: connect ECONNREFUSED 192.0.2.1:8000", "unreachable", 1],
+		["Request timed out.: Connect Timeout Error (UND_ERR_CONNECT_TIMEOUT)", "unreachable", 1],
+		["terminated: read ETIMEDOUT", "unreachable", 1],
+		["terminated: other side closed", "unreachable", 1],
+		["getaddrinfo ENOTFOUND api.example.test", "unreachable", 1],
+		["No API key found for \"openai-codex\"", "login refused", 5],
+		["401 Unauthorized", "login refused", 5],
+		["529 overloaded_error", "server unavailable", 1],
+		["500 EngineCore encountered an issue", "server unavailable", 1],
+		["Mistral API error (503): upstream", "server unavailable", 1],
+		['{"error":{"code":503,"message":"try later","status":"UNAVAILABLE"}}', "server unavailable", 1],
+		["OAuth refresh failed for openai-codex", "login refused", 5],
+		['Authentication failed for "openai-codex". Credentials may have expired or network is unavailable.', "login refused", 5],
+		['403 {"error":{"message":"OAuth token has been revoked"}}', "login refused", 5],
+		['400 {"error":{"message":"Your credit balance is too low to access the Anthropic API."}}', "usage limit reached", 15],
+		["402 Payment Required", "usage limit reached", 15],
+		["Monthly Google AI Ultra allowance reached", "usage limit reached", 15],
+		["Codex SSE response headers timed out after 20000ms", "unreachable", 1],
+		["WebSocket closed 1006 before response.completed", "unreachable", 1],
+		["terminated", "unreachable", 1],
+		["Connection closed.", "unreachable", 1],
+		["write EPIPE", "unreachable", 1],
+		["getaddrinfo EAI_AGAIN chatgpt.com", "unreachable", 1],
+	])("reads %s as an outage", (message, reason, minutes) => {
+		expect(classifyOutage(message, false, NOW)).toEqual({ reason, until: NOW + minutes * MINUTE });
+	});
+
+	it.each([
+		"Operation aborted",
+		"github-copilot API error (400)",
+		"This model's maximum context length is 50300 tokens",
+		"Output token limit reached",
+		"The response was filtered",
+		"400 Invalid 'input[401].content': string too long",
+		"400 the prompt quotes: rate limit, connection error, usage limit reached, 503 Service Unavailable",
+		"404 model not found; see the billing page",
+		"403 this region is not supported",
+		"413 request of 429 images is too large",
+		"Expected 502 tokens and got 504",
+		"",
+	])("leaves %p as the task's own failure", (message) => {
+		expect(classifyOutage(message, false, NOW)).toBeUndefined();
+	});
+
+	it("takes Pi's word for an error that names no status, and the status over Pi's word", () => {
+		expect(classifyOutage("The provider ended the response before it was complete.", true, NOW)?.reason).toBe("server unavailable");
+		expect(classifyOutage("400 your text says: server error, rate limit", true, NOW)).toBeUndefined();
+	});
+
+	it("bounds a stated reset time", () => {
+		expect(classifyOutage("usage limit. Try again in 0 min", false, NOW)?.until).toBe(NOW + MINUTE);
+		expect(classifyOutage("usage limit. Try again in 99999999 min", false, NOW)?.until).toBe(NOW + 8 * 24 * 60 * MINUTE);
+	});
+});
+
+describe("the outage file and the session's choice", () => {
+	it("reads back exactly what it writes, without the outages that have ended", () => {
+		const text = serializeOutages({ a: { reason: "x", until: NOW + 1 }, b: { reason: "y", until: NOW } });
+		expect(parseOutages(text, NOW)).toEqual({ a: { reason: "x", until: NOW + 1 } });
+	});
+
+	it.each([undefined, "", "{", "[]", '{"schemaVersion":2,"outages":{}}', '{"schemaVersion":1,"outages":{"a":{"reason":"x"}}}', '{"schemaVersion":1,"outages":{"a":{"reason":"x","until":1e300}}}'])(
+		"knows no outage from %p", (raw) => { expect(parseOutages(raw, NOW)).toEqual({}); });
+
+	it("does not believe an end further off than any quota window, and keeps the entries beside it", () => {
+		const DAY = 24 * 60 * MINUTE;
+		const [good, week] = [{ reason: "x", until: NOW + 1 }, { reason: "y", until: NOW + 7 * DAY }];
+		const text = JSON.stringify({ schemaVersion: 1, outages: { far: { reason: "x", until: NOW + 9 * DAY }, bad: { reason: "x" }, "": good, good, week } });
+		expect(parseOutages(text, NOW)).toEqual({ good, week });
+	});
+
+	it("reads a choice, and anything else as none", () => {
+		expect(parseSessionBackends('{"first":"parent","off":["local"]}')).toEqual({ first: "parent", off: ["local"] });
+		for (const raw of [undefined, "", "parent", '{"first":"a"}', '{"first":null,"off":[1]}', '{"first":null,"off":[],"x":1}']) {
+			expect(parseSessionBackends(raw)).toEqual(NO_SESSION_BACKENDS);
+		}
+	});
+});
+
+it("tells when an outage ends in local time, with the date once that is a day away", () => {
+	const noon = new Date(2026, 11, 25, 12, 0).getTime();
+	expect(outageEnd(new Date(2026, 11, 25, 14, 5).getTime(), noon)).toBe("14:05");
+	expect(outageEnd(new Date(2026, 11, 28, 9, 30).getTime(), noon)).toBe("2026-12-28 09:30");
+});
+
+describe("the outage books", () => {
+	let dir: string;
+	beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "backend-outages-")); });
+	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+	const outage = { reason: "usage limit reached", until: NOW + MINUTE };
+
+	it("shares a recorded outage until it ends, keeps the others, and clears", () => {
+		let now = NOW;
+		const book = fileOutageBook(dir, () => now);
+		expect(book.current()).toEqual({});
+		book.record("a", outage);
+		book.record("b", { ...outage, until: NOW + 2 * MINUTE });
+		expect(Object.keys(fileOutageBook(dir, () => now).current())).toEqual(["a", "b"]);
+		expect(readdirSync(join(dir, "cache"))).toEqual(["backend-outages.json"]);
+		now = NOW + MINUTE;
+		expect(Object.keys(book.current())).toEqual(["b"]);
+		book.clear();
+		book.clear();
+		expect(book.current()).toEqual({});
+	});
+
+	it("replaces a file it cannot parse", () => {
+		mkdirSync(join(dir, "cache"));
+		writeFileSync(join(dir, "cache", "backend-outages.json"), "{");
+		const book = fileOutageBook(dir, () => NOW);
+		book.record("a", outage);
+		expect(book.current()).toEqual({ a: outage });
+	});
+
+	it("never cuts a long outage short with a later, shorter one", () => {
+		const long = { reason: "usage limit reached", until: NOW + 60 * MINUTE };
+		const shared = fileOutageBook(dir, () => NOW);
+		for (const book of [shared, callOutageBook(shared, () => NOW)]) {
+			book.record("a", long);
+			book.record("a", { reason: "rate limited", until: NOW + MINUTE });
+			expect(book.current()).toEqual({ a: long });
+		}
+	});
+
+	it("shares every outage a call meets", () => {
+		const shared = fileOutageBook(dir, () => NOW);
+		callOutageBook(shared, () => NOW).record("desktop-vllm", outage);
+		expect(shared.current()).toEqual({ "desktop-vllm": outage });
+	});
+
+	it("still holds an outage it could not share, until it ends", () => {
+		let now = NOW;
+		const broken: OutageBook = { current: () => ({}), record: () => { throw new Error("disk full"); }, clear: () => {} };
+		const call = callOutageBook(broken, () => now);
+		call.record("a", outage);
+		expect(call.current()).toEqual({ a: outage });
+		now = outage.until;
+		expect(call.current()).toEqual({});
+	});
+
+	it("proves a login only by one Pi saved", () => {
+		const sources: Record<string, { configured: boolean; source?: string }> = {
+			stored: { configured: true, source: "stored" },
+			unresolved: { configured: false, source: "stored" },
+			key: { configured: true, source: "models_json_key" },
+			command: { configured: true, source: "models_json_command" },
+			environment: { configured: true, source: "environment" },
+			none: { configured: false },
+		};
+		const loginsOf = (known: typeof sources) =>
+			observeBackends(Object.keys(known), { getProviderAuthStatus: (provider) => known[provider] }, dir, fileOutageBook(dir), {}).logins;
+		expect(loginsOf(sources)).toEqual({ stored: true, unresolved: true, key: true, command: true, environment: false, none: false });
+		// `pi --api-key` covers whatever is saved, and is not passed on to a child.
+		const covered = { saved: { configured: true, source: "runtime" }, unsaved: { configured: true, source: "runtime" } };
+		expect(loginsOf(covered)).toEqual({ saved: false, unsaved: false });
+		writeFileSync(join(dir, "auth.json"), '{"saved":{"type":"api_key","key":"k"}}');
+		expect(loginsOf(covered)).toEqual({ saved: true, unsaved: false });
+	});
+});
