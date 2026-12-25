@@ -102,20 +102,20 @@ let
     }) authoredCreativeProjectSkillNames
   );
 
-  # models.json holds exactly one machine-dependent value: the desktop-vllm
-  # baseUrl. Hosts that can route 192.168.0.0/24 — LAN clients, and WARP-enrolled
+  # models.json holds one machine-dependent value: desktop's address, in the
+  # baseUrl of each provider it serves (desktop-vllm :8000, desktop-warmind :8002). Hosts that can route 192.168.0.0/24 — LAN clients, and WARP-enrolled
   # devices via the tunnel's private network route — reach the workstation at its
   # own address. The work Mac can do neither: a full-tunnel corporate VPN claims
   # that prefix outright, and the account has no admin rights to install anything
-  # that would route around it. There the endpoint arrives on loopback, via the
-  # `vllm-forward` Access-authenticated tunnel from the darwin role.
+  # that would route around it. There the endpoints arrive on loopback, via
+  # `vllm-forward` from the darwin role (lib/vllm-forward.nix); pi/loopback-models.jq
+  # is the rewrite.
   #
   # Authentication is also host-specific. Darwin consumes the SOPS-managed
   # credential shipped by dotfiles directly; endpoint-specific files can be stale
   # after a server-side rotation and must never shadow that source of truth. Other
   # hosts retain the launcher-compatible resolution order from models.json.
   isLoopbackVllm = pkgs.stdenv.hostPlatform.isDarwin;
-  vllmBaseUrl = "http://localhost:8000/v1";
   vllmApiKeyCommand = "!cat \"$HOME/.config/sops-nix/secrets/vllm-api-key\"";
 
 in
@@ -133,8 +133,8 @@ in
   # see piAgents below.
   #
   # On a loopback-vLLM host models.json is generated rather than symlinked, so
-  # editing it there does need a rebuild. That is the price of the one rewritten
-  # field; every other host keeps the live symlink.
+  # editing it there does need a rebuild (`./hm-apply.sh`). That is the price of the
+  # rewritten address; every other host keeps the live symlink.
   home.activation.piSymlinks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     piAgentDir="${piAgentDir}"
     mkdir -p "$piAgentDir"
@@ -166,16 +166,15 @@ in
     done
     ${lib.optionalString isLoopbackVllm ''
 
-      # models.json with desktop-vllm rewritten to loopback (see comment above).
+      # models.json with desktop's providers rewritten to loopback (see comment above).
       # Replaces any inherited symlink from before this host became loopback.
       link="$piAgentDir/models.json"
       [ -L "$link" ] && rm "$link"
       ${pkgs.jq}/bin/jq \
-        --arg url "${vllmBaseUrl}" \
         --arg apiKey '${vllmApiKeyCommand}' \
-        '.providers."desktop-vllm" |= (.baseUrl = $url | .apiKey = $apiKey)' \
+        -f ${piDir + "/loopback-models.jq"} \
         "${piSrcDir}/models.json" > "$link.tmp" && mv "$link.tmp" "$link"
-      echo "pi: models.json generated with loopback endpoint and SOPS-managed authentication"
+      echo "pi: models.json generated with loopback endpoints and SOPS-managed authentication"
     ''}
   '';
 

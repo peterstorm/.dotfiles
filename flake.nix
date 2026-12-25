@@ -57,6 +57,7 @@
       in {
 
         checks.with-secrets = import ./tests/with-secrets.nix { inherit pkgs lib; };
+        checks.vllm-forward = import ./tests/vllm-forward.nix { inherit pkgs; };
         checks.asus-fan-control = import ./tests/asus-fan-control-check.nix { inherit pkgs; };
         checks.warmind-duo-proxy = import ./tests/warmind-duo-proxy-check.nix { inherit pkgs; };
         checks.router-state = import ./tests/router-state-check.nix { inherit pkgs; };

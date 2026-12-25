@@ -168,7 +168,7 @@ in
     # `cloudflared access ssh`, with that host's own token. The token comes from
     # sops and reaches cloudflared via TUNNEL_SERVICE_TOKEN_* so it never sits in
     # argv — ssh runs this as a child process, and command lines are visible to
-    # `ps` and to EDR on this machine. Same reasoning as vllm-forward below. A
+    # `ps` and to EDR on this machine. Same reasoning as lib/vllm-forward.nix. A
     # name outside sshHosts is refused, never defaulted to another host's token.
     cfAccessSshProxy = pkgs.writeShellScript "cf-access-ssh-proxy" ''
       set -euo pipefail
@@ -278,29 +278,10 @@ in
       # up, with no route, no interface and no privilege of its own.
       cloudflared
 
-      # Access-authenticated port forward to the vLLM inference API on
-      # `desktop`. Usage: `vllm-forward` (or `vllm-forward 9000` for a different
-      # local port), then point any OpenAI-compatible client at
-      # http://localhost:8000/v1 — no proxy awareness needed on the client side.
-      #
-      # The service token comes from sops rather than the shell environment so
-      # it is never in scrollback or shell history, and is handed to cloudflared
-      # through TUNNEL_SERVICE_TOKEN_* rather than --service-token-* so it does
-      # not sit in the process table for the life of the forward. Command-line
-      # arguments are world-readable via ps; on an EDR-monitored machine they are
-      # also collected telemetry. Same reasoning as the private env file in
-      # scripts/inference/deepseek/run-ds4-infernal-invocation-r18.sh.
-      (writeShellScriptBin "vllm-forward" ''
-        set -euo pipefail
-        port="''${1:-8000}"
-        source ${config.sops.templates."cf-access-env".path}
-        export TUNNEL_SERVICE_TOKEN_ID="$CF_ACCESS_CLIENT_ID"
-        export TUNNEL_SERVICE_TOKEN_SECRET="$CF_ACCESS_CLIENT_SECRET"
-        echo "vLLM -> http://localhost:$port/v1   (ctrl-c to stop)" >&2
-        exec ${cloudflared}/bin/cloudflared access tcp \
-          --hostname vllm-tcp.peterstorm.io \
-          --url "localhost:$port"
-      '')
+      # `vllm-forward` (or `vllm-forward 9000` for a different local port): desktop's
+      # primary at http://localhost:8000/v1 and WARMIND at http://localhost:8002/v1, for any
+      # OpenAI-compatible client. How each travels, and why: lib/vllm-forward.nix.
+      (import ../../../../lib/vllm-forward.nix { inherit pkgs; } config.sops.templates."cf-access-env".path)
 
     ];
 

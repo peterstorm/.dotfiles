@@ -56,7 +56,7 @@ contains "$HELPER" 'inference_install_private_dir "$INFERENCE_OPERATOR_HOME/.con
 contains "$DARWIN_ROLE" '(util.sops.userSecret "vllm-api-key" "inference-api.yaml" "vllm_api_key")'
 contains "$PI_ROLE" 'vllmApiKeyCommand = "!cat \"$HOME/.config/sops-nix/secrets/vllm-api-key\"";'
 contains "$PI_ROLE" '--arg apiKey'
-contains "$PI_ROLE" '.providers."desktop-vllm" |= (.baseUrl = $url | .apiKey = $apiKey)'
+contains "$PI_ROLE" '-f ${piDir + "/loopback-models.jq"}'
 grep -Eq '^vllm_api_key: ENC\[AES256_GCM,' "$DARWIN_INFERENCE_SECRET" \
   || fail "$DARWIN_INFERENCE_SECRET does not contain an encrypted API key"
 contains "$DARWIN_INFERENCE_SECRET" 'sops:'
@@ -69,14 +69,23 @@ fi
 
 generated_models="$sandbox/darwin-models.json"
 jq \
-  --arg url 'http://localhost:8000/v1' \
   --arg apiKey '!cat "$HOME/.config/sops-nix/secrets/vllm-api-key"' \
-  '.providers."desktop-vllm" |= (.baseUrl = $url | .apiKey = $apiKey)' \
+  -f "$ROOT/pi/loopback-models.jq" \
   "$ROOT/pi/models.json" >"$generated_models"
 jq -e '
-  .providers."desktop-vllm".baseUrl == "http://localhost:8000/v1"
-  and .providers."desktop-vllm".apiKey == "!cat \"$HOME/.config/sops-nix/secrets/vllm-api-key\""
-' "$generated_models" >/dev/null || fail "Darwin Pi generation did not select the SOPS credential"
+  [.providers."desktop-vllm", .providers."desktop-warmind"]
+  | map(.baseUrl) == ["http://localhost:8000/v1", "http://localhost:8002/v1"]
+    and all(.apiKey == "!cat \"$HOME/.config/sops-nix/secrets/vllm-api-key\"")
+' "$generated_models" >/dev/null || fail "Darwin Pi generation did not select loopback and the SOPS credential for both desktop providers"
+# The LAN is unreachable there: nothing may keep its address, and nothing else may change.
+if grep -Fq '192.168.0.' "$generated_models"; then fail "Darwin Pi generation left a LAN address in models.json"; fi
+jq -en --slurpfile a "$ROOT/pi/models.json" --slurpfile b "$generated_models" '
+  def rest: .providers |= map_values(del(.baseUrl, .apiKey)); ($a[0] | rest) == ($b[0] | rest)
+' >/dev/null || fail "Darwin Pi generation changed more than addresses and keys"
+# vllm-forward carries every port Pi was just pointed at.
+jq -r '.providers[].baseUrl // empty | capture("^http://localhost:(?<port>[0-9]+)/v1$").port' "$generated_models" | sort -u | while read -r port; do
+  [ "$port" = 8000 ] || [ "$port" = 8002 ] || fail "Pi on Darwin needs localhost:$port, which vllm-forward does not carry"
+done
 
 for launcher in "${LAUNCHERS[@]}"; do
   bash -n "$launcher"
