@@ -761,7 +761,7 @@ available one takes the launch. A backend is passed over when:
 
 - its server does not answer, or serves another model than the entry needs;
 - Pi has no saved login for its provider (`/login`, or a key in `models.json`; a key read from the
-  environment does not count);
+  environment, or given with `pi --api-key`, does not count);
 - it had an outage that has not ended yet;
 - you switched it off.
 
@@ -785,7 +785,9 @@ once when a backend goes down or comes back, and a result that fell back says so
 
 A choice lasts until Pi exits. Outages are shared by every session through
 `~/.pi/agent/cache/backend-outages.json`, each until the reset time the provider gave (15 minutes for a
-usage limit without one). A server that is asked for its model on every call is never written there.
+usage limit without one, 5 for a refused login, 1 or 2 for the rest). Pi has retried a request for about
+20 seconds before it reports such an error, so one dropped connection records nothing. When the time
+is over the backend is tried again; if it still fails, that costs one failed launch.
 
 Loom decides the same routes with its own resolver (its ADR-0180), from the same file and the same
 session choice. `model-routing/routing-contract.json` holds the cases both must pass: change it in

@@ -71,14 +71,13 @@ export async function buildRoutingSnapshot(
 	});
 }
 
-/** The snapshot with `outages` added to the ones it was taken with. */
+/** The snapshot with `outages` for the ones it was taken with, some of which may have ended since. */
 export function withOutages(
 	snapshot: SubagentRoutingSnapshot,
 	outages: Readonly<Record<string, BackendOutage>>,
 ): SubagentRoutingSnapshot {
 	if (snapshot.backends === undefined) return snapshot;
-	const backends = Object.freeze({ ...snapshot.backends, outages: Object.freeze({ ...snapshot.backends.outages, ...outages }) });
-	return Object.freeze({ ...snapshot, backends });
+	return Object.freeze({ ...snapshot, backends: Object.freeze({ ...snapshot.backends, outages }) });
 }
 
 export function parentBinding(

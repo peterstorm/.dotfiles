@@ -5,6 +5,7 @@ import { backendOutage, mayRunAgain } from "./failover";
 const said = (...content: unknown[]): Message => ({ role: "assistant", content }) as unknown as Message;
 const text = (value: string) => ({ type: "text", text: value });
 const call = (name: string) => ({ type: "toolCall", id: "1", name, arguments: {} });
+const answered = (toolName: string): Message => ({ role: "toolResult", toolCallId: "1", toolName, content: [] }) as unknown as Message;
 const end = { exitCode: 0, messages: [] as Message[], stderr: "" };
 const DOWN = "Connection error.: connect ECONNREFUSED 192.0.2.1:8000";
 
@@ -13,8 +14,21 @@ describe("backendOutage", () => {
 		expect(backendOutage({ ...end, stopReason: "error", errorMessage: DOWN }, 0)?.reason).toBe("unreachable");
 	});
 
+	it("reads an error Pi retries as an outage of the server", () => {
+		const errorMessage = "The provider ended the response before it was complete.";
+		const failed = { role: "assistant", content: [], stopReason: "error", errorMessage } as unknown as Message;
+		expect(backendOutage({ ...end, messages: [failed], stopReason: "error", errorMessage }, 0)?.reason).toBe("server unavailable");
+	});
+
 	it("reads a missing login from stderr when the child never spoke", () => {
 		const stderr = "Extension notice\nNo API key found for openai-codex.\n\nUse /login";
+		expect(backendOutage({ ...end, exitCode: 1, stderr }, 0)?.reason).toBe("login refused");
+	});
+
+	it.each([
+		'Authentication failed for "openai-codex". Credentials may have expired or network is unavailable. Run \'/login openai-codex\'',
+		"Error: OAuth refresh failed for openai-codex",
+	])("reads a login that cannot be refreshed: %s", (stderr) => {
 		expect(backendOutage({ ...end, exitCode: 1, stderr }, 0)?.reason).toBe("login refused");
 	});
 
@@ -32,11 +46,16 @@ describe("backendOutage", () => {
 
 describe("mayRunAgain", () => {
 	it("allows a task that only read", () => {
-		expect(mayRunAgain([])).toBe(true);
-		expect(mayRunAgain([said(text("looking"), call("read"), call("grep"), call("find"), call("ls"))])).toBe(true);
+		expect(mayRunAgain({ messages: [] })).toBe(true);
+		expect(mayRunAgain({ messages: [said(text("looking"), call("read"), call("grep"), call("find"), call("ls")), answered("read")] })).toBe(true);
 	});
 
 	it.each(["bash", "edit", "write", "Read", "some_extension_tool"])("refuses one that called %s", (name) => {
-		expect(mayRunAgain([said(call("read")), said(call(name))])).toBe(false);
+		expect(mayRunAgain({ messages: [said(call("read")), said(call(name))] })).toBe(false);
+		expect(mayRunAgain({ messages: [answered(name)] })).toBe(false);
+	});
+
+	it("refuses one whose output did not parse, which may have been any call", () => {
+		expect(mayRunAgain({ messages: [], protocolErrors: ["{"] })).toBe(false);
 	});
 });

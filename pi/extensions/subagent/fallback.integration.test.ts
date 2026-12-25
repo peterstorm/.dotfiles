@@ -122,8 +122,8 @@ function host() {
 	};
 	return {
 		run,
-		one: async (behavior: Behavior = {}, task = "look") => {
-			const result = await run({ agent: "fixture", task }, behavior);
+		one: async (behavior: Behavior = {}) => {
+			const result = await run({ agent: "fixture", task: "look" }, behavior);
 			const [only] = result.details.results;
 			if (only === undefined) throw new Error("no result");
 			return only;
@@ -176,14 +176,22 @@ describe("a subagent on a firstAvailable route", () => {
 		expect(result.usage).toMatchObject({ turns: 4, input: 40 });
 	});
 
-	it("shares a used-up subscription with other sessions, and not a dropped local connection", async () => {
+	it("shares what is out with other sessions, each for as long as it lasts", async () => {
 		await host().one({ [LOCAL]: UNREACHABLE, [PARENT]: QUOTA });
 		const { outages } = JSON.parse(readFileSync(outageFile(), "utf8"));
-		expect(Object.keys(outages)).toEqual(["openai-codex"]);
+		expect(Object.keys(outages).sort()).toEqual(["desktop-vllm", "openai-codex"]);
 		expect(outages["openai-codex"].until - Date.now()).toBeGreaterThan(41 * 60_000);
-		serves = null;
+		expect(outages["desktop-vllm"].until - Date.now()).toBeLessThanOrEqual(60_000);
 		await host().one();
 		expect(launched().slice(3)).toEqual([GEMINI]);
+	});
+
+	it("keeps the next call off a server that lists its model and cannot run it", async () => {
+		const pi = host();
+		const broken = { [LOCAL]: { error: "500 EngineCore encountered an issue", tools: ["bash"] } };
+		expect((await pi.one(broken)).stopReason).toBe("error");
+		expect((await pi.one(broken)).exitCode).toBe(0);
+		expect(launched()).toEqual([LOCAL, PARENT]);
 	});
 
 	it("reads a refused login from a child that never started", async () => {
@@ -207,6 +215,33 @@ describe("a subagent on a firstAvailable route", () => {
 		expect(launched()).toEqual([LOCAL, PARENT, GEMINI]);
 		expect(result.errorMessage).toBe(UNREACHABLE.error);
 		expect(result.stderr).toMatch(/no backend is available: local: unreachable.*; parent: usage limit reached.*; gemini: unreachable/);
+	});
+
+	it("tries each backend once for a task, also when attempts outlast the outages", async () => {
+		const now = Date.now;
+		// Every launch takes an hour, so each outage has ended by the time the next backend fails.
+		Date.now = () => now() + launched().length * 3_600_000;
+		try {
+			await host().one({ [LOCAL]: UNREACHABLE, [PARENT]: UNREACHABLE, [GEMINI]: UNREACHABLE });
+		} finally {
+			Date.now = now;
+		}
+		expect(launched()).toEqual([LOCAL, PARENT, GEMINI]);
+	});
+
+	it("returns to a backend whose outage ended while the call was running", async () => {
+		mkdirSync(join(root, "cache"));
+		const until = Date.now() + 60_000;
+		writeFileSync(outageFile(), JSON.stringify({ schemaVersion: 1, outages: { "desktop-vllm": { reason: "unreachable", until } } }));
+		const now = Date.now;
+		Date.now = () => now() + launched().length * 3_600_000;
+		try {
+			const step = { agent: "fixture", task: "look" };
+			await host().run({ chain: [step, step] });
+		} finally {
+			Date.now = now;
+		}
+		expect(launched()).toEqual([PARENT, LOCAL]);
 	});
 
 	it("spares the later steps of a chain, and later pooled tasks, a backend that failed", async () => {

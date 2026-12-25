@@ -7,6 +7,7 @@ import {
 	backendStatus,
 	formatModelBinding,
 	NO_SESSION_BACKENDS,
+	sessionBackendEntries,
 	type BackendStatus,
 	type ModelRoutingPolicy,
 	type Result,
@@ -14,7 +15,7 @@ import {
 } from "../model-routing/policy.js";
 import type { SubagentRoutingSnapshot } from "./model-routing.js";
 
-/** Every backend in the order it is tried, and which one a subagent gets now. */
+/** Every backend this session's subagents can use, in the order tried, and which one they get now. */
 export type BackendsView = Readonly<{
 	statuses: readonly BackendStatus[];
 	current: string | undefined;
@@ -23,7 +24,7 @@ export type BackendsView = Readonly<{
 
 export function backendsView(snapshot: SubagentRoutingSnapshot): BackendsView {
 	const session = snapshot.backends?.session ?? NO_SESSION_BACKENDS;
-	const statuses = backendEntries(snapshot.policy).map((entry) => backendStatus(snapshot.policy, entry, snapshot));
+	const statuses = sessionBackendEntries(snapshot.policy, snapshot.parent).map((entry) => backendStatus(snapshot.policy, entry, snapshot));
 	const ordered = [
 		...statuses.filter(({ entry }) => entry === session.first),
 		...statuses.filter(({ entry }) => entry !== session.first),
@@ -46,7 +47,7 @@ export function backendsStatusLine({ statuses, current }: BackendsView): string 
 
 export function backendsReport(view: BackendsView): string {
 	const { statuses, current, session } = view;
-	if (statuses.length === 0) return "model-routing.json has no firstAvailable list: subagents have one fixed route and no fallback.";
+	if (statuses.length === 0) return "No firstAvailable list in model-routing.json applies to this session's model: subagents have one fixed route and no fallback.";
 	const width = Math.max(...statuses.map(({ entry }) => entry.length));
 	const rows = statuses.map((status) => {
 		const name = status.entry.padEnd(width);

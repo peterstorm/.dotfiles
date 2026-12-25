@@ -70,5 +70,10 @@ describe("the routing contract shared with Loom", () => {
 		it.each(contract.invalidTargets)("refuses $name", ({ targets }) => {
 			expect(parseModelRoutingPolicy({ ...contract.fallback.policy, targets, rules: [] }).ok).toBe(false);
 		});
+
+		it("lets a target be named parent while no list gives that word a meaning", () => {
+			const targets = { parent: { model: "a/b", thinkingLevel: "high" } };
+			expect(parseModelRoutingPolicy({ ...contract.fallback.policy, targets, rules: [] }).ok).toBe(true);
+		});
 	});
 });

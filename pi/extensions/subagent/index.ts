@@ -36,6 +36,7 @@ import {
 	parseSessionBackends,
 	SESSION_BACKENDS_VARIABLE,
 	type OutageBook,
+	type Outages,
 } from "../model-routing/backends.js";
 import { defaultAgentDir, loadModelRoutingPolicy, type LoadedModelRoutingPolicy } from "../model-routing/config.js";
 import { servedModelSourceFromRegistry } from "../model-routing/served.js";
@@ -1043,8 +1044,8 @@ const addUsage = (spent: UsageStats, last: UsageStats): UsageStats => ({
 /**
  * Run `attempt` on the first available backend, and on the next one when a backend itself fails.
  * Only a `firstAvailable` route falls back, and only while the child has done nothing but read
- * (failover.ts). Each round records an outage for the provider it used, which is then never chosen
- * again, so the rounds are bounded by the list. An emission task runs once, on the route Loom admitted.
+ * (failover.ts). A provider that failed this task is never chosen for it again, however soon its
+ * outage ends, so the rounds are bounded by the list. An emission task runs once, on the route Loom admitted.
  */
 async function runOnFirstAvailable(
 	attempt: (snapshot: SubagentRoutingSnapshot) => Promise<SingleResult>,
@@ -1056,6 +1057,7 @@ async function runOnFirstAvailable(
 	const descriptor = parseEmissionDescriptor(task);
 	const singleUse = !descriptor.ok || descriptor.value !== null;
 	let snapshot = singleUse ? admitted : withOutages(admitted, outages.current());
+	let failed: Outages = {};
 	let spent: UsageStats | undefined;
 	for (;;) {
 		const route = resolveSubagentRoute(snapshot, agent);
@@ -1065,8 +1067,9 @@ async function runOnFirstAvailable(
 		const outage = backendOutage(result, Date.now());
 		if (provider === undefined || outage === undefined) return result;
 		outages.record(provider, outage);
-		if (singleUse || !mayRunAgain(result.messages)) return result;
-		snapshot = withOutages(snapshot, { ...outages.current(), [provider]: outage });
+		if (singleUse || !mayRunAgain(result)) return result;
+		failed = { ...failed, [provider]: outage };
+		snapshot = withOutages(snapshot, { ...outages.current(), ...failed });
 		const next = resolveSubagentRoute(snapshot, agent);
 		if (!next.ok) {
 			appendDiagnostic(result, next.error);
@@ -1403,7 +1406,7 @@ export default function (pi: ExtensionAPI) {
 			loaded,
 			parentBinding(ctx.model, ctx.thinkingLevel),
 			servedModelSourceFromRegistry(ctx.modelRegistry),
-			(providers) => observeBackends(providers, ctx.modelRegistry, sharedOutages(), process.env),
+			(providers) => observeBackends(providers, ctx.modelRegistry, defaultAgentDir(), sharedOutages(), process.env),
 		);
 
 	/** What the user was last shown, so a backend going down or coming back is announced once. */
@@ -1517,7 +1520,7 @@ export default function (pi: ExtensionAPI) {
 			// Probe served targets once per call, so every task in a parallel batch or
 			// chain lands on the same model even if the primary switches mid-call.
 			const routingSnapshot = await observeRouting(loadedRouting.value, ctx);
-			const callBook = callOutageBook(sharedOutages(), (provider) => Object.hasOwn(routingSnapshot.served ?? {}, provider));
+			const callBook = callOutageBook(sharedOutages());
 			const outages: OutageBook = Object.freeze({
 				...callBook,
 				record: (provider, outage) => {

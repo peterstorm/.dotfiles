@@ -62,7 +62,12 @@ describe("what the user sees", () => {
 	});
 
 	it("explains a policy without a list", () => {
-		expect(backendsReport(backendsView({ policy: policyWith(undefined), policyDigest: "d" }))).toContain("no firstAvailable list");
+		expect(backendsReport(backendsView({ policy: policyWith(undefined), policyDigest: "d" }))).toStartWith("No firstAvailable list");
+	});
+
+	it("leaves out a list that no rule gives this session's model", () => {
+		const local = parentBinding({ provider: "desktop-vllm", id: "glm" }, "high");
+		expect(backendsReport(backendsView({ policy, policyDigest: "d", parent: local, served: UP }))).toStartWith("No firstAvailable list");
 	});
 });
 

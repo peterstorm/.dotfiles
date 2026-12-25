@@ -33,10 +33,13 @@ const hasExactly = (record: Readonly<Record<string, unknown>>, keys: readonly st
 
 const isName = (value: unknown): value is string => typeof value === "string" && value !== "";
 
+/** The last instant a `Date` can name; a later one could not be told to the user. */
+const MAX_INSTANT = 8_640_000_000_000_000;
+
 function parseOutage(raw: unknown): BackendOutage | undefined {
 	if (!isRecord(raw) || !hasExactly(raw, ["reason", "until"])) return undefined;
 	const { reason, until } = raw;
-	return isName(reason) && typeof until === "number" && Number.isFinite(until) ? Object.freeze({ reason, until }) : undefined;
+	return isName(reason) && typeof until === "number" && Math.abs(until) <= MAX_INSTANT ? Object.freeze({ reason, until }) : undefined;
 }
 
 /** The outages still in force at `now`. Text that is not what `serializeOutages` writes holds none. */
@@ -50,6 +53,12 @@ export function parseOutages(raw: string | undefined, now: number): Outages {
 	return Object.freeze(Object.fromEntries(
 		parsed.flatMap(([provider, outage]) => (outage !== undefined && outage.until > now ? [[provider, outage]] : [])),
 	));
+}
+
+/** `outages` with one more: a provider keeps the outage that ends last, so a short one never cuts a long one short. */
+export function withOutage(outages: Outages, provider: string, outage: BackendOutage): Outages {
+	const known = Object.hasOwn(outages, provider) ? outages[provider] : undefined;
+	return known !== undefined && known.until >= outage.until ? outages : Object.freeze({ ...outages, [provider]: outage });
 }
 
 export const serializeOutages = (outages: Outages): string => `${JSON.stringify({ schemaVersion: 1, outages }, null, 2)}\n`;
@@ -70,33 +79,60 @@ const MINUTE = 60_000;
 /** The longest a stated reset time is believed; the longest known quota window is a week. */
 const MAX_OUTAGE_MS = 8 * 24 * 60 * MINUTE;
 
-/** How each kind of outage reads, and how long it holds when the error names no reset time. */
-const OUTAGE_KINDS: readonly Readonly<{ pattern: RegExp; reason: string; holdMs: number }>[] = Object.freeze([
-	{
-		pattern: /usage limit|quota exceeded|exceeded your .*quota|insufficient_quota|payment required|credit balance/iu,
-		reason: "usage limit reached",
-		holdMs: 15 * MINUTE,
-	},
-	{ pattern: /\b429\b|rate.?limit|too many requests/iu, reason: "rate limited", holdMs: 2 * MINUTE },
-	{
-		pattern: /no api key|provider is not configured|unauthorized|\b401\b|failed to refresh .*token/iu,
-		reason: "login refused",
-		holdMs: 5 * MINUTE,
-	},
-	{
-		pattern: /connection error|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENOTFOUND|ETIMEDOUT|UND_ERR_|fetch failed|request timed out|socket hang up|other side closed/iu,
-		reason: "unreachable",
-		holdMs: MINUTE,
-	},
-	{ pattern: /\b50[234]\b|overloaded|service unavailable|bad gateway/iu, reason: "server unavailable", holdMs: MINUTE },
-]);
+/** What an outage is called, and how long it holds when the error names no reset time. */
+type OutageKind = Readonly<{ reason: string; holdMs: number }>;
+type WordedOutage = OutageKind & Readonly<{ pattern: RegExp }>;
+
+const USAGE_LIMIT: WordedOutage = {
+	pattern: /usage.?limits?|quota.?exceeded|exceeded your .*quota|insufficient_quota|payment required|credit balance|available balance|out of (?:budget|extra usage)|billing|allowance reached|reached (?:your monthly|today's) .*(?:allowance|limit)|"code"\s*:\s*"?1308(?!\d)/iu,
+	reason: "usage limit reached",
+	holdMs: 15 * MINUTE,
+};
+const RATE_LIMIT: WordedOutage = {
+	pattern: /rate.?limit|too many requests|throttling|slow_down|rate increased too quickly|resource_exhausted/iu,
+	reason: "rate limited",
+	holdMs: 2 * MINUTE,
+};
+const LOGIN: WordedOutage = {
+	pattern: /no api key|provider is not configured|unauthorized|authentication failed|authentication_error|invalid.{0,12}api.?key|oauth refresh failed|token (?:has )?(?:been )?(?:expired|revoked)|failed to refresh .*token/iu,
+	reason: "login refused",
+	holdMs: 5 * MINUTE,
+};
+const UNREACHABLE: WordedOutage = {
+	pattern: /(?:connection|network|websocket|socket).{0,16}(?:error|refused|lost|closed|reset)|\b(?:ECONN(?:REFUSED|RESET|ABORTED)|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|ETIMEDOUT|EPIPE|EAI_AGAIN)\b|UND_ERR_|getaddrinfo|fetch failed|timed? out|timeout|socket hang up|other side closed|reset before headers|^terminated\b|stream (?:was interrupted|disconnected|ended (?:without|before))|request ended without/iu,
+	reason: "unreachable",
+	holdMs: MINUTE,
+};
+const SERVER: OutageKind = { reason: "server unavailable", holdMs: MINUTE };
+const WORDED_OUTAGES: readonly WordedOutage[] = Object.freeze([USAGE_LIMIT, RATE_LIMIT, LOGIN, UNREACHABLE]);
+
+/** Anthropic refuses an account without credit, or over its own limit, with a 400. */
+const ACCOUNT_LIMIT = /credit balance is too low|reached your specified api usage limits|out of extra usage/iu;
+
+/** The HTTP status an error opens with, as Pi and the provider SDKs write it: `429 …`, `X API error (503): …`, `{"error":{"code":503…`. */
+const LEADING_STATUS = /^(?:error: )?(?:[\w .-]* error \(|http |\{\s*"error"\s*:\s*\{\s*"code"\s*:\s*)?([1-5]\d\d)(?![\w.])/iu;
+
+/** The kind of outage an error describes. A status decides when there is one, since the text after it may quote the task. */
+function outageKind(message: string, transient: boolean): OutageKind | undefined {
+	const status = Number(LEADING_STATUS.exec(message)?.[1] ?? Number.NaN);
+	if (Number.isNaN(status)) return WORDED_OUTAGES.find(({ pattern }) => pattern.test(message)) ?? (transient ? SERVER : undefined);
+	if (status === 402) return USAGE_LIMIT;
+	if (status === 401) return LOGIN;
+	if (status === 408) return UNREACHABLE;
+	if (status === 429) return USAGE_LIMIT.pattern.test(message) ? USAGE_LIMIT : RATE_LIMIT;
+	if (status >= 500) return SERVER;
+	// Any other refusal is about the request, unless it says the account may not make it.
+	if (status === 403) return [USAGE_LIMIT, LOGIN].find(({ pattern }) => pattern.test(message));
+	return status === 400 && ACCOUNT_LIMIT.test(message) ? USAGE_LIMIT : undefined;
+}
 
 /**
  * The outage a failed child's provider error describes, or undefined when the error is not known
  * to be one. An unknown error is the task's failure: it must never move the task to another model.
+ * `transient` says that Pi itself counts the error among those a retry can cure.
  */
-export function classifyOutage(errorMessage: string, now: number): BackendOutage | undefined {
-	const kind = OUTAGE_KINDS.find(({ pattern }) => pattern.test(errorMessage));
+export function classifyOutage(errorMessage: string, transient: boolean, now: number): BackendOutage | undefined {
+	const kind = outageKind(errorMessage, transient);
 	if (kind === undefined) return undefined;
 	const minutes = /try again in ~?(\d+) ?min/iu.exec(errorMessage)?.[1];
 	const holdMs = minutes === undefined ? kind.holdMs : Math.min(Math.max(Number(minutes), 1) * MINUTE, MAX_OUTAGE_MS);
@@ -126,7 +162,7 @@ export function fileOutageBook(agentDir: string, now: () => number = Date.now): 
 		record: (provider, outage) => {
 			mkdirSync(dirname(path), { recursive: true });
 			const draft = `${path}.${process.pid}.tmp`;
-			writeFileSync(draft, serializeOutages({ ...current(), [provider]: outage }));
+			writeFileSync(draft, serializeOutages(withOutage(current(), provider, outage)));
 			renameSync(draft, path);
 		},
 		clear: () => rmSync(path, { force: true }),
@@ -134,17 +170,17 @@ export function fileOutageBook(agentDir: string, now: () => number = Date.now): 
 }
 
 /**
- * The book one tool call uses. It keeps every outage the call meets, so its later tasks skip that
- * backend, and shares it with other sessions unless `isProbed`: a provider asked for its model at
- * the start of every call needs no record, and one dropped connection must not take it from everyone.
+ * The book one tool call uses: the shared one, and every outage this call met, which it holds also
+ * when the file cannot be written.
  */
-export function callOutageBook(shared: OutageBook, isProbed: (provider: string) => boolean): OutageBook {
-	const met = new Map<string, BackendOutage>();
+export function callOutageBook(shared: OutageBook, now: () => number = Date.now): OutageBook {
+	let met: Outages = Object.freeze({});
 	return Object.freeze({
-		current: () => Object.freeze({ ...shared.current(), ...Object.fromEntries(met) }),
+		current: () => Object.entries(met)
+			.filter(([, outage]) => outage.until > now())
+			.reduce((outages, [provider, outage]) => withOutage(outages, provider, outage), shared.current()),
 		record: (provider, outage) => {
-			met.set(provider, outage);
-			if (isProbed(provider)) return;
+			met = withOutage(met, provider, outage);
 			try {
 				shared.record(provider, outage);
 			} catch {
@@ -152,7 +188,7 @@ export function callOutageBook(shared: OutageBook, isProbed: (provider: string) 
 			}
 		},
 		clear: () => {
-			met.clear();
+			met = Object.freeze({});
 			shared.clear();
 		},
 	});
@@ -168,15 +204,29 @@ type AuthRegistry = Readonly<{
  */
 const SAVED_LOGIN_SOURCES: readonly string[] = ["stored", "models_json_key", "models_json_command"];
 
+/** Whether `auth.json` holds an entry for `provider`. Read for its presence only. */
+function hasStoredEntry(agentDir: string, provider: string): boolean {
+	try {
+		const stored = parsedJson(readFileSync(join(agentDir, "auth.json"), "utf-8"));
+		return isRecord(stored) && Object.hasOwn(stored, provider);
+	} catch {
+		// Absent or unreadable: no login is proven, so the backend is passed over.
+		return false;
+	}
+}
+
 /** Observe the backends of `providers` for one tool call. */
 export function observeBackends(
 	providers: readonly string[],
 	registry: AuthRegistry,
+	agentDir: string,
 	book: OutageBook,
 	env: Readonly<Record<string, string | undefined>>,
 ): BackendObservation {
 	const hasSavedLogin = (provider: string): boolean => {
 		const { source } = registry.getProviderAuthStatus(provider);
+		// `pi --api-key` hides the saved login, which is the one a child, started without that key, uses.
+		if (source === "runtime") return hasStoredEntry(agentDir, provider);
 		return source !== undefined && SAVED_LOGIN_SOURCES.includes(source);
 	};
 	return Object.freeze({

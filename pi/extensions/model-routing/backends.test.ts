@@ -31,8 +31,23 @@ describe("classifyOutage", () => {
 		["No API key found for \"openai-codex\"", "login refused", 5],
 		["401 Unauthorized", "login refused", 5],
 		["529 overloaded_error", "server unavailable", 1],
+		["500 EngineCore encountered an issue", "server unavailable", 1],
+		["Mistral API error (503): upstream", "server unavailable", 1],
+		['{"error":{"code":503,"message":"try later","status":"UNAVAILABLE"}}', "server unavailable", 1],
+		["OAuth refresh failed for openai-codex", "login refused", 5],
+		['Authentication failed for "openai-codex". Credentials may have expired or network is unavailable.', "login refused", 5],
+		['403 {"error":{"message":"OAuth token has been revoked"}}', "login refused", 5],
+		['400 {"error":{"message":"Your credit balance is too low to access the Anthropic API."}}', "usage limit reached", 15],
+		["402 Payment Required", "usage limit reached", 15],
+		["Monthly Google AI Ultra allowance reached", "usage limit reached", 15],
+		["Codex SSE response headers timed out after 20000ms", "unreachable", 1],
+		["WebSocket closed 1006 before response.completed", "unreachable", 1],
+		["terminated", "unreachable", 1],
+		["Connection closed.", "unreachable", 1],
+		["write EPIPE", "unreachable", 1],
+		["getaddrinfo EAI_AGAIN chatgpt.com", "unreachable", 1],
 	])("reads %s as an outage", (message, reason, minutes) => {
-		expect(classifyOutage(message, NOW)).toEqual({ reason, until: NOW + minutes * MINUTE });
+		expect(classifyOutage(message, false, NOW)).toEqual({ reason, until: NOW + minutes * MINUTE });
 	});
 
 	it.each([
@@ -41,14 +56,25 @@ describe("classifyOutage", () => {
 		"This model's maximum context length is 50300 tokens",
 		"Output token limit reached",
 		"The response was filtered",
+		"400 Invalid 'input[401].content': string too long",
+		"400 the prompt quotes: rate limit, connection error, usage limit reached, 503 Service Unavailable",
+		"404 model not found; see the billing page",
+		"403 this region is not supported",
+		"413 request of 429 images is too large",
+		"Expected 502 tokens and got 504",
 		"",
 	])("leaves %p as the task's own failure", (message) => {
-		expect(classifyOutage(message, NOW)).toBeUndefined();
+		expect(classifyOutage(message, false, NOW)).toBeUndefined();
+	});
+
+	it("takes Pi's word for an error that names no status, and the status over Pi's word", () => {
+		expect(classifyOutage("The provider ended the response before it was complete.", true, NOW)?.reason).toBe("server unavailable");
+		expect(classifyOutage("400 your text says: server error, rate limit", true, NOW)).toBeUndefined();
 	});
 
 	it("bounds a stated reset time", () => {
-		expect(classifyOutage("usage limit. Try again in 0 min", NOW)?.until).toBe(NOW + MINUTE);
-		expect(classifyOutage("usage limit. Try again in 99999999 min", NOW)?.until).toBe(NOW + 8 * 24 * 60 * MINUTE);
+		expect(classifyOutage("usage limit. Try again in 0 min", false, NOW)?.until).toBe(NOW + MINUTE);
+		expect(classifyOutage("usage limit. Try again in 99999999 min", false, NOW)?.until).toBe(NOW + 8 * 24 * 60 * MINUTE);
 	});
 });
 
@@ -58,7 +84,7 @@ describe("the outage file and the session's choice", () => {
 		expect(parseOutages(text, NOW)).toEqual({ a: { reason: "x", until: NOW + 1 } });
 	});
 
-	it.each([undefined, "", "{", "[]", '{"schemaVersion":2,"outages":{}}', '{"schemaVersion":1,"outages":{"a":{"reason":"x"}}}'])(
+	it.each([undefined, "", "{", "[]", '{"schemaVersion":2,"outages":{}}', '{"schemaVersion":1,"outages":{"a":{"reason":"x"}}}', '{"schemaVersion":1,"outages":{"a":{"reason":"x","until":1e300}}}'])(
 		"knows no outage from %p", (raw) => { expect(parseOutages(raw, NOW)).toEqual({}); });
 
 	it("reads a choice, and anything else as none", () => {
@@ -104,20 +130,30 @@ describe("the outage books", () => {
 		expect(book.current()).toEqual({ a: outage });
 	});
 
-	it("keeps a probed provider's outage inside the call and shares every other", () => {
+	it("never cuts a long outage short with a later, shorter one", () => {
+		const long = { reason: "usage limit reached", until: NOW + 60 * MINUTE };
 		const shared = fileOutageBook(dir, () => NOW);
-		const call = callOutageBook(shared, (provider) => provider === "desktop-vllm");
-		call.record("desktop-vllm", outage);
-		call.record("openai-codex", outage);
-		expect(Object.keys(call.current()).sort()).toEqual(["desktop-vllm", "openai-codex"]);
-		expect(shared.current()).toEqual({ "openai-codex": outage });
+		for (const book of [shared, callOutageBook(shared, () => NOW)]) {
+			book.record("a", long);
+			book.record("a", { reason: "rate limited", until: NOW + MINUTE });
+			expect(book.current()).toEqual({ a: long });
+		}
 	});
 
-	it("still holds an outage it could not share", () => {
+	it("shares every outage a call meets", () => {
+		const shared = fileOutageBook(dir, () => NOW);
+		callOutageBook(shared, () => NOW).record("desktop-vllm", outage);
+		expect(shared.current()).toEqual({ "desktop-vllm": outage });
+	});
+
+	it("still holds an outage it could not share, until it ends", () => {
+		let now = NOW;
 		const broken: OutageBook = { current: () => ({}), record: () => { throw new Error("disk full"); }, clear: () => {} };
-		const call = callOutageBook(broken, () => false);
+		const call = callOutageBook(broken, () => now);
 		call.record("a", outage);
 		expect(call.current()).toEqual({ a: outage });
+		now = outage.until;
+		expect(call.current()).toEqual({});
 	});
 
 	it("proves a login only by one Pi saved", () => {
@@ -129,7 +165,13 @@ describe("the outage books", () => {
 			environment: { configured: true, source: "environment" },
 			none: { configured: false },
 		};
-		const observed = observeBackends(Object.keys(sources), { getProviderAuthStatus: (provider) => sources[provider] }, fileOutageBook(dir), {});
-		expect(observed.logins).toEqual({ stored: true, unresolved: true, key: true, command: true, environment: false, none: false });
+		const loginsOf = (known: typeof sources) =>
+			observeBackends(Object.keys(known), { getProviderAuthStatus: (provider) => known[provider] }, dir, fileOutageBook(dir), {}).logins;
+		expect(loginsOf(sources)).toEqual({ stored: true, unresolved: true, key: true, command: true, environment: false, none: false });
+		// `pi --api-key` covers whatever is saved, and is not passed on to a child.
+		const covered = { saved: { configured: true, source: "runtime" }, unsaved: { configured: true, source: "runtime" } };
+		expect(loginsOf(covered)).toEqual({ saved: false, unsaved: false });
+		writeFileSync(join(dir, "auth.json"), '{"saved":{"type":"api_key","key":"k"}}');
+		expect(loginsOf(covered)).toEqual({ saved: true, unsaved: false });
 	});
 });
