@@ -71,6 +71,8 @@ export type BackendObservation = Readonly<{
 	logins: Readonly<Record<string, boolean>>;
 	outages: Readonly<Record<string, BackendOutage>>;
 	session: SessionBackends;
+	/** Providers that already failed the task being routed, and how: the launcher's own record of one task, which nothing observes. */
+	failed?: Readonly<Record<string, string>>;
 }>;
 
 export const NO_SESSION_BACKENDS: SessionBackends = Object.freeze({ first: null, off: Object.freeze([]) });
@@ -619,34 +621,48 @@ export function outageEnd(until: number, now: number = Date.now()): string {
 	return until - now < 86_400_000 ? clock : `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")} ${clock}`;
 }
 
+export const outageReason = ({ reason, until }: BackendOutage): string => `${reason}, back ${outageEnd(until)}`;
+
+/**
+ * Why a backend is passed over, for whoever tells the operator: they switched it off, it is a CLI backend
+ * this machine or session was never set up for, or it cannot be used now.
+ */
+export type UnavailableCause = "switched-off" | "not-set-up" | "down";
+type Unavailable = Readonly<{ cause: UnavailableCause; reason: string }>;
+
+const down = (reason: string): Unavailable => Object.freeze({ cause: "down", reason });
+const notSetUp = (reason: string): Unavailable => Object.freeze({ cause: "not-set-up", reason });
+
 /** Why `provider` can never take this work, or null when it can: only a CLI backend is limited so. */
 const unfitReason = (provider: string, { cliRefusal = "Loom, which runs it, is not loaded" }: Pick<RoutingRequest, "cliRefusal">): string | null =>
 	isCliBackend(provider) ? cliRefusal : null;
 
 /** Why `provider` cannot take a launch of `id` now, or undefined when it can. */
-function unavailableReason(
+function unavailability(
 	policy: ModelRoutingPolicy,
 	{ provider, id }: ModelReference,
 	request: Pick<RoutingRequest, "served" | "cliRefusal">,
-	{ logins, outages }: BackendObservation,
-): string | undefined {
+	{ logins, outages, failed }: BackendObservation,
+): Unavailable | undefined {
 	const unfit = unfitReason(provider, request);
-	if (unfit !== null) return unfit;
+	if (unfit !== null) return notSetUp(unfit);
+	const failure = ownEntry(failed, provider);
+	if (failure !== undefined) return down(failure);
 	const outage = ownEntry(outages, provider);
-	if (outage) return `${outage.reason}, back ${outageEnd(outage.until)}`;
+	if (outage) return down(outageReason(outage));
 	if (isServedProvider(policy, provider)) {
 		const probed = ownEntry(request.served, provider);
-		if (!probed) return `${provider} was not probed`;
-		if (!probed.ok) return probed.error;
-		return probed.value.id === id ? undefined : `${provider} serves ${probed.value.id} now, not ${id}`;
+		if (!probed) return down(`${provider} was not probed`);
+		if (!probed.ok) return down(probed.error);
+		return probed.value.id === id ? undefined : down(`${provider} serves ${probed.value.id} now, not ${id}`);
 	}
 	if (ownEntry(logins, provider)) return undefined;
-	return isCliBackend(provider) ? `${provider} is not installed or not signed in` : `Pi has no saved login for ${provider}`;
+	return isCliBackend(provider) ? notSetUp(`${provider} is not installed or not signed in`) : down(`Pi has no saved login for ${provider}`);
 }
 
 /** What one entry stands for in this session: the binding it would launch, or why it cannot. */
 export type BackendStatus = Readonly<{ entry: string }> &
-	(Readonly<{ kind: "available"; binding: ModelBinding }> | Readonly<{ kind: "unavailable"; reason: string }>);
+	(Readonly<{ kind: "available"; binding: ModelBinding }> | (Readonly<{ kind: "unavailable" }> & Unavailable));
 
 export function backendStatus(
 	policy: ModelRoutingPolicy,
@@ -654,19 +670,19 @@ export function backendStatus(
 	request: Pick<RoutingRequest, "parent" | "served" | "backends" | "cliRefusal">,
 ): BackendStatus {
 	const backends = request.backends ?? NO_BACKEND_OBSERVATION;
-	const unavailable = (reason: string): BackendStatus => Object.freeze({ entry: entry.name, kind: "unavailable", reason });
-	if (backends.session.off.includes(entry.name)) return unavailable("switched off for this session");
+	const unavailable = (why: Unavailable): BackendStatus => Object.freeze({ entry: entry.name, kind: "unavailable", ...why });
+	if (backends.session.off.includes(entry.name)) return unavailable({ cause: "switched-off", reason: "switched off for this session" });
 	let binding: ModelBinding;
 	if (entry.use.kind === "parent") {
-		if (!request.parent) return unavailable("this session has no model");
+		if (!request.parent) return unavailable(down("this session has no model"));
 		binding = request.parent;
 	} else {
 		const bound = targetBinding(entry.use, request);
-		if (!bound.ok) return unavailable(bound.error.reason);
+		if (!bound.ok) return unavailable(down(bound.error.reason));
 		binding = bound.value;
 	}
-	const reason = unavailableReason(policy, binding.model, request, backends);
-	return reason === undefined ? Object.freeze({ entry: entry.name, kind: "available", binding }) : unavailable(reason);
+	const why = unavailability(policy, binding.model, request, backends);
+	return why === undefined ? Object.freeze({ entry: entry.name, kind: "available", binding }) : unavailable(why);
 }
 
 /**

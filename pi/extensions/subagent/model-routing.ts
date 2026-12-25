@@ -73,13 +73,14 @@ export async function buildRoutingSnapshot(
 	});
 }
 
-/** The snapshot with `outages` for the ones it was taken with, some of which may have ended since. */
+/** The snapshot with `outages` for the ones it was taken with, some of which may have ended since, and without the providers that already `failed` this task. */
 export function withOutages(
 	snapshot: SubagentRoutingSnapshot,
 	outages: Readonly<Record<string, BackendOutage>>,
+	failed: Readonly<Record<string, string>> = {},
 ): SubagentRoutingSnapshot {
 	if (snapshot.backends === undefined) return snapshot;
-	return Object.freeze({ ...snapshot, backends: Object.freeze({ ...snapshot.backends, outages }) });
+	return Object.freeze({ ...snapshot, backends: Object.freeze({ ...snapshot.backends, outages, failed }) });
 }
 
 export function parentBinding(

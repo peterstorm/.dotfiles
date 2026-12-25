@@ -45,8 +45,6 @@ export function backendsView(snapshot: SubagentRoutingSnapshot): BackendsView {
 	});
 }
 
-const reasonOf = (status: BackendStatus): string => (status.kind === "available" ? "available" : status.reason);
-
 /** Which backend subagents get, in a sentence. */
 function usageLine({ current, others }: BackendsView): string {
 	if (current === undefined) return "No backend is available: subagents are refused.";
@@ -54,12 +52,12 @@ function usageLine({ current, others }: BackendsView): string {
 	return `Subagents that only read use ${current}; the others ${others === undefined ? "are refused" : `use ${others}`}.`;
 }
 
-/** The footer text: nothing while the first backend is in use. */
+/** The footer text: nothing while every subagent gets the first backend. */
 export function backendsStatusLine({ statuses, current, others }: BackendsView): string | undefined {
 	const [first] = statuses;
-	if (first === undefined || first.entry === current) return undefined;
+	if (first === undefined || (first.entry === current && current === others)) return undefined;
 	const used = current === others ? (current ?? "no backend") : `${current} to read, ${others ?? "no backend"} for the rest`;
-	return `subagents: ${used} (${first.entry}: ${reasonOf(first)})`;
+	return `subagents: ${used}${first.kind === "available" ? "" : ` (${first.entry}: ${first.reason})`}`;
 }
 
 export function backendsReport(view: BackendsView): string {
@@ -77,7 +75,8 @@ export function backendsReport(view: BackendsView): string {
 
 /**
  * What to announce after `before`: each backend that went down or came back. A backend the user
- * switched on or off is not news, and neither is one that is simply up the first time it is seen.
+ * switched on or off is not news, and neither is what is as usual the first time it is seen: one that
+ * is up, or a CLI backend that was never set up here.
  */
 export function viewChanges(
 	before: BackendsView | undefined,
@@ -86,11 +85,12 @@ export function viewChanges(
 	const chosenOff = new Set([...(before?.session.off ?? []), ...after.session.off]);
 	const watched = after.statuses.filter(({ entry }) => !chosenOff.has(entry));
 	const wasUp = (entry: string): boolean => before?.statuses.find((status) => status.entry === entry)?.kind !== "unavailable";
-	const down = watched.filter((status) => status.kind === "unavailable" && wasUp(status.entry));
+	const isUsual = (status: BackendStatus): boolean => before === undefined && status.kind === "unavailable" && status.cause === "not-set-up";
+	const down = watched.flatMap((status) => (status.kind === "unavailable" && wasUp(status.entry) && !isUsual(status) ? [status] : []));
 	const back = watched.filter((status) => status.kind === "available" && !wasUp(status.entry));
 	if (down.length === 0 && back.length === 0) return undefined;
 	const text = [
-		...down.map((status) => `Backend ${status.entry} is unavailable: ${reasonOf(status)}.`),
+		...down.map(({ entry, reason }) => `Backend ${entry} is unavailable: ${reason}.`),
 		...back.map(({ entry }) => `Backend ${entry} is available again.`),
 		usageLine(after),
 	].join(" ");

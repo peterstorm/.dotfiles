@@ -236,15 +236,15 @@ expectRoute(
   { provider: "openai-codex", id: "gpt-5.6-sol", thinkingLevel: "high" },
   "a cloud parent's child does not fall back to its parent while the desktop is down",
 );
-// ...then on the operator's own claude, when they only read...
+// ...then on the operator's own claude, when Loom says that it can do the task...
 const onlyClaude = { claude: true };
 expectRoute(
   routeTo({ model: cloudModel.value, thinkingLevel: "high" }, desktopDown, reviewer.agent, onlyClaude),
   { provider: "claude", id: "claude-opus-5-6", thinkingLevel: "high" },
-  "a read-only child does not fall back to claude while the desktop and the parent are out",
+  "a child claude can work for does not fall back to it while the desktop and the parent are out",
 );
 if (routeTo({ model: cloudModel.value, thinkingLevel: "high" }, desktopDown, reviewer.agent, onlyClaude, "it may write").ok) {
-  fail("a child that may write is routed to claude");
+  fail("a child claude cannot work for is routed to it");
 }
 // ...and are refused, with each backend's reason, when none of them has a login either. Not knowing
 // what is served counts as down: never a stale id.

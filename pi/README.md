@@ -777,7 +777,8 @@ shown the same way. Three limits:
   verifiers. Any other goes to the next backend, or is refused with the reason.
 - Loom runs them (its ADR-0181), so its package must be loaded in the session.
 - Once subagents find 80% of your Claude week used, `claude` counts as out until the week resets, so the
-  rest is yours. Set `PI_CLAUDE_WEEKLY_SHARE` (1 to 100) before you start Pi for another share.
+  rest is yours. For another share, set `PI_CLAUDE_WEEKLY_SHARE` (1 to 100) before you start Pi. If
+  `claude` is already out because of the share, also run `/backends reset`.
 
 `agy` works in a throwaway copy of the repository, with your uncommitted changes in it, and only inside a
 Git repository.

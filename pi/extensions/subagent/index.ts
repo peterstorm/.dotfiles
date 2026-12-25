@@ -36,7 +36,6 @@ import {
 	parseSessionBackends,
 	SESSION_BACKENDS_VARIABLE,
 	type OutageBook,
-	type Outages,
 } from "../model-routing/backends.js";
 import { defaultAgentDir, loadModelRoutingPolicy, type LoadedModelRoutingPolicy } from "../model-routing/config.js";
 import { type CliBackend, isCliBackend } from "../model-routing/policy.js";
@@ -74,7 +73,7 @@ import {
 	viewChanges,
 	type BackendsView,
 } from "./backends-view.js";
-import { backendOutage, mayRunAgain } from "./failover.js";
+import { backendFailure, backendOutage, mayRunAgain } from "./failover.js";
 import { runRpcAgent } from "./rpc-launcher.js";
 import { GROUP_KILL_GRACE_MS, killProcessGroup, spawnDetachedOptions } from "./process-group.js";
 import {
@@ -245,7 +244,7 @@ export type EmissionStartupRefusedLaunchOutcome = Readonly<{
  * What a CLI backend's result adds. Loom reads the first three from the tool result, by these names:
  * they say that the answer in `messages` is all there is to judge the child by.
  */
-interface CliResultFields extends Pick<CliWorkerResult, "backend" | "evidence" | "outcome" | "outage"> {
+interface CliResultFields extends Pick<CliWorkerResult, "backend" | "evidence" | "outcome" | "outage" | "backendFailed"> {
 	steps: readonly CliStep[];
 }
 
@@ -720,9 +719,9 @@ function descriptorMismatch(descriptor: EmissionDescriptor, binding: EmissionDes
 
 /** A CLI worker's end as the result of a child: its answer is the one message there is. */
 function cliResultFields(end: CliWorkerResult, model: string): Partial<SingleResult> {
-	const { backend, evidence, outcome, outage, exitCode, stopReason, answer, errorMessage, usage, stderr } = end;
+	const { backend, evidence, outcome, outage, backendFailed, exitCode, stopReason, answer, errorMessage, usage, stderr } = end;
 	return {
-		backend, evidence, outcome, outage, exitCode, stopReason, stderr,
+		backend, evidence, outcome, outage, backendFailed, exitCode, stopReason, stderr,
 		usage: { ...usage },
 		messages: answer === null ? [] : [cliAnswer(backend, model, answer, usage)],
 		...(errorMessage === null ? {} : { errorMessage }),
@@ -1106,8 +1105,8 @@ const addUsage = (spent: UsageStats, last: UsageStats): UsageStats => ({
 /**
  * Run `attempt` on the first available backend, and on the next one when a backend itself fails.
  * Only a `firstAvailable` route falls back, and only while the child has done nothing but read
- * (failover.ts). A provider that failed this task is never chosen for it again, however soon its
- * outage ends, so the rounds are bounded by the list. An emission task runs once, on the route Loom admitted.
+ * (failover.ts), and never after the user aborted. A provider that failed this task is never chosen for it again,
+ * however soon its outage ends, so the rounds are bounded by the list. An emission task runs once, on the route Loom admitted.
  */
 async function runOnFirstAvailable(
 	attempt: (snapshot: SubagentRoutingSnapshot) => Promise<SingleResult>,
@@ -1115,11 +1114,12 @@ async function runOnFirstAvailable(
 	task: string,
 	admitted: SubagentRoutingSnapshot,
 	outages: OutageBook,
+	signal: AbortSignal | undefined,
 ): Promise<SingleResult> {
 	const descriptor = parseEmissionDescriptor(task);
 	const singleUse = !descriptor.ok || descriptor.value !== null;
 	let snapshot = singleUse ? admitted : withOutages(admitted, outages.current());
-	let failed: Outages = {};
+	let failed: Readonly<Record<string, string>> = {};
 	let spent: UsageStats | undefined;
 	for (;;) {
 		const route = resolveSubagentRoute(snapshot, agent);
@@ -1127,11 +1127,12 @@ async function runOnFirstAvailable(
 		if (spent) result.usage = addUsage(spent, result.usage);
 		const provider = route.ok && route.value.audit.backend ? route.value.decision.effective?.model.provider : undefined;
 		const outage = backendOutage(result, Date.now());
-		if (provider === undefined || outage === undefined) return result;
-		outages.record(provider, outage);
-		if (singleUse || !resultFailed(result) || !mayRunAgain(result)) return result;
-		failed = { ...failed, [provider]: outage };
-		snapshot = withOutages(snapshot, { ...outages.current(), ...failed });
+		if (provider === undefined) return result;
+		if (outage !== undefined) outages.record(provider, outage);
+		const failure = resultFailed(result) && !signal?.aborted ? backendFailure(result, outage) : undefined;
+		if (singleUse || failure === undefined || !mayRunAgain(result)) return result;
+		failed = { ...failed, [provider]: failure };
+		snapshot = withOutages(snapshot, outages.current(), failed);
 		const next = resolveSubagentRoute(snapshot, agent);
 		if (!next.ok) {
 			appendDiagnostic(result, next.error);
@@ -1167,7 +1168,7 @@ export async function runSingleAgent(
 		const attempt = (snapshot: SubagentRoutingSnapshot): Promise<SingleResult> =>
 			runSingleAgentUnsafe(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, snapshot, launch, cliWorkers);
 		return agent && launch.outages
-			? await runOnFirstAvailable(attempt, agent, task, admitted, launch.outages)
+			? await runOnFirstAvailable(attempt, agent, task, admitted, launch.outages, signal)
 			: await attempt(admitted);
 	} catch (cause) {
 		const message = `Subagent launch failed: ${cause instanceof Error ? cause.message : String(cause)}`;

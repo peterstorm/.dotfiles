@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Message } from "@earendil-works/pi-ai";
-import { backendOutage, mayRunAgain } from "./failover";
+import { backendFailure, backendOutage, mayRunAgain } from "./failover";
 
 const said = (...content: unknown[]): Message => ({ role: "assistant", content }) as unknown as Message;
 const text = (value: string) => ({ type: "text", text: value });
@@ -63,5 +63,22 @@ describe("mayRunAgain", () => {
 
 	it("refuses one whose output did not parse, which may have been any call", () => {
 		expect(mayRunAgain({ messages: [], protocolErrors: ["{"] })).toBe(false);
+	});
+});
+
+describe("backendFailure", () => {
+	const failedEnd: AttemptEnd = { exitCode: 1, messages: [], stderr: "", stopReason: "error", errorMessage: "agy needs a Git repository" };
+	const outage = { reason: "85% of the week used", until: Date.now() + 60_000 };
+
+	it("is the outage a Pi child ended on, or what a CLI worker says about itself", () => {
+		expect(backendFailure(failedEnd, outage)).toStartWith("85% of the week used, back ");
+		expect(backendFailure({ ...failedEnd, backendFailed: true }, undefined)).toBe("agy needs a Git repository");
+		expect(backendFailure({ ...failedEnd, backendFailed: true }, outage)).toStartWith("85% of the week used, back ");
+	});
+
+	it("is none when the task failed by itself or the user aborted, also with an outage beside it", () => {
+		expect(backendFailure(failedEnd, undefined)).toBeUndefined();
+		expect(backendFailure({ ...failedEnd, backendFailed: false }, outage)).toBeUndefined();
+		expect(backendFailure({ ...failedEnd, stopReason: "aborted", backendFailed: true }, outage)).toBeUndefined();
 	});
 });

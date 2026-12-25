@@ -13,12 +13,12 @@ import {
 } from "./backends-view";
 import { parentBinding, type SubagentRoutingSnapshot } from "./model-routing";
 
-const policyWith = (firstAvailable: readonly string[] | undefined) => {
+const policyWith = (firstAvailable: readonly string[] | undefined, targets: Readonly<Record<string, unknown>> = {}) => {
 	const parsed = parseModelRoutingPolicy({
 		schemaVersion: 1,
 		defaultClass: "cloud",
 		modelClasses: { local: ["desktop-vllm/*"] },
-		targets: { local: { served: "desktop-vllm", thinkingLevel: "max" }, ...(firstAvailable ? { list: { firstAvailable } } : {}) },
+		targets: { local: { served: "desktop-vllm", thinkingLevel: "max" }, ...targets, ...(firstAvailable ? { list: { firstAvailable } } : {}) },
 		rules: [{ id: "all", when: { parentClass: "cloud" }, use: { kind: "named", target: firstAvailable ? "list" : "local" } }],
 	});
 	if (!parsed.ok) throw new Error(parsed.error.join("\n"));
@@ -80,6 +80,18 @@ describe("viewChanges", () => {
 		expect(viewChanges(view(UP), view(DOWN))?.level).toBe("warning");
 		expect(viewChanges(view(DOWN), view(DOWN))).toBeUndefined();
 		expect(viewChanges(view(DOWN), view(UP))).toEqual({ text: "Backend local is available again. Subagents use local.", level: "info" });
+	});
+
+	it("does not announce a CLI backend that was never set up here, but does one that went down", () => {
+		const listed = policyWith(["local", "claude"], { claude: { model: "claude/opus" } });
+		const seen = (signedIn: boolean, over: Partial<SubagentRoutingSnapshot> = {}, outages: BackendObservation["outages"] = {}) =>
+			backendsView({ policy: listed, policyDigest: "d", parent: parentBinding({ provider: "openai-codex", id: "gpt" }, "high"), served: UP, cliRefusal: null, backends: { logins: { claude: signedIn }, outages, session: NO_SESSION_BACKENDS }, ...over });
+		expect(viewChanges(undefined, seen(false))).toBeUndefined();
+		expect(viewChanges(undefined, seen(true, { cliRefusal: undefined }))).toBeUndefined();
+		expect(backendsReport(seen(false))).toContain("✗ claude  claude is not installed or not signed in");
+		const out = seen(true, {}, { claude: { reason: "login refused", until: Date.now() + 60_000 } });
+		expect(viewChanges(undefined, out)?.text).toStartWith("Backend claude is unavailable: login refused, back ");
+		expect(viewChanges(seen(true), seen(false))?.text).toStartWith("Backend claude is unavailable: claude is not installed");
 	});
 
 	it("does not announce what the user switched themselves", () => {

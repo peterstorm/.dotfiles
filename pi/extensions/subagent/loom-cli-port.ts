@@ -35,8 +35,10 @@ export type CliWorkerResult = Readonly<{
 	errorMessage: string | null;
 	usage: Readonly<{ input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; contextTokens: number; turns: number }>;
 	stderr: string;
-	/** Why the backend takes no more work now, also after a run that succeeded; null when it does. */
+	/** Why the backend takes no more work now, however this run ended; null when it does. */
 	outage: BackendOutage | null;
+	/** Whether the backend ended this run, and not the task or an abort, so that the task may go to the next one. */
+	backendFailed: boolean;
 }>;
 
 export type CliWorkerPort = Readonly<{

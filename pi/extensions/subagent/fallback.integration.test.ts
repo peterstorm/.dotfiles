@@ -123,9 +123,9 @@ function host(cliWorkers?: CliWorkerPort) {
 		},
 		sessionManager: { getSessionId: () => "session" },
 	};
-	const run = (params: Record<string, unknown>, behavior: Behavior = {}) => {
+	const run = (params: Record<string, unknown>, behavior: Behavior = {}, signal?: AbortSignal) => {
 		process.env.FAKE_PI_BEHAVIOR = JSON.stringify(behavior);
-		return registered.execute("call", { agentScope: "project", confirmProjectAgents: false, ...params }, undefined, undefined, ctx);
+		return registered.execute("call", { agentScope: "project", confirmProjectAgents: false, ...params }, signal, undefined, ctx);
 	};
 	return {
 		run,
@@ -286,7 +286,7 @@ describe("a CLI backend on a firstAvailable route", () => {
 				request.onStep({ name: "read", args: { path: "/repo/a.ts" } });
 				return {
 					backend: request.backend, evidence: `${request.backend}-result`, outcome: "success", exitCode: 0, stopReason: "stop",
-					answer: `answered by ${request.backend}`, errorMessage: null, stderr: "", outage: null,
+					answer: `answered by ${request.backend}`, errorMessage: null, stderr: "", outage: null, backendFailed: false,
 					usage: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 10, turns: 2 },
 					...replies[request.backend],
 				};
@@ -328,9 +328,12 @@ describe("a CLI backend on a firstAvailable route", () => {
 	});
 
 	it("goes on to the next one, and keeps later calls off the one that failed", async () => {
-		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN } });
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
 		const pi = host(port);
-		expect(answer(await pi.one({}, "reader"))).toContain("answered by agy");
+		const result = await pi.one({}, "reader");
+		expect(answer(result)).toContain("answered by agy");
+		// Both attempts are paid for; the context is the last one's.
+		expect(result.usage).toMatchObject({ input: 14, output: 6, turns: 4, contextTokens: 10 });
 		await pi.one({}, "reader");
 		expect(requests.map(({ backend }) => backend)).toEqual(["claude", "agy", "agy"]);
 		expect(JSON.parse(readFileSync(outageFile(), "utf8")).outages).toEqual({ claude: NO_LOGIN });
@@ -345,10 +348,59 @@ describe("a CLI backend on a firstAvailable route", () => {
 		expect(pi.notices.at(-1)).toContain("Backend claude is unavailable: 80% of the week used");
 	});
 
-	it("returns a failure that is the task's, once", async () => {
-		const { port, requests } = loom({ claude: FAILED });
-		expect(await host(port).one({}, "reader")).toMatchObject({ exitCode: 1, stopReason: "error", errorMessage: "Not logged in", messages: [] });
+	it("returns a failure that is the task's, once, also when it used up the backend", async () => {
+		for (const outage of [null, { ...NO_LOGIN, reason: "85% of the week used" }]) {
+			const { port, requests } = loom({ claude: { ...FAILED, outage } });
+			expect(await host(port).one({}, "reader")).toMatchObject({ exitCode: 1, stopReason: "error", errorMessage: "Not logged in", messages: [] });
+			expect(requests).toHaveLength(1);
+		}
+		expect(JSON.parse(readFileSync(outageFile(), "utf8")).outages.claude.reason).toBe("85% of the week used");
+	});
+
+	it("goes on when a backend cannot do this one task, and tries it again for the next", async () => {
+		const { port, requests } = loom({ agy: { ...FAILED, errorMessage: "agy needs a Git repository", backendFailed: true } });
+		const pi = host(port);
+		await pi.backends("use gemini");
+		const result = await pi.one({}, "reader");
+		expect(answer(result)).toContain("answered by claude");
+		expect(result.routing?.backend?.skipped).toContainEqual({ entry: "gemini", reason: "agy needs a Git repository" });
+		await pi.one({}, "reader");
+		expect(requests.map(({ backend }) => backend)).toEqual(["agy", "claude", "agy", "claude"]);
+		expect(existsSync(outageFile())).toBe(false);
+	});
+
+	it("stops with the user: the abort reaches the worker and no other backend gets the task", async () => {
+		const stop = new AbortController();
+		const { port, requests } = loom({ claude: { ...FAILED, stopReason: "aborted", outcome: "aborted", outage: NO_LOGIN } });
+		const run: CliWorkerPort["run"] = (request) => {
+			stop.abort();
+			expect(request.signal?.aborted).toBe(true);
+			return port.run(request);
+		};
+		const result = await host({ ...port, run }).run({ agent: "reader", task: "look" }, {}, stop.signal);
+		expect(result.details.results[0]).toMatchObject({ stopReason: "aborted", exitCode: 1 });
 		expect(requests).toHaveLength(1);
+	});
+
+	it("does each task of a parallel call and each step of a chain once", async () => {
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
+		const pi = host(port);
+		const parallel = await pi.run({ tasks: [{ agent: "reader", task: "one" }, { agent: "reader", task: "two" }] });
+		expect(parallel.details.results.map(answer)).toEqual([expect.stringContaining("answered by agy"), expect.stringContaining("answered by agy")]);
+		requests.length = 0;
+		const chain = await pi.run({ chain: [{ agent: "reader", task: "first" }, { agent: "reader", task: "after {previous}" }] });
+		expect(chain.details.results).toHaveLength(2);
+		expect(requests.map(({ task }) => task)).toEqual(["first", "after answered by agy"]);
+	});
+
+	it("is quiet about programs this machine does not have", async () => {
+		serves = "glm";
+		logins = { "openai-codex": true };
+		for (const port of [loom({}, ["agy", "claude"]).port, undefined]) {
+			const pi = host(port);
+			await pi.one({}, "reader");
+			expect(pi.notices).toEqual([]);
+		}
 	});
 
 	it("says which subagents get which backend", async () => {
@@ -359,6 +411,7 @@ describe("a CLI backend on a firstAvailable route", () => {
 		expect(claude).toBe("● claude  claude/claude-opus-5-6:high  only for subagents that just read");
 		expect(local).toStartWith("✗ local ");
 		expect(rest).toEqual([`○ parent  ${PARENT}:high`, "✗ gemini  agy is not installed or not signed in", "Changed for this session; /backends reset undoes it."]);
+		expect(pi.status()).toBe("subagents: claude to read, parent for the rest");
 		await pi.backends("off parent");
 		await pi.backends("off claude");
 		expect(pi.status()).toStartWith("subagents: no backend (local: ");
