@@ -71,6 +71,8 @@ export type BackendObservation = Readonly<{
 	logins: Readonly<Record<string, boolean>>;
 	outages: Readonly<Record<string, BackendOutage>>;
 	session: SessionBackends;
+	/** Providers that already failed the task being routed, and how: the launcher's own record of one task, which nothing observes. */
+	failed?: Readonly<Record<string, string>>;
 }>;
 
 export const NO_SESSION_BACKENDS: SessionBackends = Object.freeze({ first: null, off: Object.freeze([]) });
@@ -87,6 +89,15 @@ export type SkippedBackend = Readonly<{ entry: string; reason: string }>;
 
 /** Which entry of a `firstAvailable` list took a launch, and the ones passed over before it. */
 export type BackendChoice = Readonly<{ entry: string; skipped: readonly SkippedBackend[] }>;
+
+/**
+ * Programs that do a whole task themselves instead of serving a model to Pi. Loom runs them, and names
+ * the same two (its `core/cli-backend.ts`). As a provider in a target, each means that program.
+ */
+const CLI_BACKENDS = ["agy", "claude"] as const;
+export type CliBackend = (typeof CLI_BACKENDS)[number];
+
+export const isCliBackend = (provider: string): provider is CliBackend => CLI_BACKENDS.some((backend) => backend === provider);
 
 export type RuleSelector = Readonly<{
 	parentClass?: string;
@@ -128,6 +139,8 @@ export type RoutingRequest = Readonly<{
 	served?: ServedModels;
 	/** What the shell observed for `firstAvailable` lists. Absent is nothing observed: no login is proven. */
 	backends?: BackendObservation;
+	/** Why no CLI backend can do this work, null when they can. Absent is no Loom to run them. */
+	cliRefusal?: string | null;
 }>;
 
 /**
@@ -152,6 +165,8 @@ export type RoutingError =
 	| Readonly<{ kind: "ambiguous-rule"; ruleIds: readonly string[] }>
 	| Readonly<{ kind: "parent-unavailable"; ruleId: string }>
 	| Readonly<{ kind: "served-model-unknown"; ruleId: string; provider: string; reason: string }>
+	/** The rule names one CLI backend, and that program cannot do this work. */
+	| Readonly<{ kind: "backend-unfit"; ruleId: string; provider: string; reason: string }>
 	| Readonly<{ kind: "no-backend-available"; ruleId: string; target: string; skipped: readonly SkippedBackend[] }>;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -606,47 +621,68 @@ export function outageEnd(until: number, now: number = Date.now()): string {
 	return until - now < 86_400_000 ? clock : `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")} ${clock}`;
 }
 
+export const outageReason = ({ reason, until }: BackendOutage): string => `${reason}, back ${outageEnd(until)}`;
+
+/**
+ * Why a backend is passed over, for whoever tells the operator: they switched it off, it is a CLI backend
+ * this machine or session was never set up for, or it cannot be used now.
+ */
+export type UnavailableCause = "switched-off" | "not-set-up" | "down";
+type Unavailable = Readonly<{ cause: UnavailableCause; reason: string }>;
+
+const down = (reason: string): Unavailable => Object.freeze({ cause: "down", reason });
+const notSetUp = (reason: string): Unavailable => Object.freeze({ cause: "not-set-up", reason });
+
+/** Why `provider` can never take this work, or null when it can: only a CLI backend is limited so. */
+const unfitReason = (provider: string, { cliRefusal = "Loom, which runs it, is not loaded" }: Pick<RoutingRequest, "cliRefusal">): string | null =>
+	isCliBackend(provider) ? cliRefusal : null;
+
 /** Why `provider` cannot take a launch of `id` now, or undefined when it can. */
-function unavailableReason(
+function unavailability(
 	policy: ModelRoutingPolicy,
 	{ provider, id }: ModelReference,
-	served: ServedModels | undefined,
-	{ logins, outages }: BackendObservation,
-): string | undefined {
+	request: Pick<RoutingRequest, "served" | "cliRefusal">,
+	{ logins, outages, failed }: BackendObservation,
+): Unavailable | undefined {
+	const unfit = unfitReason(provider, request);
+	if (unfit !== null) return notSetUp(unfit);
+	const failure = ownEntry(failed, provider);
+	if (failure !== undefined) return down(failure);
 	const outage = ownEntry(outages, provider);
-	if (outage) return `${outage.reason}, back ${outageEnd(outage.until)}`;
+	if (outage) return down(outageReason(outage));
 	if (isServedProvider(policy, provider)) {
-		const probed = ownEntry(served, provider);
-		if (!probed) return `${provider} was not probed`;
-		if (!probed.ok) return probed.error;
-		return probed.value.id === id ? undefined : `${provider} serves ${probed.value.id} now, not ${id}`;
+		const probed = ownEntry(request.served, provider);
+		if (!probed) return down(`${provider} was not probed`);
+		if (!probed.ok) return down(probed.error);
+		return probed.value.id === id ? undefined : down(`${provider} serves ${probed.value.id} now, not ${id}`);
 	}
-	return ownEntry(logins, provider) ? undefined : `Pi has no saved login for ${provider}`;
+	if (ownEntry(logins, provider)) return undefined;
+	return isCliBackend(provider) ? notSetUp(`${provider} is not installed or not signed in`) : down(`Pi has no saved login for ${provider}`);
 }
 
 /** What one entry stands for in this session: the binding it would launch, or why it cannot. */
 export type BackendStatus = Readonly<{ entry: string }> &
-	(Readonly<{ kind: "available"; binding: ModelBinding }> | Readonly<{ kind: "unavailable"; reason: string }>);
+	(Readonly<{ kind: "available"; binding: ModelBinding }> | (Readonly<{ kind: "unavailable" }> & Unavailable));
 
 export function backendStatus(
 	policy: ModelRoutingPolicy,
 	entry: BackendEntry,
-	request: Pick<RoutingRequest, "parent" | "served" | "backends">,
+	request: Pick<RoutingRequest, "parent" | "served" | "backends" | "cliRefusal">,
 ): BackendStatus {
 	const backends = request.backends ?? NO_BACKEND_OBSERVATION;
-	const unavailable = (reason: string): BackendStatus => Object.freeze({ entry: entry.name, kind: "unavailable", reason });
-	if (backends.session.off.includes(entry.name)) return unavailable("switched off for this session");
+	const unavailable = (why: Unavailable): BackendStatus => Object.freeze({ entry: entry.name, kind: "unavailable", ...why });
+	if (backends.session.off.includes(entry.name)) return unavailable({ cause: "switched-off", reason: "switched off for this session" });
 	let binding: ModelBinding;
 	if (entry.use.kind === "parent") {
-		if (!request.parent) return unavailable("this session has no model");
+		if (!request.parent) return unavailable(down("this session has no model"));
 		binding = request.parent;
 	} else {
 		const bound = targetBinding(entry.use, request);
-		if (!bound.ok) return unavailable(bound.error.reason);
+		if (!bound.ok) return unavailable(down(bound.error.reason));
 		binding = bound.value;
 	}
-	const reason = unavailableReason(policy, binding.model, request.served, backends);
-	return reason === undefined ? Object.freeze({ entry: entry.name, kind: "available", binding }) : unavailable(reason);
+	const why = unavailability(policy, binding.model, request, backends);
+	return why === undefined ? Object.freeze({ entry: entry.name, kind: "available", binding }) : unavailable(why);
 }
 
 /**
@@ -721,6 +757,9 @@ export function resolveModelRoute(
 			effective = chosen.value.binding;
 			backend = chosen.value.backend;
 		} else {
+			const provider = target.kind === "exact" ? target.model.provider : target.provider;
+			const unfit = unfitReason(provider, request);
+			if (unfit !== null) return { ok: false, error: { kind: "backend-unfit", ruleId: winner.id, provider, reason: unfit } };
 			const bound = targetBinding(target, request);
 			if (!bound.ok) return { ok: false, error: { kind: "served-model-unknown", ruleId: winner.id, ...bound.error } };
 			effective = bound.value;
@@ -750,6 +789,8 @@ export function routingErrorMessage(error: RoutingError): string {
 			return `routing rule ${error.ruleId} requires an active parent model`;
 		case "served-model-unknown":
 			return `routing rule ${error.ruleId} routes to whatever ${error.provider} serves, but what it serves could not be determined: ${error.reason}`;
+		case "backend-unfit":
+			return `routing rule ${error.ruleId} routes to ${error.provider}, which cannot do this work: ${error.reason}`;
 		case "no-backend-available":
 			return `no backend is available: ${error.skipped.map(({ entry, reason }) => `${entry}: ${reason}`).join("; ")}`;
 		default:

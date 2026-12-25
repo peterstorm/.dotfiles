@@ -27,6 +27,8 @@ export type SubagentRoutingSnapshot = Readonly<{
 	served?: ServedModels;
 	/** What was observed for the policy's `firstAvailable` lists, once per tool call (model-routing/backends.ts). */
 	backends?: BackendObservation;
+	/** Whether CLI backends can do the work (`RoutingRequest.cliRefusal`): the session's answer, then each task's own. */
+	cliRefusal?: string | null;
 }>;
 
 export type RoutingAudit = Readonly<{
@@ -71,13 +73,14 @@ export async function buildRoutingSnapshot(
 	});
 }
 
-/** The snapshot with `outages` for the ones it was taken with, some of which may have ended since. */
+/** The snapshot with `outages` for the ones it was taken with, some of which may have ended since, and without the providers that already `failed` this task. */
 export function withOutages(
 	snapshot: SubagentRoutingSnapshot,
 	outages: Readonly<Record<string, BackendOutage>>,
+	failed: Readonly<Record<string, string>> = {},
 ): SubagentRoutingSnapshot {
 	if (snapshot.backends === undefined) return snapshot;
-	return Object.freeze({ ...snapshot, backends: Object.freeze({ ...snapshot.backends, outages }) });
+	return Object.freeze({ ...snapshot, backends: Object.freeze({ ...snapshot.backends, outages, failed }) });
 }
 
 export function parentBinding(
@@ -119,6 +122,7 @@ export function resolveSubagentRoute(
 			agent: agent.name,
 			served: snapshot.served,
 			backends: snapshot.backends,
+			cliRefusal: snapshot.cliRefusal,
 		},
 		snapshot.policyDigest,
 	);

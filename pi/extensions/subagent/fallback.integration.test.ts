@@ -1,6 +1,7 @@
 /**
  * Fallback through the registered `subagent` tool: a real model listing over HTTP, a fake Pi child
- * that fails or answers by the model it was started with, and the outage file on disk.
+ * that fails or answers by the model it was started with, a stand-in for Loom's CLI worker port, and
+ * the outage file on disk.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,10 +10,12 @@ import { join } from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import subagentExtension, { type SubagentDetails } from "./index";
+import { LOOM_SUBAGENT_LAUNCH_CHANNEL } from "./loom-launch-port";
+import { LOOM_CLI_WORKER_CHANNEL, type CliWorkerPort, type CliWorkerRequest, type CliWorkerResult } from "./loom-cli-port";
 
 const LOCAL = "desktop-vllm/glm";
 const PARENT = "openai-codex/gpt";
-const GEMINI = "agy/gemini-helium";
+const GEMINI = "google/gemini-helium";
 const UNREACHABLE = { error: "Connection error.: connect ECONNREFUSED 192.0.2.1:8000" };
 const QUOTA = { error: "You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min." };
 
@@ -48,24 +51,24 @@ let server: ReturnType<typeof Bun.serve>;
 let serves: string | null;
 let logins: Record<string, boolean>;
 
-beforeEach(() => {
-	root = mkdtempSync(join(tmpdir(), "subagent-fallback-"));
-	serves = "glm";
-	logins = { "openai-codex": true, agy: true };
-	server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (serves === null ? new Response("down", { status: 503 }) : Response.json({ data: [{ id: serves }] })) });
-	mkdirSync(join(root, ".pi", "agents"), { recursive: true });
-	writeFileSync(join(root, ".pi", "agents", "fixture.md"), "---\nname: fixture\ndescription: fallback fixture\n---\nDo the task.\n");
+const writePolicy = (targets: Record<string, unknown>, firstAvailable: readonly string[]): void =>
 	writeFileSync(join(root, "model-routing.json"), JSON.stringify({
 		schemaVersion: 1,
 		defaultClass: "cloud",
 		modelClasses: { local: ["desktop-vllm/*"] },
-		targets: {
-			local: { served: "desktop-vllm", thinkingLevel: "max" },
-			gemini: { model: GEMINI, thinkingLevel: "high" },
-			list: { firstAvailable: ["local", "parent", "gemini"] },
-		},
+		targets: { local: { served: "desktop-vllm", thinkingLevel: "max" }, ...targets, list: { firstAvailable } },
 		rules: [{ id: "cloud", when: { parentClass: "cloud" }, use: { kind: "named", target: "list" } }],
 	}));
+
+beforeEach(() => {
+	root = mkdtempSync(join(tmpdir(), "subagent-fallback-"));
+	serves = "glm";
+	logins = { "openai-codex": true, google: true };
+	server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (serves === null ? new Response("down", { status: 503 }) : Response.json({ data: [{ id: serves }] })) });
+	mkdirSync(join(root, ".pi", "agents"), { recursive: true });
+	writeFileSync(join(root, ".pi", "agents", "fixture.md"), "---\nname: fixture\ndescription: fallback fixture\n---\nDo the task.\n");
+	writeFileSync(join(root, ".pi", "agents", "reader.md"), "---\nname: reader\ndescription: only reads\ntools: read, grep\n---\nRead.\n");
+	writePolicy({ gemini: { model: GEMINI, thinkingLevel: "high" } }, ["local", "parent", "gemini"]);
 	const child = join(root, "fake-pi");
 	writeFileSync(child, FAKE_PI);
 	chmodSync(child, 0o755);
@@ -85,13 +88,20 @@ afterEach(async () => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-function host() {
+/** A session's host. `refusal` is why Loom's launch port refuses every launch it is asked about; left out, it knows of none. */
+function host(cliWorkers?: CliWorkerPort, refusal?: string) {
 	let tool: Tool | undefined;
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 	const notices: string[] = [];
 	let status: string | undefined;
 	subagentExtension({
-		events: { emit: () => {}, on: () => () => {} },
+		events: {
+			emit: (channel: string, event: { kind?: string; respond?: (answer: unknown) => void }) => {
+				if (channel === LOOM_CLI_WORKER_CHANNEL && cliWorkers) event.respond?.(cliWorkers);
+				if (channel === LOOM_SUBAGENT_LAUNCH_CHANNEL && event.kind === "resolve" && refusal !== undefined) event.respond?.({ kind: "refused", reason: refusal });
+			},
+			on: () => () => {},
+		},
 		registerTool: (registered: unknown) => { tool = registered as Tool; },
 		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, command),
 		sendMessage: () => {},
@@ -117,14 +127,14 @@ function host() {
 		},
 		sessionManager: { getSessionId: () => "session" },
 	};
-	const run = (params: Record<string, unknown>, behavior: Behavior = {}) => {
+	const run = (params: Record<string, unknown>, behavior: Behavior = {}, signal?: AbortSignal) => {
 		process.env.FAKE_PI_BEHAVIOR = JSON.stringify(behavior);
-		return registered.execute("call", { agentScope: "project", confirmProjectAgents: false, ...params }, undefined, undefined, ctx);
+		return registered.execute("call", { agentScope: "project", confirmProjectAgents: false, ...params }, signal, undefined, ctx);
 	};
 	return {
 		run,
-		one: async (behavior: Behavior = {}) => {
-			const result = await run({ agent: "fixture", task: "look" }, behavior);
+		one: async (behavior: Behavior = {}, agent = "fixture") => {
+			const result = await run({ agent, task: "look" }, behavior);
 			const [only] = result.details.results;
 			if (only === undefined) throw new Error("no result");
 			return only;
@@ -297,6 +307,180 @@ describe("a subagent on a firstAvailable route", () => {
 				expect(pi.rendered(result, expanded).match(/↪ parent \(local: unreachable, back \d\d:\d\d\)/g)).toHaveLength(2);
 			}
 		}
+	});
+});
+
+describe("a CLI backend on a firstAvailable route", () => {
+	type Reply = Partial<CliWorkerResult>;
+	const FAILED: Reply = { answer: null, exitCode: 1, stopReason: "error", outcome: "failed", errorMessage: "Not logged in" };
+	const NO_LOGIN = { reason: "login refused", until: Date.now() + 3_600_000 };
+
+	/** Loom's port with stand-ins for both programs: each answers with its own name unless `replies` says otherwise. */
+	const loom = (replies: Readonly<Partial<Record<string, Reply>>> = {}, signedOut: readonly string[] = []) => {
+		const requests: CliWorkerRequest[] = [];
+		const port: CliWorkerPort = {
+			signedIn: (backend) => !signedOut.includes(backend),
+			refusal: ({ agent, tools }) => (tools === null ? `${agent} may use every tool` : null),
+			run: async (request) => {
+				requests.push(request);
+				request.onStep({ name: "read", args: { path: "/repo/a.ts" } });
+				return {
+					backend: request.backend, evidence: `${request.backend}-result`, outcome: "success", exitCode: 0, stopReason: "stop",
+					answer: `answered by ${request.backend}`, errorMessage: null, stderr: "", outage: null, backendFailed: false,
+					usage: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 10, turns: 2 },
+					...replies[request.backend],
+				};
+			},
+		};
+		return { port, requests };
+	};
+
+	beforeEach(() => {
+		serves = null;
+		logins = { "openai-codex": false };
+		writePolicy({
+			claude: { model: "claude/claude-opus-5-6", thinkingLevel: "high" },
+			gemini: { model: "agy/gemini-helium", thinkingLevel: "high" },
+		}, ["local", "parent", "claude", "gemini"]);
+	});
+
+	it("does a read-only subagent's task through Loom and shows it as a native one", async () => {
+		const { port, requests } = loom();
+		const pi = host(port);
+		const result = await pi.run({ agent: "reader", task: "look" });
+		expect(launched()).toEqual([]);
+		expect(requests).toMatchObject([{ backend: "claude", model: "claude-opus-5-6", thinking: "high", agent: "reader", tools: ["read", "grep"], systemPrompt: "Read.", task: "look", cwd: root }]);
+		expect(result.isError).toBeUndefined();
+		expect(result.content).toEqual([{ type: "text", text: "answered by claude" }]);
+		// Loom reads these three by name.
+		expect(result.details.results[0]).toMatchObject({ backend: "claude", evidence: "claude-result", outcome: "success", exitCode: 0, usage: { input: 7, turns: 2 } });
+		for (const expanded of [false, true]) {
+			expect(pi.rendered(result, expanded)).toMatch(/✓ reader[^]*→ read \/repo\/a\.ts[^]*answered by claude[^]*2 turns ↑7 ↓3 .*claude\/claude-opus-5-6:high ↪ claude \(local: /);
+		}
+	});
+
+	it("passes them over for a subagent that does more than read", async () => {
+		const { port, requests } = loom();
+		const result = await host(port).one();
+		expect(requests).toEqual([]);
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr).toContain("claude: fixture may use every tool; gemini: fixture may use every tool");
+	});
+
+	it("goes on to the next one, and keeps later calls off the one that failed", async () => {
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
+		const pi = host(port);
+		const result = await pi.one({}, "reader");
+		expect(answer(result)).toContain("answered by agy");
+		// Both attempts are paid for; the context is the last one's.
+		expect(result.usage).toMatchObject({ input: 14, output: 6, turns: 4, contextTokens: 10 });
+		await pi.one({}, "reader");
+		expect(requests.map(({ backend }) => backend)).toEqual(["claude", "agy", "agy"]);
+		expect(JSON.parse(readFileSync(outageFile(), "utf8")).outages).toEqual({ claude: NO_LOGIN });
+	});
+
+	it("keeps an answer that used up the backend, and asks it for no more", async () => {
+		const { port, requests } = loom({ claude: { outage: { ...NO_LOGIN, reason: "80% of the week used, the rest is kept for you" } } });
+		const pi = host(port);
+		expect(answer(await pi.one({}, "reader"))).toContain("answered by claude");
+		expect(answer(await pi.one({}, "reader"))).toContain("answered by agy");
+		expect(requests).toHaveLength(2);
+		expect(pi.notices.at(-1)).toContain("Backend claude is unavailable: 80% of the week used");
+	});
+
+	it("returns a failure that is the task's, once, also when it used up the backend", async () => {
+		for (const outage of [null, { ...NO_LOGIN, reason: "85% of the week used" }]) {
+			const { port, requests } = loom({ claude: { ...FAILED, outage } });
+			expect(await host(port).one({}, "reader")).toMatchObject({ exitCode: 1, stopReason: "error", errorMessage: "Not logged in", messages: [] });
+			expect(requests).toHaveLength(1);
+		}
+		expect(JSON.parse(readFileSync(outageFile(), "utf8")).outages.claude.reason).toBe("85% of the week used");
+	});
+
+	it("goes on when a backend cannot do this one task, and tries it again for the next", async () => {
+		const { port, requests } = loom({ agy: { ...FAILED, errorMessage: "agy needs a Git repository", backendFailed: true } });
+		const pi = host(port);
+		await pi.backends("use gemini");
+		const result = await pi.one({}, "reader");
+		expect(answer(result)).toContain("answered by claude");
+		expect(result.routing?.backend?.skipped).toContainEqual({ entry: "gemini", reason: "agy needs a Git repository" });
+		await pi.one({}, "reader");
+		expect(requests.map(({ backend }) => backend)).toEqual(["agy", "claude", "agy", "claude"]);
+		expect(existsSync(outageFile())).toBe(false);
+	});
+
+	it("stops with the user: the abort reaches the worker and no other backend gets the task", async () => {
+		const stop = new AbortController();
+		const { port, requests } = loom({ claude: { ...FAILED, stopReason: "aborted", outcome: "aborted", outage: NO_LOGIN } });
+		const run: CliWorkerPort["run"] = (request) => {
+			stop.abort();
+			expect(request.signal?.aborted).toBe(true);
+			return port.run(request);
+		};
+		const result = await host({ ...port, run }).run({ agent: "reader", task: "look" }, {}, stop.signal);
+		expect(result.details.results[0]).toMatchObject({ stopReason: "aborted", exitCode: 1 });
+		expect(requests).toHaveLength(1);
+	});
+
+	it("does each task of a parallel call and each step of a chain once", async () => {
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
+		const pi = host(port);
+		const parallel = await pi.run({ tasks: [{ agent: "reader", task: "one" }, { agent: "reader", task: "two" }] });
+		expect(parallel.details.results.map(answer)).toEqual([expect.stringContaining("answered by agy"), expect.stringContaining("answered by agy")]);
+		requests.length = 0;
+		const chain = await pi.run({ chain: [{ agent: "reader", task: "first" }, { agent: "reader", task: "after {previous}" }] });
+		expect(chain.details.results).toHaveLength(2);
+		expect(requests.map(({ task }) => task)).toEqual(["first", "after answered by agy"]);
+	});
+
+	it("does each pooled task once, and goes on to the next backend there too", async () => {
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
+		const pi = host(port);
+		const result = await pi.run({ pool: true, tasks: [{ agent: "reader", task: "one" }, { agent: "reader", task: "two" }] });
+		expect(result.details.results.map(answer)).toEqual([expect.stringContaining("answered by agy"), expect.stringContaining("answered by agy")]);
+		expect(requests.filter(({ backend }) => backend === "agy").map(({ task }) => task).toSorted()).toEqual(["one", "two"]);
+		expect(launched()).toEqual([]);
+	});
+
+	it("starts no worker, on any backend, when Loom refuses the launch", async () => {
+		const { port, requests } = loom();
+		const result = await host(port, "the checkout moved").one({}, "reader");
+		expect(result).toMatchObject({ exitCode: 1, messages: [] });
+		expect(result.stderr).toContain("Loom subagent launch was refused: the checkout moved");
+		expect(requests).toEqual([]);
+		expect(existsSync(outageFile())).toBe(false);
+	});
+
+	it("is quiet about programs this machine does not have", async () => {
+		serves = "glm";
+		logins = { "openai-codex": true };
+		for (const port of [loom({}, ["agy", "claude"]).port, undefined]) {
+			const pi = host(port);
+			await pi.one({}, "reader");
+			expect(pi.notices).toEqual([]);
+		}
+	});
+
+	it("says which subagents get which backend", async () => {
+		logins = { "openai-codex": true };
+		const pi = host(loom({}, ["agy"]).port);
+		const [heading, claude, local, ...rest] = (await pi.backends("use claude"))?.split("\n") ?? [];
+		expect(heading).toBe("Subagents that only read use claude; the others use parent.");
+		expect(claude).toBe("● claude  claude/claude-opus-5-6:high  only for subagents that just read");
+		expect(local).toStartWith("✗ local ");
+		expect(rest).toEqual([`○ parent  ${PARENT}:high`, "✗ gemini  agy is not installed or not signed in", "Changed for this session; /backends reset undoes it."]);
+		expect(pi.status()).toBe("subagents: claude to read, parent for the rest");
+		await pi.backends("off parent");
+		await pi.backends("off claude");
+		expect(pi.status()).toStartWith("subagents: no backend (local: ");
+		await pi.backends("on claude");
+		expect(pi.status()).toStartWith("subagents: claude to read, no backend for the rest (local: ");
+	});
+
+	it("needs Loom in the session, whatever is signed in", async () => {
+		const pi = host();
+		expect((await pi.one({}, "reader")).stderr).toContain("claude: Loom, which runs it, is not loaded");
+		expect(await pi.backends("")).toStartWith("No backend is available: subagents are refused.");
 	});
 });
 

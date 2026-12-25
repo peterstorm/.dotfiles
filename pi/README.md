@@ -724,13 +724,15 @@ instead of a fixed id:
 | desktop-vllm model (any primary, even one that is not the served one) | The model desktop-vllm serves now, at `max` (`local-desktop-children-use-served`). Refused while the desktop is down: such a parent has no other model |
 | Any other local model (e.g. `llama.cpp/*`) | The local parent itself (`other-local-children-inherit-parent`): desktop-vllm's served model says nothing about it |
 | Cloud model, agent `worker` | The cloud parent itself (`cloud-workers-use-parent`) |
-| Any other cloud or unknown model | The model desktop-vllm serves now, at `max`; the cloud parent itself while the desktop is down (`cloud-children-use-served`) |
+| Any other cloud or unknown model | The model desktop-vllm serves now, at `max`; while the desktop is down the cloud parent itself, and after it `claude` and `agy` for a subagent that only reads (`cloud-children-use-served`) |
 
 ```json
 {
   "targets": {
     "local": { "served": "desktop-vllm", "thinkingLevel": "max" },
-    "default": { "firstAvailable": ["local", "parent"] }
+    "claude": { "model": "claude/claude-opus-5-6", "thinkingLevel": "high" },
+    "gemini": { "model": "agy/gemini-helium", "thinkingLevel": "high" },
+    "default": { "firstAvailable": ["local", "parent", "claude", "gemini"] }
   }
 }
 ```
@@ -758,6 +760,7 @@ available one takes the launch. A backend is passed over when:
 - its server does not answer, or serves another model than the entry needs;
 - Pi has no saved login for its provider (`/login`, or a key in `models.json`; a key read from the
   environment, or given with `pi --api-key`, does not count);
+- it is `claude` or `agy` and cannot do this subagent's work (see below);
 - it had an outage that has not ended yet;
 - you switched it off.
 
@@ -770,6 +773,21 @@ admitted, and so does one with Loom's one-time write grant: a second child could
 for `maxAttempts` of a pooled call too. Loom then issues the task again, and that launch takes the next
 backend. Only a child that Pi refused to start for want of a login leaves the grant whole, and then the
 next backend gets the task at once.
+
+**`claude` and `agy`** are programs, not models Pi can talk to. A target whose provider is one of these
+names hands the whole task to that program, signed in with the login you gave it in a terminal, so it uses
+that subscription. The subagent looks like any other: its reads appear as they happen, and its result is
+shown the same way. Three limits:
+
+- Only a subagent whose `tools` are all `read`, `grep`, `find` or `ls` runs there, and two of Loom's
+  verifiers. Any other goes to the next backend, or is refused with the reason.
+- Loom runs them (its ADR-0183), so its package must be loaded in the session.
+- Once subagents find 80% of your Claude week used, `claude` counts as out until the week resets, so the
+  rest is yours. For another share, set `PI_CLAUDE_WEEKLY_SHARE` (1 to 100) before you start Pi. If
+  `claude` is already out because of the share, also run `/backends reset`.
+
+`agy` works in a throwaway copy of the repository, with your uncommitted changes in it, and only inside a
+Git repository.
 
 **What you see.** The footer names the backend in use while it is not the first one, a notice appears
 once when a backend goes down or comes back, and a result that fell back says so:
@@ -789,7 +807,7 @@ usage limit without one, 5 for a refused login, 1 or 2 for the rest). Pi has ret
 is over the backend is tried again; if it still fails, that costs one failed launch. A `subagent` call that
 is already running keeps the outages it met itself, also after `/backends reset`.
 
-Loom decides the same routes with its own resolver (its ADR-0180), from the same file and the same
+Loom decides the same routes with its own resolver (its ADR-0180 and ADR-0183), from the same file and the same
 session choice. `model-routing/routing-contract.json` holds the cases both must pass: change it in
 both repositories together.
 

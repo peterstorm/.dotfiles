@@ -4,7 +4,7 @@
  */
 import { isContextOverflow, isRetryableAssistantError, type Message } from "@earendil-works/pi-ai";
 import { classifyOutage } from "../model-routing/backends.js";
-import type { BackendOutage } from "../model-routing/policy.js";
+import { outageReason, type BackendOutage } from "../model-routing/policy.js";
 
 export type AttemptEnd = Readonly<{
 	exitCode: number;
@@ -13,6 +13,9 @@ export type AttemptEnd = Readonly<{
 	stopReason?: string;
 	errorMessage?: string;
 	protocolErrors?: readonly string[];
+	/** What a CLI worker reports about its backend, which decides instead of the error's text. A Pi child reports neither. */
+	outage?: BackendOutage | null;
+	backendFailed?: boolean;
 }>;
 
 /** How Pi reports a login it lacks or cannot refresh: on stderr, before the child sends any message. */
@@ -23,10 +26,12 @@ const missingLogin = ({ exitCode, messages, stderr }: AttemptEnd): string | unde
 	exitCode === 0 || messages.length > 0 ? undefined : NO_LOGIN.exec(stderr)?.[0];
 
 /**
- * The outage that ended an attempt, or undefined when the attempt succeeded or failed for any other
- * reason. Only the provider's own error counts: never the child's prose, a tool's output or a crash.
+ * The outage an attempt met, or undefined when it met none. A CLI worker can meet one and still answer, or
+ * fail for another reason: its run used up what the backend may be used for. In a Pi child it is what ended the
+ * attempt, and only the provider's own error counts: never the child's prose, a tool's output or a crash.
  */
 export function backendOutage(end: AttemptEnd, now: number): BackendOutage | undefined {
+	if (end.outage !== undefined) return end.outage ?? undefined;
 	if (end.stopReason === "error") {
 		// Pi has already retried an error it counts as transient, so one that still ends the child has lasted.
 		const last = end.messages.findLast((message) => message.role === "assistant");
@@ -36,6 +41,16 @@ export function backendOutage(end: AttemptEnd, now: number): BackendOutage | und
 	}
 	const refusal = missingLogin(end);
 	return refusal === undefined ? undefined : classifyOutage(refusal, false, now);
+}
+
+/**
+ * Why the backend, and not the task or the user, is what ended a failed attempt; undefined when it is not.
+ * A CLI backend can fail without an outage: it cannot do this task where it runs, but the next task may fit.
+ */
+export function backendFailure(end: AttemptEnd, outage: BackendOutage | undefined): string | undefined {
+	if (end.stopReason === "aborted" || end.backendFailed === false) return undefined;
+	if (outage !== undefined) return outageReason(outage);
+	return end.backendFailed ? (end.errorMessage ?? "it could not run this task") : undefined;
 }
 
 /** Loom's one-time permission to write, spelled as Loom reads it: a task may well quote the marker's name. */

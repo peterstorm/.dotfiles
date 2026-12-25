@@ -163,6 +163,12 @@ describe("the outage books", () => {
 		expect(call.current()).toEqual({});
 	});
 
+	it("asks the CLI backends' own login, whatever Pi stores under their names", () => {
+		const registry = { getProviderAuthStatus: () => ({ configured: true, source: "stored" }) };
+		const { logins } = observeBackends(["agy", "claude", "openai-codex"], registry, dir, fileOutageBook(dir), {}, (backend) => backend === "claude");
+		expect(logins).toEqual({ agy: false, claude: true, "openai-codex": true });
+	});
+
 	it("proves a login only by one Pi saved", () => {
 		const sources: Record<string, { configured: boolean; source?: string }> = {
 			stored: { configured: true, source: "stored" },
@@ -173,7 +179,7 @@ describe("the outage books", () => {
 			none: { configured: false },
 		};
 		const loginsOf = (known: typeof sources) =>
-			observeBackends(Object.keys(known), { getProviderAuthStatus: (provider) => known[provider] }, dir, fileOutageBook(dir), {}).logins;
+			observeBackends(Object.keys(known), { getProviderAuthStatus: (provider) => known[provider] }, dir, fileOutageBook(dir), {}, () => false).logins;
 		expect(loginsOf(sources)).toEqual({ stored: true, unresolved: true, key: true, command: true, environment: false, none: false });
 		// `pi --api-key` covers whatever is saved, and is not passed on to a child.
 		const covered = { saved: { configured: true, source: "runtime" }, unsaved: { configured: true, source: "runtime" } };

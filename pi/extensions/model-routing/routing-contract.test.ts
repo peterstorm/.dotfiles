@@ -45,7 +45,7 @@ describe("the routing contract shared with Loom", () => {
 	const policy = policyOf(contract.policy);
 
 	it.each(contract.cases)("$name", ({ parent, agent, profile, route }) => {
-		const routed = resolveModelRoute(policy, { ...request(parent, agent, profile), served: servedModels(contract.served) }, "contract");
+		const routed = resolveModelRoute(policy, { ...request(parent, agent, profile), cliRefusal: null, served: servedModels(contract.served) }, "contract");
 		if (!routed.ok) throw new Error(JSON.stringify(routed.error));
 		const model = routed.value.effective?.model;
 		expect(`${model?.provider}/${model?.id}`).toBe(route);
@@ -54,9 +54,10 @@ describe("the routing contract shared with Loom", () => {
 	describe("firstAvailable", () => {
 		const fallback = policyOf(contract.fallback.policy);
 
-		it.each(contract.fallback.cases)("$name", ({ parent, agent, profile, served, logins, outages, session, route, skipped }) => {
+		it.each(contract.fallback.cases)("$name", ({ parent, agent, profile, cliRefusal, served, logins, outages, session, route, skipped }) => {
 			const routed = resolveModelRoute(fallback, {
 				...request(parent, agent, profile),
+				cliRefusal,
 				served: servedModels(served),
 				backends: { logins: present<boolean>(logins), outages: present<BackendOutage>(outages), session },
 			}, "contract");

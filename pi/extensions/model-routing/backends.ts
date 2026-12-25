@@ -9,9 +9,11 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+	isCliBackend,
 	NO_SESSION_BACKENDS,
 	type BackendObservation,
 	type BackendOutage,
+	type CliBackend,
 	type SessionBackends,
 } from "./policy.js";
 
@@ -212,15 +214,17 @@ function hasStoredEntry(agentDir: string, provider: string): boolean {
 	}
 }
 
-/** Observe the backends of `providers` for one tool call. */
+/** Observe the backends of `providers` for one tool call. A CLI backend keeps its own login, which Pi does not know of. */
 export function observeBackends(
 	providers: readonly string[],
 	registry: AuthRegistry,
 	agentDir: string,
 	book: OutageBook,
 	env: Readonly<Record<string, string | undefined>>,
+	isCliSignedIn: (backend: CliBackend) => boolean,
 ): BackendObservation {
 	const hasSavedLogin = (provider: string): boolean => {
+		if (isCliBackend(provider)) return isCliSignedIn(provider);
 		const { source } = registry.getProviderAuthStatus(provider);
 		// `pi --api-key` hides the saved login, which is the one a child, started without that key, uses.
 		if (source === "runtime") return hasStoredEntry(agentDir, provider);
