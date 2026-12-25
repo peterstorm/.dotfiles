@@ -60,14 +60,15 @@ the warnings go, `homelab-wifi-bredband` appears and the hourly check can log in
 ## Fugue live-test state
 
 `common/fugue-live-e2e.yaml` holds what fugue's `examples/live-e2e` kit cannot recreate without a new sign-in: the
-tenant's app and user ids and custody keys, the bot's secret, the test employee's password and authenticator secret,
+tenant's app and user ids and custody keys, the bot's secret, the passwords and authenticator secrets of the test
+employee and the second Teams approver,
 and two refresh tokens (they expire after about 90 days without use). The realm state is left out: each run makes a
 new one. Write the files back outside any repository, where the kit reads them:
 
 ```bash
 export E2E_STATE=~/.local/state/fugue-live-e2e
 (umask 077; mkdir -p "$E2E_STATE"
-for k in tenant teams frontend m365 admin_client user_entra; do
+for k in tenant teams frontend m365 admin_client user_entra approver; do
   sops -d --extract "[\"${k}_json\"]" secrets/common/fugue-live-e2e.yaml > "$E2E_STATE/${k/_/-}.json"
 done)
 ```
