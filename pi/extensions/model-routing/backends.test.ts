@@ -87,6 +87,13 @@ describe("the outage file and the session's choice", () => {
 	it.each([undefined, "", "{", "[]", '{"schemaVersion":2,"outages":{}}', '{"schemaVersion":1,"outages":{"a":{"reason":"x"}}}', '{"schemaVersion":1,"outages":{"a":{"reason":"x","until":1e300}}}'])(
 		"knows no outage from %p", (raw) => { expect(parseOutages(raw, NOW)).toEqual({}); });
 
+	it("does not believe an end further off than any quota window, and keeps the entries beside it", () => {
+		const DAY = 24 * 60 * MINUTE;
+		const [good, week] = [{ reason: "x", until: NOW + 1 }, { reason: "y", until: NOW + 7 * DAY }];
+		const text = JSON.stringify({ schemaVersion: 1, outages: { far: { reason: "x", until: NOW + 9 * DAY }, bad: { reason: "x" }, "": good, good, week } });
+		expect(parseOutages(text, NOW)).toEqual({ good, week });
+	});
+
 	it("reads a choice, and anything else as none", () => {
 		expect(parseSessionBackends('{"first":"parent","off":["local"]}')).toEqual({ first: "parent", off: ["local"] });
 		for (const raw of [undefined, "", "parent", '{"first":"a"}', '{"first":null,"off":[1]}', '{"first":null,"off":[],"x":1}']) {

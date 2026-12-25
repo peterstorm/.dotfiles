@@ -2,7 +2,7 @@
  * When a failed child says "this backend is out" and when its task may run again on the next one.
  * Pure: the launcher records the outage and runs the task (index.ts `runOnFirstAvailable`).
  */
-import { isRetryableAssistantError, type Message } from "@earendil-works/pi-ai";
+import { isContextOverflow, isRetryableAssistantError, type Message } from "@earendil-works/pi-ai";
 import { classifyOutage } from "../model-routing/backends.js";
 import { outageReason, type BackendOutage } from "../model-routing/policy.js";
 
@@ -31,6 +31,8 @@ export function backendOutage(end: AttemptEnd, now: number): BackendOutage | und
 	if (end.stopReason === "error") {
 		// Pi has already retried an error it counts as transient, so one that still ends the child has lasted.
 		const last = end.messages.findLast((message) => message.role === "assistant");
+		// A task too large for the model fails on every try, whatever else the error mentions.
+		if (last !== undefined && isContextOverflow(last)) return undefined;
 		return end.errorMessage === undefined ? undefined : classifyOutage(end.errorMessage, last !== undefined && isRetryableAssistantError(last), now);
 	}
 	if (end.exitCode === 0 || end.messages.length > 0) return undefined;
@@ -47,6 +49,12 @@ export function backendFailure(end: AttemptEnd, outage: BackendOutage | undefine
 	if (outage !== undefined) return outageReason(outage);
 	return end.backendFailed ? (end.errorMessage ?? "it could not run this task") : undefined;
 }
+
+/** Loom's one-time permission to write. The first child spends it when it starts, so another one could edit nothing. */
+const WRITE_GRANT = /<!-- LOOM_PI_WRITE_GRANT:/u;
+
+/** Whether a task is good for one child only, so that a failure goes back to the caller, who can issue it anew. */
+export const isSpentByOneChild = (task: string): boolean => WRITE_GRANT.test(task);
 
 /** Pi's tools that change nothing, so a task that used only these can start over. */
 const READ_ONLY_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls"]);

@@ -19,15 +19,16 @@ const GEMINI = "google/gemini-helium";
 const UNREACHABLE = { error: "Connection error.: connect ECONNREFUSED 192.0.2.1:8000" };
 const QUOTA = { error: "You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min." };
 
-/** What the child does on each model: fail with `error`, after calling `tools`, or answer with the model's name. */
-type Behavior = Readonly<Record<string, Readonly<{ error?: string; stderr?: string; tools?: readonly string[] }>>>;
+/** What the child does on each model: fail with `error`, after calling `tools` or once the file `waitsFor` is there, or answer with the model's name. */
+type Behavior = Readonly<Record<string, Readonly<{ error?: string; stderr?: string; tools?: readonly string[]; waitsFor?: string }>>>;
 
 const FAKE_PI = `#!/usr/bin/env node
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const model = args[args.indexOf("--model") + 1];
 fs.appendFileSync(process.env.FAKE_PI_LOG, model + "\\n");
-const { error, stderr, tools = [] } = JSON.parse(process.env.FAKE_PI_BEHAVIOR)[model] ?? {};
+const { error, stderr, tools = [], waitsFor } = JSON.parse(process.env.FAKE_PI_BEHAVIOR)[model] ?? {};
+while (waitsFor && !fs.existsSync(waitsFor)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 if (stderr) { process.stderr.write(stderr); process.exit(1); }
 const usage = { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 11, cost: { total: 0 } };
 const send = (message) => process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", usage, ...message } }) + "\\n");
@@ -218,6 +219,34 @@ describe("a subagent on a firstAvailable route", () => {
 		const result = await host().one(behavior);
 		expect(launched()).toEqual([LOCAL]);
 		expect(result.stopReason).toBe("error");
+	});
+
+	it("gives a task with a one-time write grant to one child only, and the next one to a backend that works", async () => {
+		const pi = host();
+		const issued = () => pi.run({ agent: "fixture", task: `Implement it.\n\n<!-- LOOM_PI_WRITE_GRANT:${"a".repeat(64)} -->` }, { [LOCAL]: UNREACHABLE });
+		expect((await issued()).isError).toBe(true);
+		expect(launched()).toEqual([LOCAL]);
+		expect((await issued()).details.results[0]?.exitCode).toBe(0);
+		expect(launched()).toEqual([LOCAL, PARENT]);
+	});
+
+	it("tells the caller of a parallel call why a task failed", async () => {
+		const step = { agent: "fixture", task: "look" };
+		const { content } = await host().run({ tasks: [step, step] }, { [LOCAL]: { error: "400 no such tool" } });
+		expect(JSON.stringify(content).match(/failed\\n\\n400 no such tool/g)).toHaveLength(2);
+	});
+
+	it("does not call a server back that a later call saw go down", async () => {
+		const pi = host();
+		await pi.backends("use parent");
+		const slow = pi.run({ agent: "fixture", task: "look" }, { [PARENT]: { ...QUOTA, waitsFor: join(root, "go") } });
+		while (launched().length === 0) await Bun.sleep(5);
+		serves = null;
+		await pi.one();
+		writeFileSync(join(root, "go"), "");
+		await slow;
+		expect(pi.notices.slice(1).map((notice) => notice.split(":")[0])).toEqual(["Backend local is unavailable", "Backend parent is unavailable"]);
+		expect(pi.status()).toMatch(/^subagents: gemini /);
 	});
 
 	it("keeps the provider's error and names every reason when no backend is left", async () => {

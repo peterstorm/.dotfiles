@@ -766,7 +766,8 @@ connection), the task starts again on the next one. That happens only if the sub
 nothing but `read`, `grep`, `find` and `ls`; after any other tool the failure is returned as it is,
 because the task may have changed something. A bad answer, or an error that is not known to be an
 outage, never moves a task. A Loom task with an emission descriptor also runs once, on the route Loom
-admitted.
+admitted, and so does one with Loom's one-time write grant: a second child could edit nothing. Loom then
+issues the task again, and that launch takes the next backend.
 
 **`claude` and `agy`** are programs, not models Pi can talk to. A target whose provider is one of these
 names hands the whole task to that program, signed in with the login you gave it in a terminal, so it uses
@@ -798,7 +799,8 @@ A choice lasts until Pi exits. Outages are shared by every session through
 `~/.pi/agent/cache/backend-outages.json`, each until the reset time the provider gave (15 minutes for a
 usage limit without one, 5 for a refused login, 1 or 2 for the rest). Pi has retried a request for about
 20 seconds before it reports such an error, so one dropped connection records nothing. When the time
-is over the backend is tried again; if it still fails, that costs one failed launch.
+is over the backend is tried again; if it still fails, that costs one failed launch. A `subagent` call that
+is already running keeps the outages it met itself, also after `/backends reset`.
 
 Loom decides the same routes with its own resolver (its ADR-0180 and ADR-0181), from the same file and the same
 session choice. `model-routing/routing-contract.json` holds the cases both must pass: change it in

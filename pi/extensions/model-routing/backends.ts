@@ -35,26 +35,27 @@ const hasExactly = (record: Readonly<Record<string, unknown>>, keys: readonly st
 
 const isName = (value: unknown): value is string => typeof value === "string" && value !== "";
 
-/** The last instant a `Date` can name; a later one could not be told to the user. */
-const MAX_INSTANT = 8_640_000_000_000_000;
+const MINUTE = 60_000;
+/** The furthest end of an outage that is believed. The longest known quota window is a week; a later end is a wrong clock or unit. */
+const MAX_OUTAGE_MS = 8 * 24 * 60 * MINUTE;
 
-function parseOutage(raw: unknown): BackendOutage | undefined {
+/** One recorded outage that is in force at `now`; undefined for one that has ended, and for anything else. */
+function parseOutage(raw: unknown, now: number): BackendOutage | undefined {
 	if (!isRecord(raw) || !hasExactly(raw, ["reason", "until"])) return undefined;
 	const { reason, until } = raw;
-	return isName(reason) && typeof until === "number" && Math.abs(until) <= MAX_INSTANT ? Object.freeze({ reason, until }) : undefined;
+	return isName(reason) && typeof until === "number" && until > now && until <= now + MAX_OUTAGE_MS ? Object.freeze({ reason, until }) : undefined;
 }
 
-/** The outages still in force at `now`. Text that is not what `serializeOutages` writes holds none. */
+/** The outages still in force at `now`. Each entry counts by itself: one that is not what `serializeOutages` writes is no outage. */
 export function parseOutages(raw: string | undefined, now: number): Outages {
 	const file = raw === undefined ? undefined : parsedJson(raw);
 	if (!isRecord(file) || !hasExactly(file, ["schemaVersion", "outages"]) || file.schemaVersion !== 1 || !isRecord(file.outages)) {
 		return Object.freeze({});
 	}
-	const parsed = Object.entries(file.outages).map(([provider, outage]) => [provider, parseOutage(outage)] as const);
-	if (parsed.some(([provider, outage]) => provider === "" || outage === undefined)) return Object.freeze({});
-	return Object.freeze(Object.fromEntries(
-		parsed.flatMap(([provider, outage]) => (outage !== undefined && outage.until > now ? [[provider, outage]] : [])),
-	));
+	return Object.freeze(Object.fromEntries(Object.entries(file.outages).flatMap(([provider, value]) => {
+		const outage = parseOutage(value, now);
+		return provider === "" || outage === undefined ? [] : [[provider, outage]];
+	})));
 }
 
 /** `outages` with one more: a provider keeps the outage that ends last, so a short one never cuts a long one short. */
@@ -76,10 +77,6 @@ export function parseSessionBackends(raw: string | undefined): SessionBackends {
 	const names: readonly unknown[] = off;
 	return names.every(isName) ? Object.freeze({ first, off: Object.freeze([...names]) }) : NO_SESSION_BACKENDS;
 }
-
-const MINUTE = 60_000;
-/** The longest a stated reset time is believed; the longest known quota window is a week. */
-const MAX_OUTAGE_MS = 8 * 24 * 60 * MINUTE;
 
 /** What an outage is called, and how long it holds when the error names no reset time. */
 type OutageKind = Readonly<{ reason: string; holdMs: number }>;
