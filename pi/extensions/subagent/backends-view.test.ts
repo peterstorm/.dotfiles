@@ -61,6 +61,28 @@ describe("what the user sees", () => {
 		);
 	});
 
+	it("says which kind of subagent gets which backend, whatever order they are listed in", () => {
+		const shown = (list: readonly string[], logins: Readonly<Record<string, boolean>> = {}) => {
+			const seen = backendsView({
+				policy: policyWith(list, { claude: { model: "claude/opus" }, gemini: { model: "agy/helium" } }), policyDigest: "d", parent: parentBinding({ provider: "openai-codex", id: "gpt" }, "high"),
+				served: UP, cliRefusals: { agy: null, claude: null }, backends: { logins: { "openai-codex": true, claude: true, agy: true, ...logins }, outages: {}, session: NO_SESSION_BACKENDS },
+			});
+			return [backendsReport(seen).split("\n")[0], backendsStatusLine(seen)];
+		};
+		expect(shown(["parent", "claude", "gemini"])).toEqual(["Subagents use parent.", undefined]);
+		expect(shown(["gemini", "claude", "parent"])).toEqual([
+			"Subagents that only read use gemini; implementers in a worktree of their own use claude; the others use parent.",
+			"subagents: gemini to read, claude to implement, parent for the rest",
+		]);
+		expect(shown(["claude", "gemini", "parent"])).toEqual([
+			"Subagents that only read and implementers in a worktree of their own use claude; the others use parent.",
+			"subagents: claude to read or implement, parent for the rest",
+		]);
+		expect(shown(["gemini", "parent", "claude"])).toEqual(["Subagents that only read use gemini; the others use parent.", "subagents: gemini to read, parent for the rest"]);
+		expect(shown(["gemini", "claude"])[0]).toBe("Subagents that only read use gemini; implementers in a worktree of their own use claude; the others are refused.");
+		expect(shown(["claude", "parent"], { "openai-codex": false })[1]).toBe("subagents: claude to read or implement, no backend for the rest");
+	});
+
 	it("explains a policy without a list", () => {
 		expect(backendsReport(backendsView({ policy: policyWith(undefined), policyDigest: "d" }))).toStartWith("No firstAvailable list");
 	});

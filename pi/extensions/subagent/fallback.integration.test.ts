@@ -491,10 +491,10 @@ describe("a CLI backend on a firstAvailable route", () => {
 		logins = { "openai-codex": true };
 		const pi = host(loom({}, ["agy"]).port);
 		const [heading, claude, local, ...rest] = (await pi.backends("use claude"))?.split("\n") ?? [];
-		expect(heading).toBe("Subagents that only read, and implementers in a worktree of their own, use claude; the others use parent.");
-		expect(claude).toBe("● claude  claude/claude-opus-5-6:high  only for subagents that just read, and implementers in a worktree of their own");
+		expect(heading).toBe("Subagents that only read and implementers in a worktree of their own use claude; the others use parent.");
+		expect(claude).toBe("● claude  claude/claude-opus-5-6:high  only for subagents that only read and implementers in a worktree of their own");
 		expect(local).toStartWith("✗ local ");
-		expect(rest).toEqual([`○ parent  ${PARENT}:high`, "✗ gemini  agy is not installed or not signed in", "Changed for this session; /backends reset undoes it."]);
+		expect(rest).toEqual([`● parent  ${PARENT}:high`, "✗ gemini  agy is not installed or not signed in", "Changed for this session; /backends reset undoes it."]);
 		expect(pi.status()).toBe("subagents: claude to read or implement, parent for the rest");
 		await pi.backends("off parent");
 		await pi.backends("off claude");
