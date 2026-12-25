@@ -1,0 +1,19 @@
+# Let's Encrypt, proven over plain HTTP on this node (HTTP-01), so no Cloudflare token lives here. It can
+# only succeed once the hostname's A record points at the node, not proxied.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: letsencrypt
+  annotations:
+    # cert-manager's CRDs come from the cluster bootstrap and may arrive after this app's first sync.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: cilium
+            serviceType: ClusterIP

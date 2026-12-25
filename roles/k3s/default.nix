@@ -18,11 +18,17 @@ in
     '';
   };
 
+  options.dotfiles.k3s.extraFlags = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+    description = "More `k3s server` flags for this machine, after the shared ones.";
+  };
+
   config = {
     services.k3s = {
       enable = true;
       role = "server";
-      extraFlags = lib.concatStringsSep " " [
+      extraFlags = lib.concatStringsSep " " ([
         "--disable servicelb"
         "--disable traefik"
         "--disable-kube-proxy"
@@ -33,7 +39,7 @@ in
         "--kubelet-arg=eviction-minimum-reclaim=imagefs.available=5%,nodefs.available=5%"
         "--node-ip=${cfg.nodeAddress}"
         "--advertise-address=${cfg.nodeAddress}"
-      ];
+      ] ++ cfg.extraFlags);
     };
 
     # Cilium manages its own network security via BPF; NixOS iptables firewall

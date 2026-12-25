@@ -1,0 +1,37 @@
+# The chatbot (repo peterstorm/chatbot, docs/runbooks/deploy.md): the API, the widget's backend and the
+# admin panel at /admin, on one hostname. PostgreSQL is Scaleway's managed instance, Redis the app
+# beside this one.
+#
+# One sync goes in waves, and Argo CD stops at the first that fails:
+#   -2  settings and secrets
+#   -1  the migrations (migrate-job.yaml)
+#    0  the server and everything else; the old pod leaves only when the new one is ready
+# Nothing comes after the server: a later wave would wait for it, and while a sync waits for a server that
+# cannot start, Argo CD does not pick up the push that fixes it.
+# The settings and secrets carry a hash of their content in their names, so a change to either rolls the
+# server.
+#
+# secrets.enc.yaml is written by scripts/seal-scaleway-chatbot.sh after `terraform apply`. Until it
+# exists this app cannot be built and Argo CD deploys nothing.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - migrate-job.yaml
+  - deployment.yaml
+  - service.yaml
+  - issuer.yaml
+  - ingress.yaml
+generators:
+  - secret-generator.yaml
+configMapGenerator:
+  - name: chatbot-settings
+    envs:
+      - settings.env
+    options:
+      annotations:
+        argocd.argoproj.io/sync-wave: "-2"
+images:
+  # The digest that scripts/image-smoke.sh passed on. The server and the migrations use the same one.
+  # All zeros: nothing is published yet, and nothing can start.
+  - name: ghcr.io/peterstorm/chatbot
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000

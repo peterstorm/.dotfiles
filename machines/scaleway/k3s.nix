@@ -10,8 +10,12 @@
 # a reinstall brings it all back. Versions and the ksops wiring match the homelab's.
 let
   nodeAddress = config.dotfiles.k3s.nodeAddress;
+  # 80 and 443 are the ingress's (cilium below). The API server and Cilium must agree on the range.
+  nodePorts = { from = 80; to = 32767; };
 in
 {
+  dotfiles.k3s.extraFlags = [ "--service-node-port-range=${toString nodePorts.from}-${toString nodePorts.to}" ];
+
   services.k3s.autoDeployCharts = {
     # Same chart as the homelab (k8s/terraform-homelab/helm-cilium: 1.19.8 is pinned there for the
     # CGroupSock feature-probe crash on 7.x kernels).
@@ -49,6 +53,49 @@ in
         envoy.resources = {
           requests = { cpu = "25m"; memory = "64Mi"; };
           limits.memory = "256Mi";
+        };
+        # Public traffic: Cilium answers node ports 80 and 443 on every address of the node, so it needs
+        # neither a cloud load balancer nor the public address written down here. The host-network mode
+        # would not do: it has one port for HTTP and HTTPS together.
+        # envoy sets X-Forwarded-Proto and appends the visitor's address to X-Forwarded-For
+        # (the chatbot's TRUSTED_PROXY_COUNT=1).
+        ingressController = {
+          enabled = true;
+          loadbalancerMode = "shared";
+          service = {
+            type = "NodePort";
+            insecureNodePort = 80;
+            secureNodePort = 443;
+          };
+        };
+        nodePort.range = "${toString nodePorts.from},${toString nodePorts.to}";
+      };
+    };
+
+    # Certificates for the ingresses. Same version as the homelab (k8s/terraform-homelab/helm-cert-manager).
+    # The issuer is the app's own (k8s/argocd-scaleway/chatbot/issuer.yaml).
+    cert-manager = {
+      repo = "https://charts.jetstack.io";
+      name = "cert-manager";
+      version = "v1.21.2";
+      hash = "sha256-c6VuFyjt1smfHzEIJhjDJZ0nmna369PUvcVHXCRC00o=";
+      targetNamespace = "cert-manager";
+      createNamespace = true;
+      values = {
+        crds.enabled = true;
+        prometheus.enabled = false;
+        startupapicheck.enabled = false;
+        resources = {
+          requests = { cpu = "10m"; memory = "48Mi"; };
+          limits.memory = "192Mi";
+        };
+        webhook.resources = {
+          requests = { cpu = "10m"; memory = "24Mi"; };
+          limits.memory = "96Mi";
+        };
+        cainjector.resources = {
+          requests = { cpu = "10m"; memory = "48Mi"; };
+          limits.memory = "192Mi";
         };
       };
     };
@@ -92,7 +139,14 @@ in
           limits.memory = "128Mi";
         };
 
-        configs.cm."kustomize.buildOptions" = "--enable-alpha-plugins --enable-exec";
+        configs.cm = {
+          "kustomize.buildOptions" = "--enable-alpha-plugins --enable-exec";
+          # Argo CD calls an Ingress healthy once a load balancer has given it an address. Here none ever
+          # does (node ports), and the app would say Progressing for good.
+          "resource.customizations.health.networking.k8s.io_Ingress" = ''
+            return { status = "Healthy", message = "served on the node's own ports" }
+          '';
+        };
 
         repoServer = {
           # kustomize + ksops run here per sync: the limit leaves room for that peak.
@@ -167,6 +221,9 @@ in
               prune = true;
               selfHeal = true;
             };
+            # A failed sync is retried, with the newest commit: without refresh the retries repeat the broken
+            # one for minutes while the push that fixes it waits.
+            retry = { limit = 5; refresh = true; };
             syncOptions = [ "CreateNamespace=true" "ServerSideApply=true" ];
           };
         };

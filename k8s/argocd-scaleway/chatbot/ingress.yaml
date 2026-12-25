@@ -1,0 +1,26 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: chatbot
+  annotations:
+    cert-manager.io/issuer: letsencrypt
+    # The server itself sends plain HTTP on to HTTPS. Cilium must not: it would redirect the path that
+    # Let's Encrypt checks as well, to an HTTPS that has no certificate yet.
+    ingress.cilium.io/force-https: disabled
+spec:
+  ingressClassName: cilium
+  tls:
+    - hosts:
+        - chat.dotslash.dev
+      secretName: chatbot-tls
+  rules:
+    - host: chat.dotslash.dev
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: chatbot
+                port:
+                  name: http

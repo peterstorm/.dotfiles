@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chatbot
+  labels:
+    app: chatbot
+spec:
+  # One: a second would run the background jobs twice and add nothing on a single node.
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    # The new pod must answer /health before the old one is stopped, so a version that cannot start
+    # never replaces one that runs.
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: chatbot
+  template:
+    metadata:
+      labels:
+        app: chatbot
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # A shutdown drains chats and jobs for up to 28 seconds, then closes its connections.
+      terminationGracePeriodSeconds: 45
+      imagePullSecrets:
+        - name: ghcr
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: chatbot
+          image: ghcr.io/peterstorm/chatbot
+          envFrom:
+            - configMapRef:
+                name: chatbot-settings
+            - secretRef:
+                name: chatbot-env
+          ports:
+            - name: http
+              containerPort: 3000
+          # Readiness only. /health fails when PostgreSQL or Redis is unreachable, and a restart fixes
+          # neither. Without the header the server answers 301, which counts as healthy.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+              httpHeaders:
+                - name: X-Forwarded-Proto
+                  value: https
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: database-ca
+              mountPath: /etc/chatbot
+              readOnly: true
+      volumes:
+        - name: database-ca
+          secret:
+            secretName: chatbot-database-ca

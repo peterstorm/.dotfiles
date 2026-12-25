@@ -1,0 +1,65 @@
+# The migrations. The server refuses to start on a database that lacks one, so they run in the wave before
+# it. On every sync: with nothing to apply it does nothing. When it fails, the running server is left alone.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: chatbot-migrate
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  # It stops at the first failure, and the cause needs a person: no retries.
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app: chatbot-migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: ghcr
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ghcr.io/peterstorm/chatbot
+          args: ["bun", "scripts/migrate.ts"]
+          # The database address and nothing else: the migrations need no API key.
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: chatbot-env
+                  key: DATABASE_URL
+            - name: NODE_EXTRA_CA_CERTS
+              valueFrom:
+                configMapKeyRef:
+                  name: chatbot-settings
+                  key: NODE_EXTRA_CA_CERTS
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: database-ca
+              mountPath: /etc/chatbot
+              readOnly: true
+      volumes:
+        - name: database-ca
+          secret:
+            secretName: chatbot-database-ca
