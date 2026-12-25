@@ -1,0 +1,120 @@
+import { describe, expect, it } from "bun:test";
+import { NO_SESSION_BACKENDS, parseModelRoutingPolicy, type BackendObservation, type ServedModels, type SessionBackends } from "../model-routing/policy";
+import { parseSessionBackends } from "../model-routing/backends";
+import {
+	applyBackendsRequest,
+	backendsCompletions,
+	backendsReport,
+	backendsStatusLine,
+	backendsView,
+	parseBackendsRequest,
+	serializeSessionBackends,
+	viewChanges,
+} from "./backends-view";
+import { parentBinding, type SubagentRoutingSnapshot } from "./model-routing";
+
+const policyWith = (firstAvailable: readonly string[] | undefined) => {
+	const parsed = parseModelRoutingPolicy({
+		schemaVersion: 1,
+		defaultClass: "cloud",
+		modelClasses: { local: ["desktop-vllm/*"] },
+		targets: { local: { served: "desktop-vllm", thinkingLevel: "max" }, ...(firstAvailable ? { list: { firstAvailable } } : {}) },
+		rules: [{ id: "all", when: { parentClass: "cloud" }, use: { kind: "named", target: firstAvailable ? "list" : "local" } }],
+	});
+	if (!parsed.ok) throw new Error(parsed.error.join("\n"));
+	return parsed.value;
+};
+const policy = policyWith(["local", "parent"]);
+const UP: ServedModels = { "desktop-vllm": { ok: true, value: { provider: "desktop-vllm", id: "glm" } } };
+const DOWN: ServedModels = { "desktop-vllm": { ok: false, error: "cannot reach desktop-vllm" } };
+
+const view = (served: ServedModels, session: SessionBackends = NO_SESSION_BACKENDS, login = true) => {
+	const backends: BackendObservation = { logins: { "openai-codex": login }, outages: {}, session };
+	const snapshot: SubagentRoutingSnapshot = {
+		policy, policyDigest: "d", parent: parentBinding({ provider: "openai-codex", id: "gpt" }, "high"), served, backends,
+	};
+	return backendsView(snapshot);
+};
+
+describe("what the user sees", () => {
+	it("is silent in the footer while the first backend is used", () => {
+		expect(backendsStatusLine(view(UP))).toBeUndefined();
+		expect(backendsReport(view(UP))).toBe("Subagents use local.\n● local   desktop-vllm/glm:max\n○ parent  openai-codex/gpt:high");
+	});
+
+	it("names the backend in use and why the first one is not", () => {
+		expect(backendsStatusLine(view(DOWN))).toBe("subagents: parent (local: cannot reach desktop-vllm)");
+		expect(backendsReport(view(DOWN))).toContain("✗ local   cannot reach desktop-vllm\n● parent");
+	});
+
+	it("says when nothing is left", () => {
+		const none = view(DOWN, NO_SESSION_BACKENDS, false);
+		expect(backendsStatusLine(none)).toBe("subagents: no backend (local: cannot reach desktop-vllm)");
+		expect(backendsReport(none)).toStartWith("No backend is available: subagents are refused.");
+	});
+
+	it("shows the session's choice first and how to undo it", () => {
+		const chosen = view(UP, { first: "parent", off: [] });
+		expect(backendsStatusLine(chosen)).toBeUndefined();
+		expect(backendsReport(chosen)).toBe(
+			"Subagents use parent.\n● parent  openai-codex/gpt:high\n○ local   desktop-vllm/glm:max\nChanged for this session; /backends reset undoes it.",
+		);
+	});
+
+	it("explains a policy without a list", () => {
+		expect(backendsReport(backendsView({ policy: policyWith(undefined), policyDigest: "d" }))).toContain("no firstAvailable list");
+	});
+});
+
+describe("viewChanges", () => {
+	it("announces a backend going down and coming back, once each", () => {
+		expect(viewChanges(undefined, view(UP))).toBeUndefined();
+		expect(viewChanges(undefined, view(DOWN))).toEqual({
+			text: "Backend local is unavailable: cannot reach desktop-vllm. Subagents use parent.", level: "warning",
+		});
+		expect(viewChanges(view(UP), view(DOWN))?.level).toBe("warning");
+		expect(viewChanges(view(DOWN), view(DOWN))).toBeUndefined();
+		expect(viewChanges(view(DOWN), view(UP))).toEqual({ text: "Backend local is available again. Subagents use local.", level: "info" });
+	});
+
+	it("does not announce what the user switched themselves", () => {
+		const off = view(UP, { first: null, off: ["local"] });
+		expect(viewChanges(view(UP), off)).toBeUndefined();
+		expect(viewChanges(off, view(UP))).toBeUndefined();
+	});
+});
+
+describe("/backends", () => {
+	it("parses each request and refuses what names no backend", () => {
+		expect(parseBackendsRequest("", policy)).toEqual({ ok: true, value: { kind: "status" } });
+		expect(parseBackendsRequest(" reset ", policy)).toEqual({ ok: true, value: { kind: "reset" } });
+		expect(parseBackendsRequest("use  parent", policy)).toEqual({ ok: true, value: { kind: "use", entry: "parent" } });
+		expect(parseBackendsRequest("off gemini", policy)).toEqual({ ok: false, error: "No backend 'gemini'. model-routing.json lists: local, parent" });
+		for (const bad of ["use", "stop", "reset now", "use local parent"]) expect(parseBackendsRequest(bad, policy).ok).toBe(false);
+	});
+
+	it("keeps one consistent choice, which the environment variable carries unchanged", () => {
+		const steps = [
+			[{ kind: "off", entry: "local" }, { first: null, off: ["local"] }],
+			[{ kind: "off", entry: "local" }, { first: null, off: ["local"] }],
+			[{ kind: "use", entry: "local" }, { first: "local", off: [] }],
+			[{ kind: "status" }, { first: "local", off: [] }],
+			[{ kind: "off", entry: "local" }, { first: null, off: ["local"] }],
+			[{ kind: "on", entry: "local" }, { first: null, off: [] }],
+			[{ kind: "use", entry: "parent" }, { first: "parent", off: [] }],
+			[{ kind: "reset" }, NO_SESSION_BACKENDS],
+		] as const;
+		let session: SessionBackends = NO_SESSION_BACKENDS;
+		for (const [request, expected] of steps) {
+			session = applyBackendsRequest(session, request);
+			expect(session).toEqual(expected);
+			expect(parseSessionBackends(serializeSessionBackends(session))).toEqual(expected);
+		}
+		expect(serializeSessionBackends(session)).toBeUndefined();
+	});
+
+	it("completes verbs and names", () => {
+		expect(backendsCompletions(policy, "use ").map(({ value }) => value)).toEqual(["use local", "use parent"]);
+		expect(backendsCompletions(policy, "re").map(({ value }) => value)).toEqual(["reset"]);
+	});
+});

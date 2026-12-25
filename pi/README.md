@@ -739,9 +739,58 @@ one model that is in Pi's catalog, and passes that answer into routing as data
 (`model-routing/served.ts`). A served target without `thinkingLevel` inherits the
 parent's; with one, it is pinned (cloud efforts such as `xhigh` do not exist on the local
 models). If the probe fails, routing fails before spawn with the reason ("cannot reach
-desktop-vllm: …") — there is no silent fallback to a stale id. Children therefore follow
+desktop-vllm: …"): a served target never falls back to a stale id. Children therefore follow
 `scripts/inference/switch-primary.sh` without any config change, and get the served model's
 own catalog limits (GLM's 400K cap, WARMIND's 262K).
+
+### Falling back to another backend
+
+A target may instead list backends to try in order. Nothing falls back without such a list.
+
+```json
+{
+  "targets": {
+    "local": { "served": "desktop-vllm", "thinkingLevel": "max" },
+    "default": { "firstAvailable": ["local", "parent"] }
+  }
+}
+```
+
+An entry is another target's name, or `parent` for the model your session runs on. The first
+available one takes the launch. A backend is passed over when:
+
+- its server does not answer, or serves another model than the entry needs;
+- Pi has no saved login for its provider (`/login`, or a key in `models.json`; a key read from the
+  environment does not count);
+- it had an outage that has not ended yet;
+- you switched it off.
+
+**While a subagent runs.** When the backend itself fails (usage limit, refused login, no
+connection), the task starts again on the next one. That happens only if the subagent has used
+nothing but `read`, `grep`, `find` and `ls`; after any other tool the failure is returned as it is,
+because the task may have changed something. A bad answer, or an error that is not known to be an
+outage, never moves a task. A Loom task with an emission descriptor also runs once, on the route Loom
+admitted.
+
+**What you see.** The footer names the backend in use while it is not the first one, a notice appears
+once when a backend goes down or comes back, and a result that fell back says so:
+`↪ parent (local: unreachable, back 14:05)`.
+
+| Command | Does |
+|---|---|
+| `/backends` | Shows every backend, whether it is available, and which one subagents use |
+| `/backends use <name>` | Tries that one first |
+| `/backends off <name>`, `/backends on <name>` | Leaves one out, or puts it back |
+| `/backends reset` | Undoes these choices and forgets recorded outages |
+
+A choice lasts until Pi exits. Outages are shared by every session through
+`~/.pi/agent/cache/backend-outages.json`, each until the reset time the provider gave (15 minutes for a
+usage limit without one). A server that is asked for its model on every call is never written there.
+
+Loom decides the same routes with its own resolver (its ADR-0180), from the same file and the same
+session choice. `model-routing/routing-contract.json` holds the cases both must pass: change it in
+both repositories together. A Loom version without that ADR refuses a policy that has a
+`firstAvailable` list, so update Loom first.
 
 A parallel `subagent` call names at most 8 tasks and runs up to 8 at once
 (`MAX_PARALLEL_TASKS`, `MAX_CONCURRENCY` in `extensions/subagent/index.ts`; separate knobs).
@@ -751,7 +800,7 @@ rest alive in its queue.
 Every child receives one routing decision snapshotted at the beginning of its parent tool
 call: the served-model probe happens once there, so parallel tasks and chains cannot drift
 if `/model` changes or the primary switches mid-call. Overrides launch with one exact
-`--model` plus `--thinking` pair and no fallback list. Policy parse failures stop before
+`--model` plus `--thinking` pair; a fallback is a new launch with its own pair. Policy parse failures stop before
 spawn, while declared model expressions remain opaque so Pi can resolve aliases and
 colon-bearing model IDs. Tool-result details retain the declared binding, effective
 binding, rule ID, parent class, and SHA-256 policy digest for auditability. Loom's own model
@@ -763,7 +812,7 @@ Rules can select by `parentClass`, `parentModel`, `workload`, Loom `model-profil
 agent name. Every additional selector increases specificity; the most-specific matching
 rule wins. Equal-specificity rules that could match the same request are rejected. A
 `declared` target preserves an agent declaration, `parent` uses the snapshotted parent
-binding, and `named` chooses a configured exact or served target. Do not embed model IDs
+binding, and `named` chooses a configured target: exact, served or `firstAvailable`. Do not embed model IDs
 in extension code.
 
 Cortex already preserves its declared cheap cloud extraction target for known cloud

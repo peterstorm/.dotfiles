@@ -21,6 +21,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
 	type ExtensionAPI,
+	type ExtensionContext,
 	getMarkdownTheme,
 	type ThemeColor,
 	withFileMutationQueue,
@@ -28,12 +29,21 @@ import {
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.js";
-import { loadModelRoutingPolicy } from "../model-routing/config.js";
+import {
+	callOutageBook,
+	fileOutageBook,
+	observeBackends,
+	parseSessionBackends,
+	SESSION_BACKENDS_VARIABLE,
+	type OutageBook,
+} from "../model-routing/backends.js";
+import { defaultAgentDir, loadModelRoutingPolicy, type LoadedModelRoutingPolicy } from "../model-routing/config.js";
 import { servedModelSourceFromRegistry } from "../model-routing/served.js";
 import {
 	buildRoutingSnapshot,
 	parentBinding,
 	resolveSubagentRoute,
+	withOutages,
 	type ResolvedSubagentRoute,
 	type RoutingAudit,
 	type SubagentRoutingSnapshot,
@@ -50,6 +60,18 @@ import {
 	type SubagentLaunchResolveRequest,
 	type SubagentLaunchSlot,
 } from "./loom-launch-port.js";
+import {
+	applyBackendsRequest,
+	backendsCompletions,
+	backendsReport,
+	backendsStatusLine,
+	backendsView,
+	parseBackendsRequest,
+	serializeSessionBackends,
+	viewChanges,
+	type BackendsView,
+} from "./backends-view.js";
+import { backendOutage, mayRunAgain } from "./failover.js";
 import { runRpcAgent } from "./rpc-launcher.js";
 import { GROUP_KILL_GRACE_MS, killProcessGroup, spawnDetachedOptions } from "./process-group.js";
 import {
@@ -279,6 +301,22 @@ function getDisplayItems(messages: Message[]): DisplayItem[] {
 	return items;
 }
 
+/** Which backend a `firstAvailable` list fell back to, and why; empty when its first one took the launch. */
+function fallbackNote(r: SingleResult): string {
+	const backend = r.routing?.backend;
+	if (backend === undefined || backend.skipped.length === 0) return "";
+	return `↪ ${backend.entry} (${backend.skipped.map(({ entry, reason }) => `${entry}: ${reason}`).join("; ")})`;
+}
+
+/** The same note, ready to follow a row's header. */
+const rowNote = (r: SingleResult): string => {
+	const note = fallbackNote(r);
+	return note === "" ? "" : ` ${note}`;
+};
+
+const resultFooter = (r: SingleResult): string =>
+	[formatUsageStats(r.usage, r.model), fallbackNote(r)].filter((part) => part !== "").join(" ");
+
 function addExpandedResultSection(
 	container: Container,
 	r: SingleResult,
@@ -307,8 +345,8 @@ function addExpandedResultSection(
 		container.addChild(new Markdown(finalOutput.trim(), 0, 0, mdTheme));
 	}
 
-	const usage = formatUsageStats(r.usage, r.model);
-	if (usage) container.addChild(new Text(themeFg("dim", usage), 0, 0));
+	const footer = resultFooter(r);
+	if (footer) container.addChild(new Text(themeFg("dim", footer), 0, 0));
 }
 
 export async function mapWithConcurrencyLimit<TIn, TOut>(
@@ -365,6 +403,8 @@ type LaunchContext = Readonly<{
 	toolCallId: string;
 	slot: SubagentLaunchSlot;
 	readinessTimeoutMs?: number;
+	/** The call's outage book. Without one, a failed backend is never replaced by the next. */
+	outages?: OutageBook;
 }>;
 
 type ParseResult<T> =
@@ -990,6 +1030,52 @@ async function runSingleAgentUnsafe(
 	}
 }
 
+const addUsage = (spent: UsageStats, last: UsageStats): UsageStats => ({
+	input: spent.input + last.input,
+	output: spent.output + last.output,
+	cacheRead: spent.cacheRead + last.cacheRead,
+	cacheWrite: spent.cacheWrite + last.cacheWrite,
+	cost: spent.cost + last.cost,
+	contextTokens: last.contextTokens,
+	turns: spent.turns + last.turns,
+});
+
+/**
+ * Run `attempt` on the first available backend, and on the next one when a backend itself fails.
+ * Only a `firstAvailable` route falls back, and only while the child has done nothing but read
+ * (failover.ts). Each round records an outage for the provider it used, which is then never chosen
+ * again, so the rounds are bounded by the list. An emission task runs once, on the route Loom admitted.
+ */
+async function runOnFirstAvailable(
+	attempt: (snapshot: SubagentRoutingSnapshot) => Promise<SingleResult>,
+	agent: AgentConfig,
+	task: string,
+	admitted: SubagentRoutingSnapshot,
+	outages: OutageBook,
+): Promise<SingleResult> {
+	const descriptor = parseEmissionDescriptor(task);
+	const singleUse = !descriptor.ok || descriptor.value !== null;
+	let snapshot = singleUse ? admitted : withOutages(admitted, outages.current());
+	let spent: UsageStats | undefined;
+	for (;;) {
+		const route = resolveSubagentRoute(snapshot, agent);
+		const result = await attempt(snapshot);
+		if (spent) result.usage = addUsage(spent, result.usage);
+		const provider = route.ok && route.value.audit.backend ? route.value.decision.effective?.model.provider : undefined;
+		const outage = backendOutage(result, Date.now());
+		if (provider === undefined || outage === undefined) return result;
+		outages.record(provider, outage);
+		if (singleUse || !mayRunAgain(result.messages)) return result;
+		snapshot = withOutages(snapshot, { ...outages.current(), [provider]: outage });
+		const next = resolveSubagentRoute(snapshot, agent);
+		if (!next.ok) {
+			appendDiagnostic(result, next.error);
+			return result;
+		}
+		spent = result.usage;
+	}
+}
+
 /**
  * Total launch boundary: every mode (and the pool) assumes this resolves to a SingleResult, never rejects.
  * An unexpected throw becomes a failed result with the same shape, so one crashed task can never strand a
@@ -1008,20 +1094,13 @@ export async function runSingleAgent(
 	routingSnapshot: SubagentRoutingSnapshot,
 	launch: LaunchContext,
 ): Promise<SingleResult> {
+	const attempt = (snapshot: SubagentRoutingSnapshot): Promise<SingleResult> =>
+		runSingleAgentUnsafe(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, snapshot, launch);
 	try {
-		return await runSingleAgentUnsafe(
-			defaultCwd,
-			agents,
-			agentName,
-			task,
-			cwd,
-			step,
-			signal,
-			onUpdate,
-			makeDetails,
-			routingSnapshot,
-			launch,
-		);
+		const agent = agents.find((candidate) => candidate.name === agentName);
+		return agent && launch.outages
+			? await runOnFirstAvailable(attempt, agent, task, routingSnapshot, launch.outages)
+			: await attempt(routingSnapshot);
 	} catch (cause) {
 		const message = `Subagent launch failed: ${cause instanceof Error ? cause.message : String(cause)}`;
 		const result = placeholderResult(agentName, task);
@@ -1049,6 +1128,7 @@ type PooledExecuteDeps = Readonly<{
 	sessionId: string;
 	toolCallId: string;
 	events: SubagentLaunchEventBus;
+	outages: OutageBook;
 	pool: Dispatcher<PoolTaskPayload, SingleResult>;
 	poolMode: "single" | "parallel";
 	requestedTasks: readonly Readonly<{ agent: string; task: string; cwd: string | undefined }>[];
@@ -1059,7 +1139,7 @@ type PooledExecuteDeps = Readonly<{
 }>;
 
 async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<SubagentDetails>> {
-	const { cwd, agents, routingSnapshot, makeDetails, onUpdate, signal, sessionId, toolCallId, events, pool, poolMode, requestedTasks, background, maxAttempts, registerBackgroundCall } = deps;
+	const { cwd, agents, routingSnapshot, makeDetails, onUpdate, signal, sessionId, toolCallId, events, outages, pool, poolMode, requestedTasks, background, maxAttempts, registerBackgroundCall } = deps;
 
 	const poolTasks: PoolTaskPayload[] = requestedTasks.map((requested, index) =>
 		Object.freeze({
@@ -1107,7 +1187,7 @@ async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<S
 				},
 			makeDetails,
 			routingSnapshot,
-			{ events, sessionId, toolCallId, slot: payload.slot },
+			{ events, sessionId, toolCallId, slot: payload.slot, outages },
 		);
 		// One home for the retry policy (pool.ts); the shell only supplies its failure predicate.
 		const outcome = classifyPoolAttempt(entry, result, entrySignal.aborted, resultFailed);
@@ -1315,6 +1395,58 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	const sharedOutages = (): OutageBook => fileOutageBook(defaultAgentDir());
+
+	/** Probe and observe once: the routing one tool call, or one `/backends`, sees throughout. */
+	const observeRouting = (loaded: LoadedModelRoutingPolicy, ctx: ExtensionContext): Promise<SubagentRoutingSnapshot> =>
+		buildRoutingSnapshot(
+			loaded,
+			parentBinding(ctx.model, ctx.thinkingLevel),
+			servedModelSourceFromRegistry(ctx.modelRegistry),
+			(providers) => observeBackends(providers, ctx.modelRegistry, sharedOutages(), process.env),
+		);
+
+	/** What the user was last shown, so a backend going down or coming back is announced once. */
+	let shownBackends: BackendsView | undefined;
+	const showBackends = (snapshot: SubagentRoutingSnapshot, ctx: ExtensionContext, announce: boolean): BackendsView => {
+		const view = backendsView(snapshot);
+		if (ctx.hasUI) {
+			ctx.ui.setStatus("backends", backendsStatusLine(view));
+			const changes = announce ? viewChanges(shownBackends, view) : undefined;
+			if (changes) ctx.ui.notify(changes.text, changes.level);
+		}
+		shownBackends = view;
+		return view;
+	};
+
+	pi.registerCommand("backends", {
+		description: "Show the backends subagents may use; /backends use|off|on <name> changes this session, reset undoes it",
+		getArgumentCompletions: (prefix) => {
+			const loaded = loadModelRoutingPolicy();
+			return loaded.ok ? [...backendsCompletions(loaded.value.policy, prefix)] : null;
+		},
+		handler: async (args, ctx) => {
+			const loaded = loadModelRoutingPolicy();
+			if (!loaded.ok) {
+				ctx.ui.notify(`Cannot read ${loaded.error.path}:\n${loaded.error.message}`, "error");
+				return;
+			}
+			const request = parseBackendsRequest(args, loaded.value.policy);
+			if (!request.ok) {
+				ctx.ui.notify(request.error, "error");
+				return;
+			}
+			if (request.value.kind === "reset") sharedOutages().clear();
+			const session = serializeSessionBackends(
+				applyBackendsRequest(parseSessionBackends(process.env[SESSION_BACKENDS_VARIABLE]), request.value),
+			);
+			// In the environment, so Loom and the helpers it starts route by the same choice.
+			if (session === undefined) delete process.env[SESSION_BACKENDS_VARIABLE];
+			else process.env[SESSION_BACKENDS_VARIABLE] = session;
+			ctx.ui.notify(backendsReport(showBackends(await observeRouting(loaded.value, ctx), ctx, false)), "info");
+		},
+	});
+
 	pi.on("session_shutdown", async () => {
 		// SIGTERM every running child's process group, then hold the event loop open past the SIGKILL
 		// grace so the escalation timers fire before pi exits (I8: no pool-owned child survives
@@ -1384,11 +1516,20 @@ export default function (pi: ExtensionAPI) {
 			routingPolicyDigest = loadedRouting.value.digest;
 			// Probe served targets once per call, so every task in a parallel batch or
 			// chain lands on the same model even if the primary switches mid-call.
-			const routingSnapshot = await buildRoutingSnapshot(
-				loadedRouting.value,
-				parentBinding(ctx.model, ctx.thinkingLevel),
-				servedModelSourceFromRegistry(ctx.modelRegistry),
-			);
+			const routingSnapshot = await observeRouting(loadedRouting.value, ctx);
+			const callBook = callOutageBook(sharedOutages(), (provider) => Object.hasOwn(routingSnapshot.served ?? {}, provider));
+			const outages: OutageBook = Object.freeze({
+				...callBook,
+				record: (provider, outage) => {
+					callBook.record(provider, outage);
+					try {
+						showBackends(withOutages(routingSnapshot, callBook.current()), ctx, true);
+					} catch {
+						// A background task can outlive the session it would report to; its work must not fail for that.
+					}
+				},
+			});
+			showBackends(routingSnapshot, ctx, true);
 
 			if ((agentScope === "project" || agentScope === "both") && confirmProjectAgents && ctx.hasUI) {
 				const requestedAgentNames = new Set<string>();
@@ -1467,6 +1608,7 @@ export default function (pi: ExtensionAPI) {
 					sessionId,
 					toolCallId,
 					events: pi.events,
+					outages,
 					pool,
 					poolMode,
 					requestedTasks,
@@ -1516,6 +1658,7 @@ export default function (pi: ExtensionAPI) {
 							sessionId,
 							toolCallId,
 							slot: { kind: "chain", index: i },
+							outages,
 						},
 					);
 					results.push(result);
@@ -1593,6 +1736,7 @@ export default function (pi: ExtensionAPI) {
 							sessionId,
 							toolCallId,
 							slot: { kind: "parallel", index },
+							outages,
 						},
 					);
 					allResults[index] = result;
@@ -1620,6 +1764,7 @@ export default function (pi: ExtensionAPI) {
 						sessionId,
 						toolCallId,
 						slot: { kind: "single", index: 0 },
+						outages,
 					},
 				);
 				return singleToolResult(result, makeDetails("single")([result]));
@@ -1738,10 +1883,10 @@ export default function (pi: ExtensionAPI) {
 							container.addChild(new Markdown(finalOutput.trim(), 0, 0, mdTheme));
 						}
 					}
-					const usageStr = formatUsageStats(r.usage, r.model);
-					if (usageStr) {
+					const footer = resultFooter(r);
+					if (footer) {
 						container.addChild(new Spacer(1));
-						container.addChild(new Text(theme.fg("dim", usageStr), 0, 0));
+						container.addChild(new Text(theme.fg("dim", footer), 0, 0));
 					}
 					return container;
 				}
@@ -1754,8 +1899,8 @@ export default function (pi: ExtensionAPI) {
 					text += `\n${renderDisplayItems(displayItems, COLLAPSED_ITEM_COUNT)}`;
 					if (displayItems.length > COLLAPSED_ITEM_COUNT) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
 				}
-				const usageStr = formatUsageStats(r.usage, r.model);
-				if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
+				const footer = resultFooter(r);
+				if (footer) text += `\n${theme.fg("dim", footer)}`;
 				return new Text(text, 0, 0);
 			}
 
@@ -1810,7 +1955,7 @@ export default function (pi: ExtensionAPI) {
 				for (const r of details.results) {
 					const rIcon = r.exitCode === 0 ? theme.fg("success", "✓") : theme.fg("error", "✗");
 					const displayItems = getDisplayItems(r.messages);
-					text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}`;
+					text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}${theme.fg("dim", rowNote(r))}`;
 					if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
 					else text += `\n${renderDisplayItems(displayItems, 5)}`;
 				}
@@ -1861,7 +2006,7 @@ export default function (pi: ExtensionAPI) {
 					if (r.exitCode === -1) rIcon = theme.fg("warning", "⏳");
 					else if (r.exitCode === 0) rIcon = theme.fg("success", "✓");
 					const displayItems = getDisplayItems(r.messages);
-					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}`;
+					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}${theme.fg("dim", rowNote(r))}`;
 					if (displayItems.length === 0)
 						text += `\n${theme.fg("muted", r.exitCode === -1 ? "(running...)" : "(no output)")}`;
 					else text += `\n${renderDisplayItems(displayItems, 5)}`;

@@ -1,11 +1,16 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentConfig } from "./agents.js";
 import {
+	backendEntries,
 	formatModelBinding,
+	loginProviders,
 	parseModelReference,
 	resolveModelRoute,
 	routingErrorMessage,
 	servedProviders,
+	type BackendChoice,
+	type BackendObservation,
+	type BackendOutage,
 	type ModelBinding,
 	type ModelRoutingPolicy,
 	type ServedModels,
@@ -20,6 +25,8 @@ export type SubagentRoutingSnapshot = Readonly<{
 	parent?: ModelBinding;
 	/** provider -> the model it serves or why that is unknown, probed once per tool call (model-routing/served.ts). */
 	served?: ServedModels;
+	/** What was observed for the policy's `firstAvailable` lists, once per tool call (model-routing/backends.ts). */
+	backends?: BackendObservation;
 }>;
 
 export type RoutingAudit = Readonly<{
@@ -29,6 +36,8 @@ export type RoutingAudit = Readonly<{
 	parentClass?: string;
 	ruleId?: string;
 	policyDigest: string;
+	/** Which entry of a `firstAvailable` list took the launch, and the ones passed over. */
+	backend?: BackendChoice;
 }>;
 
 export type ResolvedSubagentRoute = Readonly<{
@@ -46,15 +55,30 @@ export async function buildRoutingSnapshot(
 	loaded: Readonly<{ policy: ModelRoutingPolicy; digest: string }>,
 	parent: ModelBinding | undefined,
 	source: ServedModelSource,
+	observe?: (logins: readonly string[]) => BackendObservation,
 ): Promise<SubagentRoutingSnapshot> {
-	const providers = servedProviders(loaded.policy);
+	const providers = servedProviders(loaded.policy, parent);
 	const served = providers.length > 0 ? await probeServedModels(providers, source) : undefined;
 	return Object.freeze({
 		policy: loaded.policy,
 		policyDigest: loaded.digest,
 		...(parent ? { parent } : {}),
 		...(served ? { served } : {}),
+		// A policy without a `firstAvailable` list needs no login or outage, so nothing is read for it.
+		...(observe && backendEntries(loaded.policy).length > 0
+			? { backends: observe(loginProviders(loaded.policy, parent)) }
+			: {}),
 	});
+}
+
+/** The snapshot with `outages` added to the ones it was taken with. */
+export function withOutages(
+	snapshot: SubagentRoutingSnapshot,
+	outages: Readonly<Record<string, BackendOutage>>,
+): SubagentRoutingSnapshot {
+	if (snapshot.backends === undefined) return snapshot;
+	const backends = Object.freeze({ ...snapshot.backends, outages: Object.freeze({ ...snapshot.backends.outages, ...outages }) });
+	return Object.freeze({ ...snapshot, backends });
 }
 
 export function parentBinding(
@@ -95,6 +119,7 @@ export function resolveSubagentRoute(
 			profile: agent.modelProfile,
 			agent: agent.name,
 			served: snapshot.served,
+			backends: snapshot.backends,
 		},
 		snapshot.policyDigest,
 	);
@@ -121,6 +146,7 @@ export function resolveSubagentRoute(
 				parentClass: decision.parentClass,
 				ruleId: decision.ruleId,
 				policyDigest: decision.policyDigest,
+				...(decision.kind === "override" && decision.backend ? { backend: decision.backend } : {}),
 			}),
 		}),
 	};

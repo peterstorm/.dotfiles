@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { parseModelReference, parseModelRoutingPolicy } from "../model-routing/policy";
+import { NO_BACKEND_OBSERVATION, parseModelReference, parseModelRoutingPolicy } from "../model-routing/policy";
 import type { ServedModelSource } from "../model-routing/served";
 import { bindingArguments, buildRoutingSnapshot, parentBinding, resolveSubagentRoute } from "./model-routing";
 
@@ -197,6 +197,35 @@ describe("subagent model routing adapter", () => {
 		const plain = await buildRoutingSnapshot({ policy: policy(), digest: "d" }, undefined, source);
 		expect(probes).toBe(1);
 		expect(plain.served).toBeUndefined();
+	});
+
+	it("observes logins only for a policy with a firstAvailable list, and only those it needs", async () => {
+		const source: ServedModelSource = {
+			baseUrl: () => "http://desktop:8000/v1",
+			apiKey: async () => "key",
+			inCatalog: () => true,
+			fetchJson: async () => ({ data: [{ id: "glm" }] }),
+		};
+		const asked: (readonly string[])[] = [];
+		const observe = (providers: readonly string[]) => {
+			asked.push(providers);
+			return NO_BACKEND_OBSERVATION;
+		};
+		const parent = parentBinding({ provider: "openai-codex", id: "gpt" }, "high");
+		const plain = await buildRoutingSnapshot({ policy: policy(), digest: "d" }, parent, source, observe);
+		expect([asked, plain.backends]).toEqual([[], undefined]);
+
+		const listed = parseModelRoutingPolicy({
+			schemaVersion: 1,
+			defaultClass: "cloud",
+			modelClasses: { local: ["desktop-vllm/*"] },
+			targets: { local: { served: "desktop-vllm" }, list: { firstAvailable: ["local", "parent"] } },
+			rules: [{ id: "all", when: {}, use: { kind: "named", target: "list" } }],
+		});
+		if (!listed.ok) throw new Error(listed.error.join("\n"));
+		const snapshot = await buildRoutingSnapshot({ policy: listed.value, digest: "d" }, parent, source, observe);
+		expect(asked).toEqual([["openai-codex"]]);
+		expect(Object.keys(snapshot.served ?? {})).toEqual(["desktop-vllm"]);
 	});
 
 	it("does not parse an opaque declaration before applying a local override", () => {
