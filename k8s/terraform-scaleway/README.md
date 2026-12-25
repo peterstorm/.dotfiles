@@ -62,8 +62,9 @@ On a machine with an operator's age key and a bucket key that can read (the Terr
 the dump and reach the database through an ssh tunnel to the node:
 
 ```zsh
+ssh -N -L 5433:<database_host>:<database_port> peterstorm@<ip> &
 age -d -i ~/.config/sops/age/keys.txt chatbot-<time>.dump.age > chatbot.dump
-pg_restore --no-owner -d "host=<database_host> port=<database_port> user=chatbot dbname=<the new database>" chatbot.dump
+pg_restore --no-owner -d "host=localhost port=5433 user=chatbot dbname=<the new database>" chatbot.dump
 ```
 
 `tests/scaleway-backup-check.nix` (`nix build .#checks.x86_64-linux.scaleway-backup`) runs the dump
@@ -182,7 +183,8 @@ PGPASSWORD=$(sops -d --extract '["chatbot_password"]' secrets/hosts/scaleway/pos
   psql "host=<database_host> port=<database_port> user=chatbot dbname=chatbot sslmode=require" -c 'select 1'
 ```
 
-Run the `psql` line from your machine through an ssh tunnel, or on the node with the password pasted.
+Run the `psql` line on the node with the password pasted, or from your machine through the ssh tunnel
+above, with `host=localhost port=5433`.
 
 Run the backup once and see the object arrive: `sudo systemctl start pg-offsite-backup`, then
 `journalctl -u pg-offsite-backup -n 3` ends in `uploaded chatbot-...dump.age`.
