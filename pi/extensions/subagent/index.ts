@@ -72,7 +72,7 @@ import {
 	viewChanges,
 	type BackendsView,
 } from "./backends-view.js";
-import { backendOutage, mayRunAgain } from "./failover.js";
+import { backendOutage, isSpentByOneChild, mayRunAgain } from "./failover.js";
 import { runRpcAgent } from "./rpc-launcher.js";
 import { GROUP_KILL_GRACE_MS, killProcessGroup, spawnDetachedOptions } from "./process-group.js";
 import {
@@ -600,8 +600,9 @@ function parallelToolResult(
 	const successCount = results.length - failed.length;
 	const sections = results.map((result) => {
 		const output = getFinalOutput(result.messages);
-		const status = resultFailed(result) ? "failed" : "completed";
-		return `## [${result.agent}] ${status}\n\n${output || "(no output)"}`;
+		if (!resultFailed(result)) return `## [${result.agent}] completed\n\n${output || "(no output)"}`;
+		const said = [result.errorMessage || result.stderr, output].filter((part) => part !== "").join("\n\n");
+		return `## [${result.agent}] failed\n\n${said || "(no output)"}`;
 	});
 	const summaryLine = aborted > 0
 		? `Aborted: ${results.length - aborted}/${results.length} completed before abort`
@@ -1067,7 +1068,7 @@ async function runOnFirstAvailable(
 		const outage = backendOutage(result, Date.now());
 		if (provider === undefined || outage === undefined) return result;
 		outages.record(provider, outage);
-		if (singleUse || !mayRunAgain(result)) return result;
+		if (singleUse || isSpentByOneChild(task) || !mayRunAgain(result)) return result;
 		failed = { ...failed, [provider]: outage };
 		snapshot = withOutages(snapshot, { ...outages.current(), ...failed });
 		const next = resolveSubagentRoute(snapshot, agent);
@@ -1411,8 +1412,11 @@ export default function (pi: ExtensionAPI) {
 
 	/** What the user was last shown, so a backend going down or coming back is announced once. */
 	let shownBackends: BackendsView | undefined;
+	/** The latest look at the backends, by whichever call took it. */
+	let latestObservation: SubagentRoutingSnapshot | undefined;
 	const showBackends = (snapshot: SubagentRoutingSnapshot, ctx: ExtensionContext, announce: boolean): BackendsView => {
 		const view = backendsView(snapshot);
+		latestObservation = snapshot;
 		if (ctx.hasUI) {
 			ctx.ui.setStatus("backends", backendsStatusLine(view));
 			const changes = announce ? viewChanges(shownBackends, view) : undefined;
@@ -1526,7 +1530,8 @@ export default function (pi: ExtensionAPI) {
 				record: (provider, outage) => {
 					callBook.record(provider, outage);
 					try {
-						showBackends(withOutages(routingSnapshot, callBook.current()), ctx, true);
+						// Not this call's own look: a later call may have seen a server go down since.
+						showBackends(withOutages(latestObservation ?? routingSnapshot, callBook.current()), ctx, true);
 					} catch {
 						// A background task can outlive the session it would report to; its work must not fail for that.
 					}

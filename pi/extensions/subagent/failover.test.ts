@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Message } from "@earendil-works/pi-ai";
-import { backendOutage, mayRunAgain } from "./failover";
+import { backendOutage, isSpentByOneChild, mayRunAgain } from "./failover";
 
 const said = (...content: unknown[]): Message => ({ role: "assistant", content }) as unknown as Message;
 const text = (value: string) => ({ type: "text", text: value });
@@ -18,6 +18,12 @@ describe("backendOutage", () => {
 		const errorMessage = "The provider ended the response before it was complete.";
 		const failed = { role: "assistant", content: [], stopReason: "error", errorMessage } as unknown as Message;
 		expect(backendOutage({ ...end, messages: [failed], stopReason: "error", errorMessage }, 0)?.reason).toBe("server unavailable");
+	});
+
+	it("reads a task too large for the model as the task's failure, whatever else the error mentions", () => {
+		const errorMessage = "Your input exceeds the context window of this model. See the billing docs on usage limits.";
+		const failed = { role: "assistant", content: [], stopReason: "error", errorMessage } as unknown as Message;
+		expect(backendOutage({ ...end, messages: [failed], stopReason: "error", errorMessage }, 0)).toBeUndefined();
 	});
 
 	it("reads a missing login from stderr when the child never spoke", () => {
@@ -41,6 +47,13 @@ describe("backendOutage", () => {
 		["an error of the task", { ...end, stopReason: "error", errorMessage: "400 context too long" }],
 	])("is no outage for %s", (_label, attempt) => {
 		expect(backendOutage(attempt, 0)).toBeUndefined();
+	});
+});
+
+describe("isSpentByOneChild", () => {
+	it("is a task that carries Loom's one-time permission to write", () => {
+		expect(isSpentByOneChild(`Implement it.\n\n<!-- LOOM_PI_WRITE_GRANT:${"a".repeat(64)} -->`)).toBe(true);
+		expect(isSpentByOneChild("Explain what LOOM_PI_WRITE_GRANT is.")).toBe(false);
 	});
 });
 
