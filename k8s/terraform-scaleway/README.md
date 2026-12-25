@@ -200,6 +200,7 @@ ssh peterstorm@<ip> kubectl -n argocd get secret argocd-initial-admin-secret -o 
 Before this, Argo CD shows `chatbot` with a comparison error and deploys nothing of it.
 
 1. **Publish the image** and note its digest: `docs/runbooks/deploy.md` in `peterstorm/chatbot`, step 3.
+   It must contain that repo's #144, #145 and #146 (the handover says why).
 2. **Give the database user its rights.** `ALL` on a database does not include creating tables. Through the
    ssh tunnel, as `chatbot`: `SELECT has_schema_privilege('public', 'CREATE')`. If that is false, as
    `admin` on the `chatbot` database: `GRANT USAGE, CREATE ON SCHEMA public TO chatbot`. If `chatbot`
@@ -208,7 +209,7 @@ Before this, Argo CD shows `chatbot` with a comparison error and deploys nothing
    **not proxied**. Without it no certificate is issued. The hostname is in `settings.env` and in
    `ingress.yaml`; `tests/seal-scaleway-chatbot-contract.sh` holds them equal.
 4. **Read `k8s/argocd-scaleway/chatbot/settings.env`**: the hostname, the sender, the sites that may show a
-   widget, the model and the daily spending limit.
+   widget, the model and the daily spending limits. Set a monthly spend limit in the Claude Console too.
 5. **Seal the secrets** (above), set the digest in `kustomization.yaml`, commit both and get them on `main`.
 
 ```zsh
@@ -260,7 +261,6 @@ Redis's volume survives a mistaken `terraform destroy`; delete the volume by han
 
 - The chatbot's image: `kustomization.yaml` names a digest of zeros until the first one is published.
 - The DNS record, made by hand.
-- A home for the widget script that customers' sites load: the server serves it in development only.
 - The chatbot repo's compliance drafts (ROPA, DPIA, DPA) name Hetzner as the hosting subprocessor;
   they change to Scaleway with this move: the database, its snapshots and Redis in **Amsterdam
   (`nl-ams`)**, encrypted dumps in Paris (`fr-par`). Its PR #70 says everything is in `fr-par`; correct

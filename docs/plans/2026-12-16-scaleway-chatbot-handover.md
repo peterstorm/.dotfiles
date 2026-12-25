@@ -21,7 +21,7 @@ road ahead.
 | k3s + Cilium + Argo CD, like the homelab | ADR-0012 in the chatbot repo picks K3s; same tooling as the homelab |
 | Cluster bootstrap by k3s auto-deployed charts (`machines/scaleway/k3s.nix`), not Terraform | No state to keep, 6443 stays closed, a reinstall is one command. Deviation from the homelab, documented in the file |
 | Redis in-cluster as an Argo CD app | Everything deploys through git |
-| **Traffic: DNS-only record + TLS on the node (option 2), not a Cloudflare Tunnel** — *recommended, not yet confirmed by Peter* | A tunnel/proxy makes Cloudflare (US) decrypt every chat message, a second US subprocessor beside Anthropic. Cloudflare's EU-only decryption (Regional Services) is an Enterprise add-on, and the tunnel connector itself has no EU region |
+| **Traffic: DNS-only record + TLS on the node (option 2), not a Cloudflare Tunnel** — *confirmed 2026-12-25* | A tunnel/proxy makes Cloudflare (US) decrypt every chat message, a second US subprocessor beside Anthropic. Cloudflare's EU-only decryption (Regional Services) is an Enterprise add-on, and the tunnel connector itself has no EU region |
 | reclaw stays on the homelab | A prompt-injectable agent beside customer data and the ksops key is a security and DPIA problem; it also needs the vault, Claude OAuth, and memory the chatbot needs. If moved off the homelab: its own small instance |
 
 Cost at 2026-12 list prices: **≈ €50.75/month excl. VAT** (instance 31.27, DB node 9.93, DB mgmt
@@ -118,14 +118,20 @@ Still to check on the real instance:
   connect by a name it does carry, or have the app verify against that name. Do not turn verification off;
 - whether `chatbot` may create tables, and the extension `pg_trgm` (README, "The chatbot", step 2).
 
-Proposed, for Peter to confirm (each a line or two in `settings.env` and `ingress.yaml`):
+Confirmed by Peter on 2026-12-25 (each a line or two in `settings.env` and `ingress.yaml`):
 
 1. the hostname `chat.dotslash.dev`;
 2. a DNS-only record with TLS on the node, not the Cloudflare tunnel;
-3. the model `claude-haiku-5-5`, the sender `noreply@dotslash.dev`, at most 100 US dollars per day.
+3. the model `claude-haiku-5-5` and the sender `noreply@dotslash.dev`;
+4. at most 1 US dollar per day, for now. The rest of the limits in `settings.env` follow from it;
+5. the chatbot's server serves the widget script itself, at `/widget/chatbot.js`.
 
-Open: **the widget has no production home.** The server serves `chatbot.js` in development only, so
-customers' sites need it hosted somewhere (`embed-snippet-hardening.md` in the chatbot repo).
+The first image must therefore contain three pull requests of `peterstorm/chatbot`: #144 (the image), #145
+(the widget script) and #146 (the limit per visitor). Without #146 the server ignores
+`CHAT_VISITOR_DAILY_COST_HARD_LIMIT_USD`, and one visitor can use up the dollar.
+
+The server's limits work on its own count of the cost. Set a monthly spend limit in the Claude Console too:
+it also holds if that count is wrong or the key leaks.
 
 `/admin` needs no lock of its own: the customers' own admins log in there, each tied to one chatbot.
 There is no platform-wide admin; operator work is scripts run in the pod.
