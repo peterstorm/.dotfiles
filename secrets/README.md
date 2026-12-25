@@ -7,6 +7,7 @@ This directory contains encrypted secrets using [SOPS](https://github.com/getsop
 ```
 secrets/
 ├── common/          # Shared across all hosts/users
+│   ├── fugue-live-e2e.yaml   # state of fugue's live Teams/Entra tests (examples/live-e2e) on the throwaway Microsoft 365 trial tenant (trial ends 2027-01-05): one JSON file per key; also sealed to homelab. See "Fugue live-test state" below
 │   └── github-org.yaml
 ├── hosts/{hostname}/ # Host-specific secrets (NixOS)
 │   ├── desktop/
@@ -55,6 +56,21 @@ git rm secrets/hosts/desktop/router.yaml
 
 Then empty `NOT_YET_SEALED` in `tests/router-state.test.ts` (the test fails until you do), and rebuild the homelab:
 the warnings go, `homelab-wifi-bredband` appears and the hourly check can log in to the NR5111.
+
+## Fugue live-test state
+
+`common/fugue-live-e2e.yaml` holds what fugue's `examples/live-e2e` kit cannot recreate without a new sign-in: the
+tenant's app and user ids and custody keys, the bot's secret, the test employee's password and authenticator secret,
+and two refresh tokens (they expire after about 90 days without use). The realm state is left out: each run makes a
+new one. Write the files back outside any repository, where the kit reads them:
+
+```bash
+export E2E_STATE=~/.local/state/fugue-live-e2e
+(umask 077; mkdir -p "$E2E_STATE"
+for k in tenant teams frontend m365 admin_client user_entra; do
+  sops -d --extract "[\"${k}_json\"]" secrets/common/fugue-live-e2e.yaml > "$E2E_STATE/${k/_/-}.json"
+done)
+```
 
 ## Secrets Terraform reads
 
