@@ -8,8 +8,10 @@
 #    0  the server and everything else; the old pod leaves only when the new one is ready
 # Nothing comes after the server: a later wave would wait for it, and while a sync waits for a server that
 # cannot start, Argo CD does not pick up the push that fixes it.
-# The settings and secrets carry a hash of their content in their names, so a change to either rolls the
-# server.
+# The settings, keys and database CA carry a hash of their content in their names, so a change to one rolls
+# the server. The GitHub token does not: it is only used to pull an image. The hashed ones are never pruned
+# (Prune=false): Argo CD would delete the old ones before the new server is up, and the old server could
+# not start again without them. README, "Changing it later", says how to clear them out.
 #
 # secrets.enc.yaml is written by scripts/seal-scaleway-chatbot.sh after `terraform apply`. Until it
 # exists this app cannot be built and Argo CD deploys nothing.
@@ -30,8 +32,10 @@ configMapGenerator:
     options:
       annotations:
         argocd.argoproj.io/sync-wave: "-2"
+        argocd.argoproj.io/sync-options: Prune=false
+        argocd.argoproj.io/compare-options: IgnoreExtraneous
 images:
-  # The digest that scripts/image-smoke.sh passed on. The server and the migrations use the same one.
-  # All zeros: nothing is published yet, and nothing can start.
+  # The digest that scripts/image-smoke.sh in peterstorm/chatbot passed on. The server and the migrations
+  # use the same one. A digest of zeros means that none has been published.
   - name: ghcr.io/peterstorm/chatbot
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000

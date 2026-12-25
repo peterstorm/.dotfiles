@@ -105,6 +105,8 @@ an issued certificate. What the trial changed:
   ignores the push that fixes it.
 - **Retries take the newest commit** (`retry.refresh`). Otherwise a fix for a failed migration waits more
   than four minutes; now it took 12 seconds.
+- **The previous settings and keys stay in the cluster** (`Prune=false`). Argo CD deleted them before the new
+  server was up, and then the old one could not restart.
 - **An Ingress counts as healthy** in Argo CD without a load balancer address, which it never gets here.
 - The visitor's address reaches the server and cannot be forged, and a stream may be silent for 80 seconds.
 - `age-keygen` now makes post-quantum keys by default, and ksops could not decrypt with the one tried. The
@@ -113,7 +115,7 @@ an issued certificate. What the trial changed:
 Still to check on the real instance:
 
 - that the database certificate names the private address. The server verifies it; if it does not match,
-  the app needs a CA option, do not turn verification off;
+  connect by a name it does carry, or have the app verify against that name. Do not turn verification off;
 - whether `chatbot` may create tables, and the extension `pg_trgm` (README, "The chatbot", step 2).
 
 Proposed, for Peter to confirm (each a line or two in `settings.env` and `ingress.yaml`):

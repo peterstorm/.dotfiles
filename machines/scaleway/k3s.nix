@@ -1,17 +1,19 @@
 { config, lib, ... }:
 # The cluster's bootstrap, declared in the system instead of a Terraform stack: k3s's own Helm
-# controller installs Cilium and Argo CD from charts nix fetched at build time (pinned by hash and
+# controller installs Cilium, cert-manager and Argo CD from charts nix fetched at build time (pinned by hash and
 # served by the API server), and Argo CD's root ApplicationSet takes everything else from
 # k8s/argocd-scaleway. A reinstall comes back with the same versions and no state to carry.
 #
 # Deviation from the homelab, which bootstraps the same pieces with Terraform
 # (k8s/terraform-homelab/helm-cilium, argocd, applicationset) run on the node: here there is no
 # Terraform state to keep, nothing needs the API server from outside (port 6443 stays closed), and
-# a reinstall brings it all back. Versions and the ksops wiring match the homelab's.
+# a reinstall brings it all back. Versions and the ksops image match the homelab's
+# (tests/scaleway-cluster-contract.sh, which also pins what the ingress depends on).
 let
   nodeAddress = config.dotfiles.k3s.nodeAddress;
   # 80 and 443 are the ingress's (cilium below). The API server and Cilium must agree on the range.
   nodePorts = { from = 80; to = 32767; };
+  repoURL = "https://github.com/peterstorm/.dotfiles.git";
 in
 {
   dotfiles.k3s.extraFlags = [ "--service-node-port-range=${toString nodePorts.from}-${toString nodePorts.to}" ];
@@ -48,7 +50,7 @@ in
             limits.memory = "256Mi";
           };
         };
-        # Kept as its own DaemonSet (Cilium's default and recommendation; the TLS ingress to come
+        # Kept as its own DaemonSet (Cilium's default and recommendation; the public ingress
         # runs on it) rather than embedded in the agent, which would save ~60 MB.
         envoy.resources = {
           requests = { cpu = "25m"; memory = "64Mi"; };
@@ -198,7 +200,7 @@ in
       goTemplateOptions = [ "missingkey=error" ];
       generators = [{
         git = {
-          repoURL = "https://github.com/peterstorm/.dotfiles.git";
+          inherit repoURL;
           revision = "HEAD";
           directories = [{ path = "k8s/argocd-scaleway/*"; }];
         };
@@ -208,7 +210,7 @@ in
         spec = {
           project = "default";
           source = {
-            repoURL = "https://github.com/peterstorm/.dotfiles.git";
+            inherit repoURL;
             targetRevision = "HEAD";
             path = "{{.path.path}}";
           };

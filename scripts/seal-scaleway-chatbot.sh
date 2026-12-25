@@ -13,7 +13,8 @@
 # The app's own four secrets (the two session secrets, the email HMAC secret and the encryption key) are
 # generated on the first run and KEPT on every later one. Replacing them would log everyone out, cut the
 # audit trail off from the addresses it is about, and make the customers' stored API keys unreadable. If the
-# sealed file is there but does not give up all four, nothing is written.
+# sealed file is there but does not give up all four, nothing is written. On what looks like the first run,
+# git must agree: a clone that merely lacks the file would otherwise make a second set.
 #
 # Each key is tried first, without cost: Claude must list its models, Resend must know the key (a
 # sending-only key is the right kind), and GitHub must let the token pull the image. The keys reach curl as a
@@ -79,6 +80,9 @@ if [ -e "$sealed" ]; then
     || refuse "$sealed exists, but its session, HMAC and encryption secrets cannot be read; they must not be replaced"
   echo "ok: keeping the generated secrets that are already sealed"
 else
+  git fetch -q origin || refuse "cannot ask origin whether the secrets were sealed before"
+  earlier=$(git log --all --format=%h -1 -- "$sealed") || refuse "cannot read the git history"
+  [ -z "$earlier" ] || refuse "$sealed was committed in $earlier but is not here; restore it first: it holds the only copy of the generated secrets"
   generated=$(S="$(random 48)" A="$(random 48)" H="$(random 48)" K="$(random 32)" jq -nc '{
     SESSION_SECRET: env.S, ADMIN_SESSION_SECRET: env.A, EMAIL_HMAC_SECRET: env.H,
     APP_ENCRYPTION_KEY: ({current: {key_id: "v1", key: env.K}, retired: []} | tojson)}')
@@ -108,12 +112,17 @@ echo "ok: the token can pull $package"
 
 new="$sealed.new"
 # One List, so that one file holds three Secrets. needs-hash puts a hash of the content in the name of the
-# two the server reads, so a new value rolls it. The wave puts all of them before the migrations.
+# two the server reads, so a new value rolls it; those are never pruned (kustomization.yaml says why). The
+# wave puts all of them before the migrations.
 if ! G="$generated" C="$CLAUDE" R="$RESEND" P="$db_password" H="$db_host" T="$db_port" CA="$db_ca" \
   U="$owner" K="$GITHUB" jq -n '
   def secret(name; hash): {apiVersion: "v1", kind: "Secret", metadata: {name: name, annotations: (
     {"argocd.argoproj.io/sync-wave": "-2"}
-    + if hash then {"kustomize.config.k8s.io/needs-hash": "true"} else {} end)}};
+    + if hash then {
+        "kustomize.config.k8s.io/needs-hash": "true",
+        "argocd.argoproj.io/sync-options": "Prune=false",
+        "argocd.argoproj.io/compare-options": "IgnoreExtraneous"
+      } else {} end)}};
   {apiVersion: "v1", kind: "List", items: [
     secret("chatbot-env"; true) + {type: "Opaque", stringData: ((env.G | fromjson) + {
       CLAUDE_API_KEY: env.C,
@@ -128,4 +137,4 @@ if ! G="$generated" C="$CLAUDE" R="$RESEND" P="$db_password" H="$db_host" T="$db
   exit 3
 fi
 mv "$new" "$sealed"
-echo "sealed: $sealed; commit it and push, and Argo CD rolls the server"
+echo "sealed: $sealed; once it is on main, Argo CD applies it and rolls the server"

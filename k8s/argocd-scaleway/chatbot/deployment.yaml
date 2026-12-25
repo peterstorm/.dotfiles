@@ -5,7 +5,7 @@ metadata:
   labels:
     app: chatbot
 spec:
-  # One: a second would run the background jobs twice and add nothing on a single node.
+  # One: a second adds nothing on a single node. Two do run side by side for a moment in every rollout.
   replicas: 1
   revisionHistoryLimit: 3
   strategy:

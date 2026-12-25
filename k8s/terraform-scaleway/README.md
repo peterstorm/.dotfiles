@@ -28,8 +28,8 @@ node's address are chosen up front in `machines/scaleway/network.json`, which bo
 ### The firewall
 
 NixOS's firewall is off: it breaks Cilium's datapath (`roles/k3s`, as on the homelab). Scaleway's
-security group is the only filter, open on 22, 80 and 443. The k3s API (6443), the kubelet and
-Hubble are therefore unreachable from outside; reach the API through ssh.
+security group is the only filter, open on 22, 80 and 443. The k3s API (6443) and the
+kubelet are therefore unreachable from outside; reach the API through ssh.
 
 ### Who can log in
 
@@ -56,11 +56,14 @@ bucket (`prevent_destroy`).
 A failed run shows in `systemctl --failed` and `journalctl -u pg-offsite-backup`. **Nothing alerts on it
 yet**: the homelab's Telegram alert uses reclaw's token, which does not belong on this node.
 
-Restore, on a machine with an operator's age key and a bucket key that can read (the Terraform key can):
+Restore into a **new, empty database**, never over the old one, and repeat every erasure completed since
+the dump: it brings erased people back (`docs/runbooks/deploy.md` in `peterstorm/chatbot`, "Rollback").
+On a machine with an operator's age key and a bucket key that can read (the Terraform key can), download
+the dump and reach the database through an ssh tunnel to the node:
 
 ```zsh
 age -d -i ~/.config/sops/age/keys.txt chatbot-<time>.dump.age > chatbot.dump
-pg_restore --no-owner -d "host=<database_host> port=<database_port> user=chatbot dbname=chatbot" chatbot.dump
+pg_restore --no-owner -d "host=<database_host> port=<database_port> user=chatbot dbname=<the new database>" chatbot.dump
 ```
 
 `tests/scaleway-backup-check.nix` (`nix build .#checks.x86_64-linux.scaleway-backup`) runs the dump
@@ -126,8 +129,9 @@ read -rs 'C?Claude API key: ' && echo && read -rs 'R?Resend API key: ' && echo \
 unset C R G
 ```
 
-Run it again to change a key; the server rolls when the file is on `main`. It keeps the four generated
-secrets, and refuses when it cannot read them: a new `APP_ENCRYPTION_KEY` would make the customers'
+Run it again to change a key; the server rolls when the file is on `main` (a new GitHub token rolls
+nothing). It keeps the four generated secrets. It refuses when it cannot read them, and when git knows the
+file but the checkout lacks it: a new `APP_ENCRYPTION_KEY` would make the customers'
 stored API keys unreadable. The database dumps do not contain them either, so **this file in git is their
 only copy**. Pinned by `tests/seal-scaleway-chatbot-contract.sh`, which also builds the manifests.
 
@@ -178,10 +182,10 @@ PGPASSWORD=$(sops -d --extract '["chatbot_password"]' secrets/hosts/scaleway/pos
   psql "host=<database_host> port=<database_port> user=chatbot dbname=chatbot sslmode=require" -c 'select 1'
 ```
 
+Run the `psql` line from your machine through an ssh tunnel, or on the node with the password pasted.
+
 Run the backup once and see the object arrive: `sudo systemctl start pg-offsite-backup`, then
 `journalctl -u pg-offsite-backup -n 3` ends in `uploaded chatbot-...dump.age`.
-
-(the `psql` line from your machine through an ssh tunnel, or on the node with the password pasted.)
 
 Argo CD's UI, without an ingress:
 
@@ -198,11 +202,11 @@ Before this, Argo CD shows `chatbot` with a comparison error and deploys nothing
 1. **Publish the image** and note its digest: `docs/runbooks/deploy.md` in `peterstorm/chatbot`, step 3.
 2. **Give the database user its rights.** `ALL` on a database does not include creating tables. Through the
    ssh tunnel, as `chatbot`: `SELECT has_schema_privilege('public', 'CREATE')`. If that is false, as
-   `admin` on the `chatbot` database: `GRANT USAGE, CREATE ON SCHEMA public TO chatbot`. If Scaleway
-   does not let `chatbot` create it, also `CREATE EXTENSION pg_trgm` as `admin`.
+   `admin` on the `chatbot` database: `GRANT USAGE, CREATE ON SCHEMA public TO chatbot`. If `chatbot`
+   may not create the extension `pg_trgm`, the migrations stop at 030: `CREATE EXTENSION pg_trgm` as `admin`.
 3. **Point DNS at the node:** an `A` record for the hostname to `terraform output server_ip`,
    **not proxied**. Without it no certificate is issued. The hostname is in `settings.env` and in
-   `ingress.yaml`; the contract test holds them equal.
+   `ingress.yaml`; `tests/seal-scaleway-chatbot-contract.sh` holds them equal.
 4. **Read `k8s/argocd-scaleway/chatbot/settings.env`**: the hostname, the sender, the sites that may show a
    widget, the model and the daily spending limit.
 5. **Seal the secrets** (above), set the digest in `kustomization.yaml`, commit both and get them on `main`.
@@ -220,7 +224,7 @@ What a failure looks like, each tried in a local VM of this node on 2026-12-25:
 
 | What fails | What happens |
 |---|---|
-| A migration | The old server keeps answering and nothing else changes. Argo CD retries five times, each time with the newest commit |
+| A migration | The old server keeps answering, and can restart. The migrations before the failed one stay applied. Argo CD retries five times, each time with the newest commit |
 | A setting or key the server refuses | The new pod restarts with the reason in its log, the old one keeps answering |
 | The node reboots | The site is back after about two and a half minutes. The server restarts a few times until Redis answers |
 
@@ -238,6 +242,16 @@ nixos-rebuild switch --flake .#scaleway \
 
 Cilium, cert-manager and Argo CD versions are in `machines/scaleway/k3s.nix` (chart version + hash), kept in step
 with the homelab's `k8s/terraform-homelab/helm-cilium`, `helm-cert-manager` and `argocd`. Apps change through git.
+`tests/scaleway-cluster-contract.sh` compares the versions, and pins what the ingress depends on.
+
+Every change to the chatbot's settings or keys leaves the previous ones in the cluster, so that the old
+server can restart until the new one is up. Now and then, once the new one runs, delete those that
+nothing names any more:
+
+```zsh
+kubectl -n chatbot get deploy chatbot -o yaml | grep -oE 'chatbot-(env|settings|database-ca)-[a-z0-9]+' | sort -u   # keep
+kubectl -n chatbot get secrets,configmaps -o name | grep -E 'chatbot-(env|settings|database-ca)-'                  # all
+```
 
 The root volume has `delete_on_termination = false`: destroying the server keeps the disk, so
 Redis's volume survives a mistaken `terraform destroy`; delete the volume by hand when you mean it.

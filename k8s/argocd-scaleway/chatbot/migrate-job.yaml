@@ -9,7 +9,7 @@ metadata:
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  # It stops at the first failure, and the cause needs a person: no retries.
+  # It stops at the first failure. No retries here: Argo CD retries the whole sync, which runs it again.
   backoffLimit: 0
   activeDeadlineSeconds: 900
   template:
