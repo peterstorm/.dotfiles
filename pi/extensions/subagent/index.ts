@@ -1768,8 +1768,8 @@ export default function (pi: ExtensionAPI) {
 			routingPolicyDigest = loadedRouting.value.digest;
 			// Probe served targets once per call, so every task in a parallel batch or
 			// chain lands on the same model even if the primary switches mid-call.
-			const single = [{ task: params.task ?? "" }];
-			const asked = askedBackends((hasChain ? params.chain : params.tasks?.length ? params.tasks : undefined) ?? single, params.backend, () => vocabularyFor(loadedRouting.value.policy, ctx));
+			const steps = hasChain ? params.chain : params.tasks;
+			const asked = askedBackends(steps?.length ? steps : [{ task: params.task ?? "" }], params.backend, () => vocabularyFor(loadedRouting.value.policy, ctx));
 			if (!asked.ok) {
 				return {
 					content: [{ type: "text", text: asked.error }],
