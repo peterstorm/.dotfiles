@@ -40,7 +40,7 @@ else send({ content: [{ type: "text", text: "answered by " + model }], stopReaso
 `;
 
 type Tool = Readonly<{
-	execute: (id: string, params: unknown, signal: AbortSignal | undefined, onUpdate: undefined, ctx: unknown) => Promise<AgentToolResult<SubagentDetails>>;
+	execute: (id: string, params: unknown, signal: AbortSignal | undefined, onUpdate: ((update: unknown) => void) | undefined, ctx: unknown) => Promise<AgentToolResult<SubagentDetails>>;
 	renderResult: (result: unknown, options: { expanded: boolean }, theme: unknown, context: unknown) => { render: (width: number) => string[] };
 }>;
 
@@ -134,9 +134,9 @@ function host(cliWorkers?: CliWorkerPort, refusal?: string, entries: unknown[] =
 		},
 		sessionManager: { getSessionId: () => "session", getEntries: () => entries },
 	};
-	const run = (params: Record<string, unknown>, behavior: Behavior = {}, signal?: AbortSignal) => {
+	const run = (params: Record<string, unknown>, behavior: Behavior = {}, signal?: AbortSignal, onUpdate?: (update: unknown) => void) => {
 		process.env.FAKE_PI_BEHAVIOR = JSON.stringify(behavior);
-		return registered.execute("call", { agentScope: "project", confirmProjectAgents: false, ...params }, signal, undefined, ctx);
+		return registered.execute("call", { agentScope: "project", confirmProjectAgents: false, ...params }, signal, onUpdate, ctx);
 	};
 	return {
 		run,
@@ -372,6 +372,33 @@ describe("a CLI backend on a firstAvailable route", () => {
 		expect(result.details.results[0]).toMatchObject({ backend: "claude", evidence: "claude-result", outcome: "success", exitCode: 0, usage: { input: 7, turns: 2 } });
 		for (const expanded of [false, true]) {
 			expect(pi.rendered(result, expanded)).toMatch(/✓ reader[^]*→ read \/repo\/a\.ts[^]*answered by claude[^]*2 turns ↑7 ↓3 .*claude\/claude-opus-5-6:high ↪ claude \(local: /);
+		}
+	});
+
+	it.each([
+		["a Pi child", "fixture", "local"],
+		["claude", "reader", "claude"],
+	])("shows %s as running until it has ended, alone, beside another and in a chain", async (_label, agent, backend) => {
+		if (backend === "local") serves = "glm";
+		const pi = host(loom().port);
+		const step = { agent, task: "look", backend };
+		const shown = async (params: Record<string, unknown>) => {
+			const updates: string[] = [];
+			const result = await pi.run(params, {}, undefined, (update) => updates.push(pi.rendered(update), pi.rendered(update, true)));
+			expect(updates.length).toBeGreaterThan(0);
+			return { updates, end: [pi.rendered(result), pi.rendered(result, true)] };
+		};
+		const alone = await shown(step);
+		for (const text of alone.updates) expect(text).toMatch(new RegExp(`^⏳ ${agent}`));
+		const beside = await shown({ tasks: [step, step] });
+		expect(beside.updates[0]).toContain("⏳ parallel 0/2 done, 2 running");
+		for (const text of beside.updates) expect(text).not.toContain("✗");
+		const chain = await shown({ chain: [step, step] });
+		expect(chain.updates[0]).toMatch(/^⏳ chain 0\/1 steps[^]*Step 1: \S+ ⏳/);
+		expect(chain.updates.at(-1)).toMatch(/^⏳ chain 1\/2 steps[^]*Step 1: \S+ ✓[^]*Step 2: \S+ ⏳/);
+		for (const text of [alone, beside, chain].flatMap(({ end }) => end)) {
+			expect(text).toMatch(/^✓/);
+			expect(text).not.toMatch(/⏳|✗/);
 		}
 	});
 
