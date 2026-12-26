@@ -282,9 +282,31 @@ export interface SubagentDetails {
 	pool?: PoolSnapshot;
 }
 
-function resultFailed(result: SingleResult): boolean {
-	return result.exitCode !== 0 || result.stopReason === "error" || result.stopReason === "aborted";
+/** The exit code of a run that has not ended yet. */
+const RUNNING = -1;
+
+type RunState = "running" | "ok" | "failed";
+
+function runState({ exitCode, stopReason }: SingleResult): RunState {
+	if (exitCode === RUNNING) return "running";
+	return exitCode === 0 && stopReason !== "error" && stopReason !== "aborted" ? "ok" : "failed";
 }
+
+const resultFailed = (result: SingleResult): boolean => runState(result) === "failed";
+
+const countOf = (results: readonly SingleResult[], state: RunState): number =>
+	results.filter((result) => runState(result) === state).length;
+
+const STATE_MARK = {
+	running: ["warning", "⏳"],
+	ok: ["success", "✓"],
+	failed: ["error", "✗"],
+} as const satisfies Record<RunState, readonly [ThemeColor, string]>;
+
+const stateMark = (state: RunState, themeFg: (color: ThemeColor, text: string) => string): string => themeFg(...STATE_MARK[state]);
+
+/** What a row says that has nothing to show. */
+const emptyNote = (r: SingleResult): string => (runState(r) === "running" ? "(running...)" : "(no output)");
 
 function appendDiagnostic(result: SingleResult, diagnostic: string): void {
 	result.stderr += `${result.stderr ? "\n" : ""}${diagnostic}`;
@@ -342,7 +364,7 @@ function addExpandedResultSection(
 	themeFg: (color: ThemeColor, text: string) => string,
 	mdTheme: ReturnType<typeof getMarkdownTheme>,
 ): void {
-	const rIcon = r.exitCode === 0 ? themeFg("success", "✓") : themeFg("error", "✗");
+	const rIcon = stateMark(runState(r), themeFg);
 	const displayItems = getDisplayItems(r);
 	const finalOutput = getFinalOutput(r.messages);
 
@@ -573,7 +595,7 @@ function placeholderResult(agent: string, task: string): SingleResult {
 		agent,
 		agentSource: "unknown",
 		task,
-		exitCode: -1, // -1 = still running
+		exitCode: RUNNING,
 		messages: [],
 		stderr: "",
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
@@ -824,7 +846,7 @@ async function runSingleAgentUnsafe(
 		if (onUpdate) {
 			onUpdate({
 				content: [{ type: "text", text: getFinalOutput(currentResult.messages) || "(running...)" }],
-				details: makeDetails([currentResult]),
+				details: makeDetails([{ ...currentResult, exitCode: RUNNING }]),
 			});
 		}
 	};
@@ -1241,9 +1263,9 @@ async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<S
 	const allResults: SingleResult[] = poolTasks.map((task) => placeholderResult(task.agent, task.task));
 	const emitPoolUpdate = () => {
 		if (onUpdate === undefined || background) return;
-		const done = allResults.filter((result) => result.exitCode !== -1).length;
+		const running = countOf(allResults, "running");
 		onUpdate({
-			content: [{ type: "text", text: `Pool: ${done}/${allResults.length} done, ${allResults.length - done} running...` }],
+			content: [{ type: "text", text: `Pool: ${allResults.length - running}/${allResults.length} done, ${running} running...` }],
 			details: makeDetails([...allResults]),
 		});
 	};
@@ -1957,7 +1979,7 @@ export default function (pi: ExtensionAPI) {
 						isError: true,
 					};
 
-				// Track all results for streaming updates (-1 = still running).
+				// Track all results for streaming updates.
 				const allResults: SingleResult[] = [];
 				for (let i = 0; i < params.tasks.length; i++) {
 					allResults.push(placeholderResult(params.tasks[i].agent, params.tasks[i].task));
@@ -1965,11 +1987,10 @@ export default function (pi: ExtensionAPI) {
 
 				const emitParallelUpdate = () => {
 					if (onUpdate) {
-						const running = allResults.filter((r) => r.exitCode === -1).length;
-						const done = allResults.filter((r) => r.exitCode !== -1).length;
+						const running = countOf(allResults, "running");
 						onUpdate({
 							content: [
-								{ type: "text", text: `Parallel: ${done}/${allResults.length} done, ${running} running...` },
+								{ type: "text", text: `Parallel: ${allResults.length - running}/${allResults.length} done, ${running} running...` },
 							],
 							details: makeDetails("parallel")([...allResults]),
 						});
@@ -2113,8 +2134,8 @@ export default function (pi: ExtensionAPI) {
 
 			if (details.mode === "single" && details.results.length === 1) {
 				const r = details.results[0];
-				const isError = r.exitCode !== 0 || r.stopReason === "error" || r.stopReason === "aborted";
-				const icon = isError ? theme.fg("error", "✗") : theme.fg("success", "✓");
+				const isError = resultFailed(r);
+				const icon = stateMark(runState(r), theme.fg.bind(theme));
 				const displayItems = getDisplayItems(r);
 				const finalOutput = getFinalOutput(r.messages);
 
@@ -2131,7 +2152,7 @@ export default function (pi: ExtensionAPI) {
 					container.addChild(new Spacer(1));
 					container.addChild(new Text(theme.fg("muted", "─── Output ───"), 0, 0));
 					if (displayItems.length === 0 && !finalOutput) {
-						container.addChild(new Text(theme.fg("muted", "(no output)"), 0, 0));
+						container.addChild(new Text(theme.fg("muted", emptyNote(r)), 0, 0));
 					} else {
 						for (const item of displayItems) {
 							if (item.type === "toolCall")
@@ -2159,7 +2180,7 @@ export default function (pi: ExtensionAPI) {
 				let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
 				if (isError && r.stopReason) text += ` ${theme.fg("error", `[${r.stopReason}]`)}`;
 				if (isError && r.errorMessage) text += `\n${theme.fg("error", `Error: ${r.errorMessage}`)}`;
-				else if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
+				else if (displayItems.length === 0) text += `\n${theme.fg("muted", emptyNote(r))}`;
 				else {
 					text += `\n${renderDisplayItems(displayItems, COLLAPSED_ITEM_COUNT)}`;
 					if (displayItems.length > COLLAPSED_ITEM_COUNT) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
@@ -2183,8 +2204,9 @@ export default function (pi: ExtensionAPI) {
 			};
 
 			if (details.mode === "chain") {
-				const successCount = details.results.filter((r) => r.exitCode === 0).length;
-				const icon = successCount === details.results.length ? theme.fg("success", "✓") : theme.fg("error", "✗");
+				const successCount = countOf(details.results, "ok");
+				// A chain ends at its first failure, so its last step tells how it stands.
+				const icon = stateMark(runState(details.results[details.results.length - 1]), theme.fg.bind(theme));
 
 				if (expanded) {
 					const container = new Container();
@@ -2218,10 +2240,10 @@ export default function (pi: ExtensionAPI) {
 					theme.fg("toolTitle", theme.bold("chain ")) +
 					theme.fg("accent", `${successCount}/${details.results.length} steps`);
 				for (const r of details.results) {
-					const rIcon = r.exitCode === 0 ? theme.fg("success", "✓") : theme.fg("error", "✗");
+					const rIcon = stateMark(runState(r), theme.fg.bind(theme));
 					const displayItems = getDisplayItems(r);
 					text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}${theme.fg("dim", rowNote(r))}`;
-					if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
+					if (displayItems.length === 0) text += `\n${theme.fg("muted", emptyNote(r))}`;
 					else text += `\n${renderDisplayItems(displayItems, 5)}`;
 				}
 				const usageStr = formatUsageStats(aggregateUsage(details.results));
@@ -2231,9 +2253,9 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (details.mode === "parallel") {
-				const running = details.results.filter((r) => r.exitCode === -1).length;
-				const successCount = details.results.filter((r) => r.exitCode === 0).length;
-				const failCount = details.results.filter((r) => r.exitCode > 0).length;
+				const running = countOf(details.results, "running");
+				const successCount = countOf(details.results, "ok");
+				const failCount = countOf(details.results, "failed");
 				const isRunning = running > 0;
 				let icon = theme.fg("success", "✓");
 				if (isRunning) icon = theme.fg("warning", "⏳");
@@ -2267,13 +2289,11 @@ export default function (pi: ExtensionAPI) {
 				// Collapsed view (or still running)
 				let text = `${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`;
 				for (const r of details.results) {
-					let rIcon = theme.fg("error", "✗");
-					if (r.exitCode === -1) rIcon = theme.fg("warning", "⏳");
-					else if (r.exitCode === 0) rIcon = theme.fg("success", "✓");
+					const rIcon = stateMark(runState(r), theme.fg.bind(theme));
 					const displayItems = getDisplayItems(r);
 					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}${theme.fg("dim", rowNote(r))}`;
 					if (displayItems.length === 0)
-						text += `\n${theme.fg("muted", r.exitCode === -1 ? "(running...)" : "(no output)")}`;
+						text += `\n${theme.fg("muted", emptyNote(r))}`;
 					else text += `\n${renderDisplayItems(displayItems, 5)}`;
 				}
 				if (!isRunning) {
