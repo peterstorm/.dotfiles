@@ -43,9 +43,9 @@ export const PROVIDER_OF: Readonly<Record<Primary, string>> = Object.freeze({
 
 // --- the DUO pairs -----------------------------------------------------------------
 // A DUO container serves its stock model (duo, nano, glimmer: :8000) and WARMIND (duo-warmind,
-// nano-warmind, glimmer-warmind: :8002) at once, so moving between the two changes only the client. Desktop cannot
-// toggle them (switch-primary.sh refuses): which of the two a client uses is the client's state.
-// So Pi resolves toggle from its session, while that session's container serves.
+// nano-warmind, glimmer-warmind: :8002) at once, so moving between the two changes only the client.
+// Desktop cannot toggle them (switch-primary.sh refuses): which of the two a client uses is the
+// client's state. So Pi resolves toggle from its session, while that session's container serves.
 
 /** Every DUO primary and its served id (switch-primary.sh's served_of_primary, held equal by switch.test.ts). */
 export const DUO_SERVED = Object.freeze({
