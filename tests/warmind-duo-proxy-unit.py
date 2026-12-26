@@ -186,7 +186,7 @@ check("DuoModel takes the scale bounds", proxy.DuoModel(SERVED, ALIAS, 0.0).scal
 
 # --- parse_models --------------------------------------------------------------------------
 
-check("parse_models: SERVED=ALIAS specs, in order, at one scale", proxy.parse_models([f"{SERVED}={ALIAS}", f"{NANO_SERVED}={NANO_ALIAS}"], 1.0) == MODELS)
+check("parse_models: SERVED=ALIAS specs, in order, at one scale", proxy.parse_models([f"{m.served_id}={m.alias}" for m in MODELS], 1.0) == MODELS)
 for name, specs in [
     ("no model at all", []),
     ("a spec without =", [SERVED]),

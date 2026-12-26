@@ -232,7 +232,7 @@ describe("parsing the switch-primary.sh report", () => {
 		// `model` stage ("is served but missing from pi/models.json"); catch that here.
 		for (const primary of PRIMARIES) expect(catalogModelIds(PROVIDER_OF[primary])).toContain(SERVED[primary]);
 		// desktop-warmind is the proxy's port and offers only the steered models, one served at a time.
-		expect(catalogModelIds(DUO_WARMIND_PROVIDER)).toEqual([DUO_WARMIND, NANO_WARMIND]);
+		expect(catalogModelIds(DUO_WARMIND_PROVIDER)).toEqual(PAIRS.map(([, steered]) => SERVED[steered]));
 	});
 
 	it("agrees with the script on each primary's provider and port, and on every DUO primary's id", () => {
