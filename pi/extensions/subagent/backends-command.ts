@@ -233,10 +233,11 @@ function nextWords(said: readonly string[], vocabulary: BackendsVocabulary): rea
 	}
 }
 
+/** What can complete `prefix`. A word already typed whole is not offered: the popup would take the Enter that sends the command. */
 export function backendsCompletions(prefix: string, vocabulary: BackendsVocabulary): readonly Readonly<{ value: string; label: string }>[] {
 	const said = prefix.trimStart().split(/\s+/u);
 	const partial = said.pop() ?? "";
 	return nextWords(said, vocabulary)
-		.filter((word) => word.startsWith(partial))
+		.filter((word) => word.startsWith(partial) && word !== partial)
 		.map((word) => ({ value: [...said, word].join(" "), label: word }));
 }

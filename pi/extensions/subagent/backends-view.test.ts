@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { parseModelReference, type ModelReference } from "../model-routing/model-reference";
 import { parseModelRoutingPolicy, type BackendObservation, type CliRefusals, type ServedModels } from "../model-routing/policy";
 import { NO_SESSION_BACKENDS, parseSessionBackends, type SessionBackends } from "../model-routing/session-backends";
-import { backendsReport, backendsStatusLine, backendsView, rowRefusal, viewChanges, type ViewedAgent } from "./backends-view";
+import { backendsReport, backendsStatusLine, backendsView, rowReach, viewChanges, type ViewedAgent } from "./backends-view";
 import { parentBinding, type SubagentRoutingSnapshot } from "./model-routing";
 
 const ref = (raw: string): ModelReference => {
@@ -41,15 +41,15 @@ const AGENTS: readonly ViewedAgent[] = [
 ];
 const WORKER_RULE = { id: "worker", when: { parentClass: "cloud", agent: "worker" }, use: { kind: "parent" } };
 
-type Case = Readonly<{ served?: ServedModels; choice?: object; logins?: Readonly<Record<string, boolean>>; outages?: BackendObservation["outages"]; agents?: readonly ViewedAgent[]; parent?: string; cli?: CliRefusals }>;
+type Case = Readonly<{ served?: ServedModels; choice?: object; logins?: Readonly<Record<string, boolean>>; outages?: BackendObservation["outages"]; agents?: readonly ViewedAgent[]; parent?: string; cli?: CliRefusals; listed?: readonly string[] }>;
 const chosen = (choice: object): SessionBackends => {
 	const session = parseSessionBackends(JSON.stringify({ off: [], everything: null, work: {}, agents: {}, ...choice }));
 	expect(session).not.toBe(NO_SESSION_BACKENDS);
 	return session;
 };
-const view = ({ served = UP, choice, logins = {}, outages = {}, agents = AGENTS, parent = "openai-codex/gpt", ...rest }: Case = {}) => {
+const view = ({ served = UP, choice, logins = {}, outages = {}, agents = AGENTS, parent = "openai-codex/gpt", listed = ["local", "parent", "claude"], ...rest }: Case = {}) => {
 	const snapshot: SubagentRoutingSnapshot = {
-		policy: policyWith(["local", "parent", "claude"], [WORKER_RULE]), policyDigest: "d", parent: parentBinding(ref(parent), "high"), served,
+		policy: policyWith(listed, [WORKER_RULE]), policyDigest: "d", parent: parentBinding(ref(parent), "high"), served,
 		cliRefusals: "cli" in rest ? rest.cli : FITS,
 		backends: { logins: { "openai-codex": true, claude: true, "github-copilot": true, ...logins }, outages, session: choice ? chosen(choice) : NO_SESSION_BACKENDS },
 	};
@@ -63,6 +63,8 @@ describe("the footer", () => {
 	it("is silent while nothing is chosen and every subagent gets its usual backend", () => {
 		expect(backendsStatusLine(view())).toBeUndefined();
 		expect(backendsStatusLine(view({ parent: "desktop-vllm/glm" }))).toBeUndefined();
+		// Unfit for claude, the reviewers get the next in the list, as always.
+		expect(backendsStatusLine(view({ listed: ["claude", "parent"] }))).toBeUndefined();
 	});
 
 	it("names the backend in use, and why the usual one is not", () => {
@@ -83,7 +85,7 @@ describe("the report", () => {
 		expect(backendsReport(view()).split("\n")).toEqual([
 			"Subagents use local.",
 			"",
-			"  everything  local → parent → claude  now local (worker: parent)",
+			"  everything  local → parent → claude  now local (implement: parent)",
 			"  explore     local → parent → claude  now local",
 			"  plan        local → parent → claude  now local",
 			"  implement   local → parent → claude  now local (worker: parent)",
@@ -99,12 +101,22 @@ describe("the report", () => {
 	it("marks what the user set, says what an only leaves, and how to undo it", () => {
 		const lines = backendsReport(view({ choice: { off: ["parent"], everything: only("local"), work: { implement: first("claude") }, agents: { scout: first(GPT) } } })).split("\n");
 		expect(lines[0]).toBe("Subagents use local; explore: github-copilot/gpt-6; implement: claude.");
-		expect(lines).toContain("* everything  only local                         now local (scout: github-copilot/gpt-6; code-implementer-agent: claude)");
+		expect(lines).toContain("* everything  only local                         now local (explore: github-copilot/gpt-6; implement: claude)");
 		expect(lines).toContain("* implement   only claude → local                now claude (worker: local)");
 		expect(lines).toContain("* scout       only github-copilot/gpt-6 → local  now github-copilot/gpt-6");
 		expect(lines).toContain("✗ parent                switched off for this session");
 		expect(lines).toContain("● github-copilot/gpt-6  github-copilot/gpt-6:high");
 		expect(lines.at(-1)).toBe("Changed for this session (*); /backends reset undoes it.");
+	});
+
+	it("shows a row for an agent this session does not have, so that it can be undone", () => {
+		expect(backendsReport(view({ choice: { agents: { elsewhere: only("local") } } }))).toContain("* elsewhere   only local               now no agent of this session");
+	});
+
+	it("shows a backend whose model is switched off as off", () => {
+		const report = backendsReport(view({ choice: { off: ["openai-codex/gpt"] } }));
+		expect(report).toContain("✗ parent  switched off for this session, as openai-codex/gpt");
+		expect(report).toContain("  explore     local → claude ");
 	});
 
 	it("says when nothing is left", () => {
@@ -134,12 +146,14 @@ describe("what cannot be chosen for a row", () => {
 		return row;
 	};
 	it("is a CLI backend that can do nothing of it, with the reason", () => {
-		expect(rowRefusal(rowOf("review"), "claude")).toBe("it returns only an answer");
+		expect(rowReach(rowOf("review"), "claude")).toEqual({ kind: "none", reason: "it returns only an answer" });
 		// One of the two implementers can, so the row can be set; the other goes on to the next backend.
-		expect(rowRefusal(rowOf("implement"), "claude")).toBeNull();
-		expect(rowRefusal(rowOf("review"), "openai-codex")).toBeNull();
-		expect(rowRefusal(rowOf("review"), undefined)).toBeNull();
-		expect(rowRefusal(rowOf("review", view({ agents: AGENTS.map((agent) => ({ ...agent, cliRefusals: undefined })) })), "claude")).toBe("Loom, which runs it, is not loaded");
+		expect(rowReach(rowOf("implement"), "claude")).toEqual({ kind: "some", able: 1, of: 2 });
+		expect(rowReach(rowOf("plan"), "claude")).toEqual({ kind: "all" });
+		expect(rowReach(rowOf("review"), "openai-codex")).toEqual({ kind: "all" });
+		expect(rowReach(rowOf("review"), undefined)).toEqual({ kind: "all" });
+		expect(rowReach(rowOf("review", view({ agents: [] })), "claude")).toEqual({ kind: "all" });
+		expect(rowReach(rowOf("review", view({ agents: AGENTS.map((agent) => ({ ...agent, cliRefusals: undefined })) })), "claude")).toEqual({ kind: "none", reason: "Loom, which runs it, is not loaded" });
 	});
 });
 

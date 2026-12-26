@@ -17,7 +17,7 @@ import {
 	type BackendsVocabulary,
 } from "./backends-command.js";
 import { DEFAULT_PRESET } from "./backend-presets.js";
-import { isLimitedFor, rowOrder, rowRefusal, rowUse, switchedOff, type BackendsView, type BackendsViewRow } from "./backends-view.js";
+import { isLimitedFor, rowOrder, rowReach, rowUse, switchedOff, type BackendsView, type BackendsViewRow } from "./backends-view.js";
 
 export type MenuItem<T> = Readonly<{
 	label: string;
@@ -80,11 +80,12 @@ export function rowMenu(row: BackendsViewRow, { view, vocabulary }: Look): Menu<
 		const name = chosenName(backend);
 		const label = only ? `only ${name}` : `${name} first`;
 		const status = view.statuses.find(({ entry }) => entry === name);
-		const refusal = rowRefusal(row, providerOf(status, vocabulary, name));
-		if (refusal !== null) return { label, description: `cannot do this yet: ${refusal}`, value: null };
+		const reach = rowReach(row, providerOf(status, vocabulary, name));
+		if (reach.kind === "none") return { label, description: `cannot do this yet: ${reach.reason}`, value: null };
+		const limit = reach.kind === "some" ? `can do ${reach.able} of these ${reach.of} agents` : "";
 		const state = status?.kind === "unavailable" ? `now: ${status.reason}` : "";
 		const rule = only ? "or refuse" : "then the ones below";
-		return { label, description: [rule, state].filter((part) => part !== "").join("; "), value: { kind: "request", request: { kind: "set", row: row.row, pick: { only, backends: [backend] } } } };
+		return { label, description: [rule, limit, state].filter((part) => part !== "").join("; "), value: { kind: "request", request: { kind: "set", row: row.row, pick: { only, backends: [backend] } } } };
 	}));
 	const clear: readonly MenuItem<RowAction>[] = row.isSet
 		? [{ label: "clear", description: "Back to what is set below this row", value: { kind: "request", request: { kind: "reset", row: row.row } } }]

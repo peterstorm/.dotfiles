@@ -168,11 +168,15 @@ const agentNames = (uses: readonly AgentUse[]): string => {
 	return `${names.slice(0, NAMED_AGENTS).join(", ")}${names.length > NAMED_AGENTS ? ` and ${names.length - NAMED_AGENTS} more` : ""}`;
 };
 
+/** The kinds of work these agents do: what the row for everything, which is about them all, tells them apart by. */
+const kindNames = (uses: readonly AgentUse[]): string => [...new Set(uses.map(({ agent }) => agent.work ?? agent.name))].join(", ");
+
 /** What the agents of a row get now: the backend most of them get, and by name those that get another. */
 export function rowUse({ row, uses }: Pick<BackendsViewRow, "row" | "uses">): string {
 	const [most, ...others] = byBackend(uses);
 	if (most === undefined) return row.kind === "agent" ? "no agent of this session" : "no agent does this";
-	return `${most[0]}${others.length === 0 ? "" : ` (${others.map(([backend, those]) => `${agentNames(those)}: ${backend}`).join("; ")})`}`;
+	const named = row.kind === "everything" ? kindNames : agentNames;
+	return `${most[0]}${others.length === 0 ? "" : ` (${others.map(([backend, those]) => `${named(those)}: ${backend}`).join("; ")})`}`;
 }
 
 /** The order a row tries its backends in. */
@@ -203,12 +207,17 @@ export function backendsReport(view: BackendsView): string {
 	return [usageLine(view), "", ...rowLines, "", ...backendLines, ...undo].join("\n");
 }
 
-/** Why `backend` can do nothing of what a row is about, or null when it can do some of it. Only a CLI backend is limited so. */
-export function rowRefusal({ uses }: Pick<BackendsViewRow, "uses">, provider: string | undefined): string | null {
+/** How much of what a row is about a backend can do: all of it, some of its agents' work, or nothing for this reason. */
+export type RowReach = Readonly<{ kind: "all" }> | Readonly<{ kind: "some"; able: number; of: number }> | Readonly<{ kind: "none"; reason: string }>;
+
+/** How much of a row's work a backend on `provider` can do. Only a CLI backend is limited. */
+export function rowReach({ uses }: Pick<BackendsViewRow, "uses">, provider: string | undefined): RowReach {
 	const backend = CLI_BACKENDS.find((name) => name === provider);
-	if (backend === undefined || uses.length === 0) return null;
-	const refusals = uses.map(({ agent }) => (agent.cliRefusals === undefined ? "Loom, which runs it, is not loaded" : agent.cliRefusals[backend]));
-	return refusals.includes(null) ? null : (refusals[0] ?? null);
+	if (backend === undefined) return { kind: "all" };
+	const refusals = uses.map(({ agent }) => (agent.cliRefusals === undefined ? "Loom, which runs it, is not loaded" : agent.cliRefusals[backend])).filter((reason) => reason !== null);
+	const [reason] = refusals;
+	if (reason === undefined) return { kind: "all" };
+	return refusals.length === uses.length ? { kind: "none", reason } : { kind: "some", able: uses.length - refusals.length, of: uses.length };
 }
 
 /**

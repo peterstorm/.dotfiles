@@ -92,6 +92,13 @@ describe("the /backends screen", () => {
 		expect(applied).toEqual([]);
 	});
 
+	it("says how many of a row's agents a backend can do, when it is not all", async () => {
+		const { shown } = await play(["everything", null]);
+		expect(shown[1]?.items.filter(({ label }) => label.endsWith("claude") || label === "claude first").map(({ description }) => description)).toEqual([
+			"then the ones below; can do 1 of these 2 agents", "or refuse; can do 1 of these 2 agents",
+		]);
+	});
+
 	it("takes any model Pi is signed in to, with a level and a place", async () => {
 		const { session, shown } = await play(["review", "another model", "github-copilot/gpt-6", "xhigh", "github-copilot/gpt-6 first", "review"]);
 		expect(session).toEqual({ ...NONE, work: { review: { only: false, backends: [{ model: "github-copilot/gpt-6", thinkingLevel: "xhigh" }] } } });
