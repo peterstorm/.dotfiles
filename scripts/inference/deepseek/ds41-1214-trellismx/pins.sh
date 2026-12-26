@@ -47,10 +47,12 @@ TRELLISMX_IMAGE="peterstorm/flare-ds41-trellismx:flare-${TRELLISMX_FLARE_VERSION
 TRELLISMX_RUNTIME_ENV=(CUDA_DEVICE_MAX_CONNECTIONS=32)
 
 # --- the profile -----------------------------------------------------------------
+TRELLISMX_MODEL_NAME="DeepSeek-V4.1-Flash-1214 TrellisMX"
 TRELLISMX_CONTAINER="ds41-1214-flash-trellismx-tp2"
 TRELLISMX_SERVED="deepseek-v4.1-flash-1214-trellismx-tp2"
 TRELLISMX_PROFILE_LABEL="ds41-1214-trellismx"
 TRELLISMX_BOOT_RECEIPT_NAME="trellismx-1214-boot-receipt.txt"
+TRELLISMX_PACKAGE_RECEIPT_NAME="trellismx-1214-package.txt"
 # On the pool, not the second NVMe: the 1017 package (360 GiB) and 1214's Checkpoint and Engram
 # copy fill /models/nvme2. Its own dataset (machines/desktop/disks.nix, models/ds41/trellismx-1214):
 # Flare reads the Engram tables at random while decoding, and under models/ds41's 1M records with

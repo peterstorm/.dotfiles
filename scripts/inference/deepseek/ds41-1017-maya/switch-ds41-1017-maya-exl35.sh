@@ -5,11 +5,9 @@
 # first, then the engine's /metrics) -> stop it -> launch Maya -> wait for
 # /health plus an authenticated /v1/models naming exactly deepseek-v4.1-flash
 # -> boot receipt -> restart=unless-stopped. Any failure after the previous
-# profile stopped restarts it (normally GLM v15), so a bad boot leaves the
-# GPUs back on the known-good profile, not idle.
-# stop: stops Maya only. Back to v15 afterwards:
-#   scripts/inference/glm53/switch-glm53-qad2-tp2-v15.sh start
-# (with :8000 free, v15's switcher needs no idle gate).
+# profile stopped restarts it, so a bad boot leaves the GPUs back on the
+# known-good profile, not idle.
+# stop: stops Maya only; switch-primary.sh PRIMARY starts a primary afterwards.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

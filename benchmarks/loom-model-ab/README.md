@@ -56,7 +56,7 @@ contract test pins every released protocol hash and fails if one is edited.
 ## Why this is measurable
 
 `pi/model-routing.json` gives a `desktop-vllm/*` parent's children the model
-that provider serves now, at a pinned `max` thinking level (`served-max`, since
+that provider serves now, at a pinned `max` thinking level (`local`, since
 2026-11-17), and any other local parent's children the parent itself. A run is
 measurable only when every planning child runs on the arm's exact
 provider/model/thinking selector, so `verify-harness.sh` checks the routing

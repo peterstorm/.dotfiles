@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Store replicas for the ds4-native launchers (DS4.1-1017 and GLM-5.3 full): copies of an Expert store
+# Store replicas for the ds4-native launchers (DS4.1): copies of an Expert store
 # on other NVMe drives, read beside the store so the drives' bandwidth adds up (ds4-native serving.md,
 # Store replicas). The engine checks each copy's header, size and 64 sampled pages when it opens them;
 # this checks what a launcher can see before the GPUs are reserved, and derives what the launch needs.
@@ -21,8 +21,8 @@
 #     launch. Replicas the operator names are not defaults and stay strict (inference_store_replicas).
 #
 #   inference_engine_reads_replicas ENGINE
-#     Returns 0 when the engine binary opens Store replicas (io::open_replicas, ds4-native 4ccad6e for GLM-5.3
-#     and 9d75fc6 for DS4.1): an engine from before them would take STORE,replica for one file name.
+#     Returns 0 when the engine binary opens Store replicas (io::open_replicas, ds4-native 9d75fc6
+#     for DS4.1): an engine from before them would take STORE,replica for one file name.
 
 inference_store_replicas() {
   local store=$1 named_list=$2

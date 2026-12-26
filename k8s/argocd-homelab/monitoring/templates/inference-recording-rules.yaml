@@ -183,7 +183,7 @@ spec:
             or ((0 * ds4:expert_cache_residency) and ds4:ram_slots == 0),
             "engine", "ds4-native", "model_name", ".*")
 
-        # NVIDIA Hyperflare (`flare run`, GLM-5.3 v16) through desktop's bridge
+        # NVIDIA Hyperflare (`flare run`) through desktop's bridge
         # on :8011. The bridge already counts prompt tokens like vLLM (prefilled
         # + GPU- and host-prefix reuse) and labels the served model. Hyperflare
         # exports no latency histograms, so the TTFT/ITL/e2e panels stay vLLM/

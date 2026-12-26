@@ -24,8 +24,8 @@ DOWNLOAD="$DIR/download-ds41-trellismx.sh"
 BUILD="$DIR/build-ds41-trellismx-image.sh"
 RUN="$DIR/run-ds41-trellismx.sh"
 SWITCH="$DIR/switch-ds41-trellismx.sh"
-SWITCH_LIB="$ROOT/scripts/inference/glm53/hyperflare-switch.sh"
-WORKSTATION="$ROOT/scripts/inference/glm53/hyperflare-workstation.sh"
+SWITCH_LIB="$ROOT/scripts/inference/shared/hyperflare-switch.sh"
+WORKSTATION="$ROOT/scripts/inference/shared/hyperflare-workstation.sh"
 CATALOG="$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
 SWITCH_PRIMARY="$ROOT/scripts/inference/switch-primary.sh"
 PI_MODELS="$ROOT/pi/models.json"
@@ -135,11 +135,14 @@ before "$DOWNLOAD" 'inference_verify_checkpoint_manifest' '"$PKG/.download-compl
 [ "$(grep -c '>"$PKG/\.download-complete' "$DOWNLOAD")" = 1 ] || fail "only verify_package may write the completion marker"
 
 # --- the run script --------------------------------------------------------------
-contains "$RUN" 'source "$SCRIPT_DIR/../../glm53/hyperflare-workstation.sh"'
+contains "$RUN" 'source "$SCRIPT_DIR/../../shared/hyperflare-workstation.sh"'
 contains "$RUN" 'trellismx_image_matches_pins "$labels"'
 contains "$RUN" 'grep -Fxq "$TRELLISMX_REPO@$TRELLISMX_REVISION" "$PKG/.download-complete"'
-contains "$RUN" 'trellismx_resolve_embedding_tables "${EMBEDDING_TABLES:-disk}"'
-contains "$RUN" 'trellismx_resolve_gib ROW_CACHE "${ROW_CACHE:-32G}"'
+contains "$RUN" 'trellismx_resolve_embedding_tables "${EMBEDDING_TABLES:-$TRELLISMX_DEFAULT_TABLES}"'
+contains "$RUN" 'trellismx_resolve_gib ROW_CACHE "${ROW_CACHE:-$(trellismx_default_row_cache "$EMBEDDING_TABLES")}"'
+[ "$TRELLISMX_DEFAULT_TABLES" = disk ] || fail "the 1017 profile reads its Engram tables from disk by default"
+[ "$TRELLISMX_GPUS" = 0,1 ] || fail "the 1017 profile is TP2 across both cards"
+contains "$RUN" '--gpus "$TRELLISMX_GPUS"'
 contains "$RUN" 'trellismx_resolve_gib PREFIX_CACHE "${PREFIX_CACHE:-16G}"'
 contains "$RUN" 'trellismx_pcie_perf_check_args "$PCIE_PERF_CHECK"'
 contains "$RUN" 'PCIE_PERF_CHECK="${PCIE_PERF_CHECK:-enforce}"'
@@ -150,14 +153,14 @@ contains "$RUN" '"${TRELLISMX_CARD_ARGS[@]}"'
 contains "$RUN" 'MAX_CONCURRENCY="$(trellismx_resolve_concurrency "${MAX_CONCURRENCY:-$TRELLISMX_DEFAULT_CONCURRENCY}")" || exit 2'
 [ "$TRELLISMX_DEFAULT_CONCURRENCY" = 8 ] || fail "the TrellisMX profiles serve 8 slots by default"
 contains "$RUN" '--max-concurrency "$MAX_CONCURRENCY"'
-contains "$RUN" '--embedding-table-cache-size "$ROW_CACHE"'
+contains "$RUN" 'table_args="$(trellismx_embedding_table_args "$EMBEDDING_TABLES" "$ROW_CACHE")" || exit 2'
+contains "$RUN" '${TABLE_ARGS[@]+"${TABLE_ARGS[@]}"}'
 contains "$RUN" '--prefix-cache-memory "$PREFIX_CACHE"'
 contains "$RUN" '--dangerously-approve-key "$TRELLISMX_SIGNING_KEY_FINGERPRINT"'
 contains "$RUN" '--dangerously-accept-publisher "$TRELLISMX_PUBLISHER"'
 contains "$RUN" '--publisher-keys /models/publisher.json'
 contains "$RUN" '--trust-store /flare-home/trust.toml'
 contains "$RUN" '--served-model-name "$TRELLISMX_SERVED"'
-contains "$RUN" '--embedding-table-storage "$EMBEDDING_TABLES"'
 contains "$RUN" '--api-key-file /run/inference/api-key'
 contains "$RUN" '-v "$KEYFILE:/run/inference/api-key:ro"'
 contains "$RUN" '-v "$PKG:/models:ro"'
@@ -165,7 +168,7 @@ contains "$RUN" '--security-opt seccomp=unconfined'
 contains "$RUN" '--restart no'
 contains "$RUN" '[ "$(id -u)" = 1000 ]'
 contains "$RUN" 'trellismx_host_memory_shortfall "$(awk '"'"'/^MemAvailable:/ {print $2}'"'"' /proc/meminfo)" "$PREFIX_CACHE" "$ROW_CACHE"'
-absent "$RUN" '--embedding-table-storage ram'
+absent "$RUN" '--embedding-table-storage'
 absent "$RUN" '-e VLLM_API_KEY'
 absent "$RUN" 'restart unless-stopped'
 for label in package deployment served-model embedding-tables row-cache prefix-cache max-concurrency scheduler pcie-perf-check; do
@@ -180,7 +183,7 @@ before "$RUN" 'trellismx_host_memory_shortfall' 'docker run -d'
 before "$RUN" 'if [ "$MODE" = --preflight ]' 'hyperflare_require_workstation'
 
 # --- the switch ------------------------------------------------------------------
-contains "$SWITCH" 'source "$SCRIPT_DIR/../../glm53/hyperflare-switch.sh"'
+contains "$SWITCH" 'source "$SCRIPT_DIR/../../shared/hyperflare-switch.sh"'
 contains "$SWITCH" 'TARGET="$TRELLISMX_CONTAINER"'
 contains "$SWITCH" 'EXPECTED_MODEL="$TRELLISMX_SERVED"'
 contains "$SWITCH" 'RUN="$SCRIPT_DIR/run-ds41-trellismx.sh"'
@@ -201,14 +204,13 @@ for knob in MAX_CONCURRENCY EMBEDDING_TABLES ROW_CACHE PREFIX_CACHE SCHEDULER TR
   contains "$RUN" "\${$knob:-"
   grep -Eq "^TRELLISMX_ENV=\\(.*-u $knob( |\$)" "$SWITCH_PRIMARY" || fail "switch-primary.sh does not clear $knob for the deepseek primary"
 done
-contains "$SWITCH_PRIMARY" '"PCIE_PERF_CHECK=$HYPERFLARE_PCIE_PERF_CHECK")'
 # The package is chosen from a fixed list, never a path, and the deepseek primary clears any
 # inherited choice (its wrapper then sets 1214).
 contains "$RUN" 'source "$SCRIPT_DIR/select-pins.sh"'
 contains "$SWITCH" 'source "$SCRIPT_DIR/select-pins.sh"'
 absent "$RUN" 'source "$SCRIPT_DIR/pins.sh"'
 absent "$SWITCH" 'source "$SCRIPT_DIR/pins.sh"'
-grep -Eq '^  -u TRELLISMX_PROFILE "PCIE_PERF_CHECK=' "$SWITCH_PRIMARY" || fail "switch-primary.sh does not clear TRELLISMX_PROFILE for the deepseek primary"
+contains "$SWITCH_PRIMARY" '-u TRELLISMX_PROFILE PCIE_PERF_CHECK=bypass)'
 [ "$(env -u TRELLISMX_PROFILE bash -c "source '$DIR/select-pins.sh' && echo \$TRELLISMX_CONTAINER")" = "$CONTAINER" ] \
   || fail "select-pins.sh without TRELLISMX_PROFILE must serve the 1017 package"
 ! (TRELLISMX_PROFILE=../../etc bash -c "source '$DIR/select-pins.sh'" 2>/dev/null) || fail "select-pins.sh accepted a profile outside its list"

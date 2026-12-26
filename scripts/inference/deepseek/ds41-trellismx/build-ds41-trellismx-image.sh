@@ -7,7 +7,7 @@
 # needed; safe while another profile serves. It builds the selected profile's runtime
 # (select-pins.sh): 1017 keeps the 0.7.4 image, TRELLISMX_PROFILE=1214
 # builds the 0.7.5 one, tagged apart by version and digest. A profile whose pins set
-# TRELLISMX_DOCKERFILE=Dockerfile.flare-binary (duo: Flare 0.7.7) gets that base image with
+# TRELLISMX_DOCKERFILE=Dockerfile.flare-binary (duo: Flare 0.7.9) gets that base image with
 # the pinned upstream release binary in place of its flare, checked by sha256 in the build.
 set -euo pipefail
 

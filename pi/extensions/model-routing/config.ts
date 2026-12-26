@@ -15,7 +15,8 @@ export type PolicyLoadError = Readonly<{
 	message: string;
 }>;
 
-function defaultAgentDir(): string {
+/** The Pi agent directory this process uses. */
+export function defaultAgentDir(): string {
 	const configured = process.env.PI_CODING_AGENT_DIR;
 	if (!configured) return join(homedir(), ".pi", "agent");
 	return configured === "~"

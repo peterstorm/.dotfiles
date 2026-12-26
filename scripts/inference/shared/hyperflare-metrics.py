@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bridge NVIDIA Hyperflare's counters into Prometheus and the token ledger.
 
-Hyperflare (`flare run`, the GLM-5.3 v16 profile) serves Prometheus text on
+Hyperflare (`flare run`, every Flare primary) serves Prometheus text on
 :8000/metrics without auth, but its `flare_*` series carry no model label and
 count prompt tokens differently from vLLM: `flare_prefill_tokens_total`
 excludes prefix reuse, which Hyperflare reports separately for the GPU
@@ -47,7 +47,7 @@ from typing import Union
 
 DEFAULT_SOURCE = "http://127.0.0.1:8000"
 DEFAULT_LISTEN = "0.0.0.0:8011"
-DEFAULT_KEY_FILE = "~/.config/glm53/api-key"
+DEFAULT_KEY_FILE = "~/.config/ds4-flash/api-key"
 HTTP_TIMEOUT_SECONDS = 5.0
 
 # Unlabelled flare_* scalars the translation reads. Their presence is also

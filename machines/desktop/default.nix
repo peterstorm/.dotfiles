@@ -669,7 +669,7 @@ in
     };
   };
 
-  # --- NVIDIA Hyperflare (GLM-5.3 v16): Prometheus + ledger bridge ---------
+  # --- NVIDIA Hyperflare (every Flare primary): Prometheus + ledger bridge -
   #
   # `flare run` serves unauthenticated flare_* counters on :8000/metrics, but
   # with no model label and with prefix-cache reuse outside its prefill
@@ -685,7 +685,7 @@ in
     environment = {
       HYPERFLARE_SOURCE = "http://127.0.0.1:8000";
       HYPERFLARE_LISTEN = "0.0.0.0:8011";
-      HYPERFLARE_KEY_FILE = "/home/peterstorm/.config/glm53/api-key";
+      HYPERFLARE_KEY_FILE = "/home/peterstorm/.config/ds4-flash/api-key";
     };
     serviceConfig = {
       Type = "simple";
@@ -802,8 +802,8 @@ in
     server.allow-interfaces = [ "wlp10s0" "enp11s0" "enp12s0" ];
   };
 
-  # Expose the concurrent inference endpoints (Qwen/DeepSeek/GLM on 8000 and
-  # Muse on 8001, both --network host), the WARMIND endpoint of the DUO primary
+  # Expose the concurrent inference endpoints (the primaries on 8000 and
+  # Muse on 8001, both --network host), the WARMIND endpoint of the DUO primaries
   # (8002, warmind-duo-proxy.nix: ARTEX on homelab and Pi reach it over the LAN),
   # the native engine's metrics bridge (8010), the Hyperflare metrics bridge
   # (8011), and the stats heatmap server (8090). sshd opens 22 itself; the wifi

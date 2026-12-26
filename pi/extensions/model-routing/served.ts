@@ -22,6 +22,15 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 /** A thrown value as one line of text (an Error's message, anything else stringified). */
 export const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** Control and invisible formatting characters: from a server they could rewrite the user's terminal. */
+const UNPRINTABLE = /[\p{Cc}\p{Cf}]+/gu;
+
+/** A thrown value as text safe to display: no control characters, no key, and short. */
+const displayError = (error: unknown, key?: string): string => {
+	const message = errorMessage(error);
+	return (key ? message.replaceAll(key, "[key]") : message).replace(UNPRINTABLE, " ").slice(0, 300);
+};
+
 /** Parse an OpenAI `/v1/models` body into the single model it lists. */
 export function servedModelId(body: unknown): Result<string, string> {
 	const data = isRecord(body) ? body.data : undefined;
@@ -33,6 +42,7 @@ export function servedModelId(body: unknown): Result<string, string> {
 	if (ids.length !== 1 || data.length !== 1) {
 		return { ok: false, error: `/models must list exactly one model, got ${data.length}` };
 	}
+	if (ids[0].search(UNPRINTABLE) !== -1) return { ok: false, error: "/models lists a model id with control characters" };
 	return { ok: true, value: ids[0] };
 }
 
@@ -46,7 +56,7 @@ async function probeOne(provider: string, source: ServedModelSource): Promise<Re
 		try {
 			body = await source.fetchJson(`${base.replace(/\/+$/, "")}/models`, { Authorization: `Bearer ${key}` });
 		} catch (error) {
-			return { ok: false, error: `cannot reach ${provider}: ${errorMessage(error)}` };
+			return { ok: false, error: `cannot reach ${provider}: ${displayError(error, key)}` };
 		}
 		const id = servedModelId(body);
 		if (!id.ok) return id;
@@ -56,7 +66,7 @@ async function probeOne(provider: string, source: ServedModelSource): Promise<Re
 		return parseModelReference(`${provider}/${id.value}`);
 	} catch (error) {
 		// A failing `!command` key, catalog lookup or similar: recorded, never thrown.
-		return { ok: false, error: `cannot probe ${provider}: ${errorMessage(error)}` };
+		return { ok: false, error: `cannot probe ${provider}: ${displayError(error)}` };
 	}
 }
 

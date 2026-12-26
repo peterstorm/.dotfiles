@@ -3,10 +3,10 @@
 # Build: nix build .#checks.<system>.warmind-duo-proxy
 { pkgs }:
 pkgs.runCommand "warmind-duo-proxy-check" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-  mkdir -p tree/tests tree/scripts/inference/deepseek/ds41-1214-duo
+  mkdir -p tree/tests tree/scripts/inference/shared
   cp ${./warmind-duo-proxy-unit.py} tree/tests/warmind-duo-proxy-unit.py
-  cp ${../scripts/inference/deepseek/ds41-1214-duo/warmind_duo_proxy.py} \
-    tree/scripts/inference/deepseek/ds41-1214-duo/warmind_duo_proxy.py
+  cp ${../scripts/inference/shared/warmind_duo_proxy.py} \
+    tree/scripts/inference/shared/warmind_duo_proxy.py
   python3 -I tree/tests/warmind-duo-proxy-unit.py
   touch $out
 ''

@@ -6,7 +6,7 @@
 #   download-ds41-trellismx.sh --plan     the space check alone: what is there, what is missing
 #   download-ds41-trellismx.sh [--detach] start (or attach to) the download and return
 #   download-ds41-trellismx.sh --wait     start or attach, wait, then --verify
-#   download-ds41-trellismx.sh --verify   re-hash all 145 files; on success write the marker
+#   download-ds41-trellismx.sh --verify   re-hash every file; on success write the marker
 #
 # 359.84 GiB into $TRELLISMX_ROOT/package (default /models/nvme2/ds41-trellismx/package):
 # only the files TRELLISMX_CLOSURE_PATTERNS select (pins.sh), not the TP1 and pooled
@@ -30,17 +30,19 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/inference/shared/inference-profile-catalog.sh
 source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
-# shellcheck source=scripts/inference/deepseek/ds41-trellismx/pins.sh
-source "$SCRIPT_DIR/pins.sh"
+# The selected profile's pins (select-pins.sh): 1017 by default; 1214's and
+# the DUO's wrappers set TRELLISMX_PROFILE.
+# shellcheck source=scripts/inference/deepseek/ds41-trellismx/select-pins.sh
+source "$SCRIPT_DIR/select-pins.sh"
 
 ROOT="${TRELLISMX_ROOT:-$TRELLISMX_DEFAULT_ROOT}"
 PKG="$ROOT/package"
-MANIFEST_FILE="$SCRIPT_DIR/package.manifest"
+MANIFEST_FILE="$TRELLISMX_PINS_DIR/package.manifest"
 EXPECTED="$TRELLISMX_REPO@$TRELLISMX_REVISION"
-NAME="ds41-trellismx-dl"
+NAME="$TRELLISMX_PROFILE_LABEL-dl"
 IMAGE="python@sha256:90744cff8f32887f075c47d747a173ff333e9e98801667af93c357fa9f5e28ff"
 HF_HUB_PIN="huggingface_hub[hf_xet]==1.31.0"
-RECEIPT="${RECEIPT:-$HOME/.local/state/ds41/trellismx-package.txt}"
+RECEIPT="${RECEIPT:-$HOME/.local/state/ds41/$TRELLISMX_PACKAGE_RECEIPT_NAME}"
 MEMORY_CAP="${MEMORY_CAP:-3g}"
 MODE="${1:---detach}"
 

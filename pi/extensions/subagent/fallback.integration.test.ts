@@ -1,0 +1,540 @@
+/**
+ * Fallback through the registered `subagent` tool: a real model listing over HTTP, a fake Pi child
+ * that fails or answers by the model it was started with, a stand-in for Loom's CLI worker port, and
+ * the outage file on disk.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import subagentExtension, { type SubagentDetails } from "./index";
+import { LOOM_SUBAGENT_LAUNCH_CHANNEL } from "./loom-launch-port";
+import type { Message } from "@earendil-works/pi-ai";
+import { LOOM_CLI_WORKER_CHANNEL, type CliWorkerPort, type CliWorkerRequest, type CliWorkerResult } from "./loom-cli-port";
+
+const LOCAL = "desktop-vllm/glm";
+const PARENT = "openai-codex/gpt";
+const GEMINI = "google/gemini-helium";
+const UNREACHABLE = { error: "Connection error.: connect ECONNREFUSED 192.0.2.1:8000" };
+const QUOTA = { error: "You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min." };
+
+/** What the child does on each model: fail with `error`, after calling `tools` or once the file `waitsFor` is there, or answer with the model's name. */
+type Behavior = Readonly<Record<string, Readonly<{ error?: string; stderr?: string; tools?: readonly string[]; waitsFor?: string }>>>;
+
+const FAKE_PI = `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const model = args[args.indexOf("--model") + 1];
+fs.appendFileSync(process.env.FAKE_PI_LOG, model + "\\n");
+const { error, stderr, tools = [], waitsFor } = JSON.parse(process.env.FAKE_PI_BEHAVIOR)[model] ?? {};
+while (waitsFor && !fs.existsSync(waitsFor)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+if (stderr) { process.stderr.write(stderr); process.exit(1); }
+const usage = { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 11, cost: { total: 0 } };
+const send = (message) => process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", usage, ...message } }) + "\\n");
+if (tools.length > 0) send({ content: tools.map((name) => ({ type: "toolCall", id: name, name, arguments: {} })), stopReason: "toolUse" });
+if (error) send({ content: [], stopReason: "error", errorMessage: error });
+else send({ content: [{ type: "text", text: "answered by " + model }], stopReason: "stop" });
+`;
+
+type Tool = Readonly<{
+	execute: (id: string, params: unknown, signal: AbortSignal | undefined, onUpdate: undefined, ctx: unknown) => Promise<AgentToolResult<SubagentDetails>>;
+	renderResult: (result: unknown, options: { expanded: boolean }, theme: unknown, context: unknown) => { render: (width: number) => string[] };
+}>;
+
+const ENV = ["PI_CODING_AGENT_DIR", "FAKE_PI_LOG", "FAKE_PI_BEHAVIOR", "PI_BACKENDS_SESSION"] as const;
+const execPath = process.execPath;
+const savedEnv = new Map(ENV.map((key) => [key, process.env[key]]));
+
+let root: string;
+let server: ReturnType<typeof Bun.serve>;
+let serves: string | null;
+let logins: Record<string, boolean>;
+
+const writePolicy = (targets: Record<string, unknown>, firstAvailable: readonly string[]): void =>
+	writeFileSync(join(root, "model-routing.json"), JSON.stringify({
+		schemaVersion: 1,
+		defaultClass: "cloud",
+		modelClasses: { local: ["desktop-vllm/*"] },
+		targets: { local: { served: "desktop-vllm", thinkingLevel: "max" }, ...targets, list: { firstAvailable } },
+		rules: [{ id: "cloud", when: { parentClass: "cloud" }, use: { kind: "named", target: "list" } }],
+	}));
+
+beforeEach(() => {
+	root = mkdtempSync(join(tmpdir(), "subagent-fallback-"));
+	serves = "glm";
+	logins = { "openai-codex": true, google: true };
+	server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (serves === null ? new Response("down", { status: 503 }) : Response.json({ data: [{ id: serves }] })) });
+	mkdirSync(join(root, ".pi", "agents"), { recursive: true });
+	writeFileSync(join(root, ".pi", "agents", "fixture.md"), "---\nname: fixture\ndescription: fallback fixture\n---\nDo the task.\n");
+	writeFileSync(join(root, ".pi", "agents", "reader.md"), "---\nname: reader\ndescription: only reads\ntools: read, grep\n---\nRead.\n");
+	writePolicy({ gemini: { model: GEMINI, thinkingLevel: "high" } }, ["local", "parent", "gemini"]);
+	const child = join(root, "fake-pi");
+	writeFileSync(child, FAKE_PI);
+	chmodSync(child, 0o755);
+	Object.defineProperty(process, "execPath", { value: child, configurable: true });
+	process.env.PI_CODING_AGENT_DIR = root;
+	process.env.FAKE_PI_LOG = join(root, "log");
+	delete process.env.PI_BACKENDS_SESSION;
+});
+
+afterEach(async () => {
+	Object.defineProperty(process, "execPath", { value: execPath, configurable: true });
+	for (const [key, value] of savedEnv) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	await server.stop(true);
+	rmSync(root, { recursive: true, force: true });
+});
+
+/** A session's host. `refusal` is why Loom's launch port refuses every launch it is asked about; left out, it knows of none. */
+function host(cliWorkers?: CliWorkerPort, refusal?: string) {
+	let tool: Tool | undefined;
+	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+	const notices: string[] = [];
+	let status: string | undefined;
+	subagentExtension({
+		events: {
+			emit: (channel: string, event: { kind?: string; respond?: (answer: unknown) => void }) => {
+				if (channel === LOOM_CLI_WORKER_CHANNEL && cliWorkers) event.respond?.(cliWorkers);
+				if (channel === LOOM_SUBAGENT_LAUNCH_CHANNEL && event.kind === "resolve" && refusal !== undefined) event.respond?.({ kind: "refused", reason: refusal });
+			},
+			on: () => () => {},
+		},
+		registerTool: (registered: unknown) => { tool = registered as Tool; },
+		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, command),
+		sendMessage: () => {},
+		on: () => {},
+	} as unknown as ExtensionAPI);
+	if (tool === undefined) throw new Error("the subagent tool was not registered");
+	const registered = tool;
+	const ctx = {
+		cwd: root,
+		hasUI: true,
+		ui: {
+			notify: (text: string) => notices.push(text),
+			setStatus: (_key: string, text: string | undefined) => { status = text; },
+			confirm: async () => true,
+		},
+		model: { provider: "openai-codex", id: "gpt" },
+		thinkingLevel: "high",
+		modelRegistry: {
+			getAll: () => [{ provider: "desktop-vllm", baseUrl: `http://127.0.0.1:${server.port}/v1` }],
+			find: () => ({}),
+			getApiKeyForProvider: async () => "k",
+			getProviderAuthStatus: (provider: string) => (logins[provider] ? { configured: true, source: "stored" } : { configured: false }),
+		},
+		sessionManager: { getSessionId: () => "session" },
+	};
+	const run = (params: Record<string, unknown>, behavior: Behavior = {}, signal?: AbortSignal) => {
+		process.env.FAKE_PI_BEHAVIOR = JSON.stringify(behavior);
+		return registered.execute("call", { agentScope: "project", confirmProjectAgents: false, ...params }, signal, undefined, ctx);
+	};
+	return {
+		run,
+		one: async (behavior: Behavior = {}, agent = "fixture") => {
+			const result = await run({ agent, task: "look" }, behavior);
+			const [only] = result.details.results;
+			if (only === undefined) throw new Error("no result");
+			return only;
+		},
+		backends: async (args: string) => { await commands.get("backends")?.handler(args, ctx); return notices.at(-1); },
+		rendered: (result: unknown, expanded = false) =>
+			registered.renderResult(result, { expanded }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}).render(400).join("\n"),
+		notices,
+		status: () => status,
+	};
+}
+
+const launched = (): string[] => (existsSync(join(root, "log")) ? readFileSync(join(root, "log"), "utf8").trim().split("\n") : []);
+const outageFile = (): string => join(root, "cache", "backend-outages.json");
+const answer = (result: { messages: readonly unknown[] }): string => JSON.stringify(result.messages.at(-1));
+
+describe("a subagent on a firstAvailable route", () => {
+	it("runs on the first backend, quietly, while it works", async () => {
+		const pi = host();
+		const result = await pi.one();
+		expect(launched()).toEqual([LOCAL]);
+		expect(result.routing?.backend).toEqual({ entry: "local", skipped: [] });
+		expect([pi.notices, pi.status()]).toEqual([[], undefined]);
+	});
+
+	it("goes straight to the parent's model when the local server is down, and says so once", async () => {
+		serves = null;
+		const pi = host();
+		expect(answer(await pi.one())).toContain(`answered by ${PARENT}`);
+		await pi.one();
+		expect(launched()).toEqual([PARENT, PARENT]);
+		expect(pi.notices).toHaveLength(1);
+		expect(pi.notices[0]).toMatch(/^Backend local is unavailable: .*503.* Subagents use parent\.$/);
+		expect(pi.status()).toMatch(/^subagents: parent \(local: /);
+		serves = "glm";
+		await pi.one();
+		expect(pi.notices[1]).toBe("Backend local is available again. Subagents use local.");
+		expect(pi.status()).toBeUndefined();
+	});
+
+	it("runs the task again on the next backend when one fails under it, down the whole list", async () => {
+		const pi = host();
+		const result = await pi.one({ [LOCAL]: { ...UNREACHABLE, tools: ["read"] }, [PARENT]: QUOTA });
+		expect(launched()).toEqual([LOCAL, PARENT, GEMINI]);
+		expect(result.exitCode).toBe(0);
+		expect(result.errorMessage).toBeUndefined();
+		expect(result.routing?.backend?.entry).toBe("gemini");
+		expect(result.routing?.backend?.skipped.map(({ entry }) => entry)).toEqual(["local", "parent"]);
+		// The failed attempts' tokens were spent, so they are counted: two on local, one each on the others.
+		expect(result.usage).toMatchObject({ turns: 4, input: 40 });
+	});
+
+	it("shares what is out with other sessions, each for as long as it lasts", async () => {
+		await host().one({ [LOCAL]: UNREACHABLE, [PARENT]: QUOTA });
+		const { outages } = JSON.parse(readFileSync(outageFile(), "utf8"));
+		expect(Object.keys(outages).sort()).toEqual(["desktop-vllm", "openai-codex"]);
+		expect(outages["openai-codex"].until - Date.now()).toBeGreaterThan(41 * 60_000);
+		expect(outages["desktop-vllm"].until - Date.now()).toBeLessThanOrEqual(60_000);
+		await host().one();
+		expect(launched().slice(3)).toEqual([GEMINI]);
+	});
+
+	it("keeps the next call off a server that lists its model and cannot run it", async () => {
+		const pi = host();
+		const broken = { [LOCAL]: { error: "500 EngineCore encountered an issue", tools: ["bash"] } };
+		expect((await pi.one(broken)).stopReason).toBe("error");
+		expect((await pi.one(broken)).exitCode).toBe(0);
+		expect(launched()).toEqual([LOCAL, PARENT]);
+	});
+
+	it("reads a refused login from a child that never started", async () => {
+		serves = null;
+		const result = await host().one({ [PARENT]: { stderr: "No API key found for openai-codex.\n" } });
+		expect(launched()).toEqual([PARENT, GEMINI]);
+		expect(result.exitCode).toBe(0);
+	});
+
+	it.each([
+		["the child may have changed something", { [LOCAL]: { ...UNREACHABLE, tools: ["bash"] } }],
+		["the failure is the task's", { [LOCAL]: { error: "400 maximum context length exceeded" } }],
+	])("never runs a task twice when %s", async (_label, behavior) => {
+		const result = await host().one(behavior);
+		expect(launched()).toEqual([LOCAL]);
+		expect(result.stopReason).toBe("error");
+	});
+
+	it("gives a task with a one-time write grant to one child only, and the next one to a backend that works", async () => {
+		const pi = host();
+		const issued = () => pi.run({ agent: "fixture", task: `Implement it.\n\n<!-- LOOM_PI_WRITE_GRANT:${"a".repeat(64)} -->` }, { [LOCAL]: UNREACHABLE });
+		expect((await issued()).isError).toBe(true);
+		expect(launched()).toEqual([LOCAL]);
+		expect((await issued()).details.results[0]?.exitCode).toBe(0);
+		expect(launched()).toEqual([LOCAL, PARENT]);
+	});
+
+	it("gives a one-time write grant to the next backend when no child began, so nothing spent it", async () => {
+		serves = null;
+		const task = `Implement it.\n\n<!-- LOOM_PI_WRITE_GRANT:${"a".repeat(64)} -->`;
+		const result = await host().run({ agent: "fixture", task }, { [PARENT]: { stderr: "No API key found for openai-codex.\n" } });
+		expect(launched()).toEqual([PARENT, GEMINI]);
+		expect(result.details.results[0]?.exitCode).toBe(0);
+	});
+
+	it("tells the caller of a parallel call why a task failed", async () => {
+		const step = { agent: "fixture", task: "look" };
+		const { content } = await host().run({ tasks: [step, step] }, { [LOCAL]: { error: "400 no such tool" } });
+		expect(JSON.stringify(content).match(/failed\\n\\n400 no such tool/g)).toHaveLength(2);
+	});
+
+	it("does not call a server back that a later call saw go down", async () => {
+		const pi = host();
+		await pi.backends("use parent");
+		const slow = pi.run({ agent: "fixture", task: "look" }, { [PARENT]: { ...QUOTA, waitsFor: join(root, "go") } });
+		while (launched().length === 0) await Bun.sleep(5);
+		serves = null;
+		await pi.one();
+		writeFileSync(join(root, "go"), "");
+		await slow;
+		expect(pi.notices.slice(1).map((notice) => notice.split(":")[0])).toEqual(["Backend local is unavailable", "Backend parent is unavailable"]);
+		expect(pi.status()).toMatch(/^subagents: gemini /);
+	});
+
+	it("keeps the provider's error and names every reason when no backend is left", async () => {
+		const result = await host().one({ [LOCAL]: UNREACHABLE, [PARENT]: QUOTA, [GEMINI]: UNREACHABLE });
+		expect(launched()).toEqual([LOCAL, PARENT, GEMINI]);
+		expect(result.errorMessage).toBe(UNREACHABLE.error);
+		expect(result.stderr).toMatch(/no backend is available: local: unreachable.*; parent: usage limit reached.*; gemini: unreachable/);
+	});
+
+	it("tries each backend once for a task, also when attempts outlast the outages", async () => {
+		const now = Date.now;
+		// Every launch takes an hour, so each outage has ended by the time the next backend fails.
+		Date.now = () => now() + launched().length * 3_600_000;
+		try {
+			await host().one({ [LOCAL]: UNREACHABLE, [PARENT]: UNREACHABLE, [GEMINI]: UNREACHABLE });
+		} finally {
+			Date.now = now;
+		}
+		expect(launched()).toEqual([LOCAL, PARENT, GEMINI]);
+	});
+
+	it("returns to a backend whose outage ended while the call was running", async () => {
+		mkdirSync(join(root, "cache"));
+		const until = Date.now() + 60_000;
+		writeFileSync(outageFile(), JSON.stringify({ schemaVersion: 1, outages: { "desktop-vllm": { reason: "unreachable", until } } }));
+		const now = Date.now;
+		Date.now = () => now() + launched().length * 3_600_000;
+		try {
+			const step = { agent: "fixture", task: "look" };
+			await host().run({ chain: [step, step] });
+		} finally {
+			Date.now = now;
+		}
+		expect(launched()).toEqual([PARENT, LOCAL]);
+	});
+
+	it("spares the later steps of a chain, and later pooled tasks, a backend that failed", async () => {
+		const step = { agent: "fixture", task: "look" };
+		await host().run({ chain: [step, step] }, { [LOCAL]: UNREACHABLE });
+		expect(launched()).toEqual([LOCAL, PARENT, PARENT]);
+	});
+
+	it("falls back for each parallel task and shows it on each row", async () => {
+		const pi = host();
+		const step = { agent: "fixture", task: "look" };
+		for (const pool of [undefined, true]) {
+			const result = await pi.run({ tasks: [step, step], ...(pool ? { pool } : {}) }, { [LOCAL]: UNREACHABLE });
+			expect(result.details.results.map((each) => each.routing?.backend?.entry)).toEqual(["parent", "parent"]);
+			for (const expanded of [false, true]) {
+				expect(pi.rendered(result, expanded).match(/↪ parent \(local: unreachable, back \d\d:\d\d\)/g)).toHaveLength(2);
+			}
+		}
+	});
+});
+
+describe("a CLI backend on a firstAvailable route", () => {
+	type Reply = Partial<CliWorkerResult>;
+	const FAILED: Reply = { answer: null, exitCode: 1, stopReason: "error", outcome: "failed", errorMessage: "Not logged in" };
+	const NO_LOGIN = { reason: "login refused", until: Date.now() + 3_600_000 };
+
+	/** Loom's port with stand-ins for both programs: each answers with its own name unless `replies` says otherwise. */
+	const loom = (replies: Readonly<Partial<Record<string, Reply>>> = {}, signedOut: readonly string[] = []) => {
+		const requests: CliWorkerRequest[] = [];
+		const port: CliWorkerPort = {
+			signedIn: (backend) => !signedOut.includes(backend),
+			refusal: ({ agent, tools }) => (tools === null ? `${agent} may use every tool` : null),
+			run: async (request) => {
+				requests.push(request);
+				request.onStep({ name: "read", args: { path: "/repo/a.ts" } });
+				return {
+					backend: request.backend, evidence: `${request.backend}-result`, outcome: "success", exitCode: 0, stopReason: "stop",
+					answer: `answered by ${request.backend}`, errorMessage: null, stderr: "", outage: null, backendFailed: false,
+					usage: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 10, turns: 2 },
+					...replies[request.backend],
+				};
+			},
+		};
+		return { port, requests };
+	};
+
+	beforeEach(() => {
+		serves = null;
+		logins = { "openai-codex": false };
+		writePolicy({
+			claude: { model: "claude/claude-opus-5-6", thinkingLevel: "high" },
+			gemini: { model: "agy/gemini-helium", thinkingLevel: "high" },
+		}, ["local", "parent", "claude", "gemini"]);
+	});
+
+	it("does a read-only subagent's task through Loom and shows it as a native one", async () => {
+		const { port, requests } = loom();
+		const pi = host(port);
+		const result = await pi.run({ agent: "reader", task: "look" });
+		expect(launched()).toEqual([]);
+		expect(requests).toMatchObject([{ backend: "claude", model: "claude-opus-5-6", thinking: "high", agent: "reader", tools: ["read", "grep"], systemPrompt: "Read.", task: "look", cwd: root }]);
+		expect(result.isError).toBeUndefined();
+		expect(result.content).toEqual([{ type: "text", text: "answered by claude" }]);
+		// Loom reads these three by name.
+		expect(result.details.results[0]).toMatchObject({ backend: "claude", evidence: "claude-result", outcome: "success", exitCode: 0, usage: { input: 7, turns: 2 } });
+		for (const expanded of [false, true]) {
+			expect(pi.rendered(result, expanded)).toMatch(/✓ reader[^]*→ read \/repo\/a\.ts[^]*answered by claude[^]*2 turns ↑7 ↓3 .*claude\/claude-opus-5-6:high ↪ claude \(local: /);
+		}
+	});
+
+	it("gives an implementer to the one backend that takes it in its worktree, and hands Loom its whole transcript", async () => {
+		const messages = [
+			{ role: "assistant", content: [{ type: "toolCall", id: "t1", name: "edit", arguments: { path: "/repo/a.ts" } }] },
+			{ role: "toolResult", toolCallId: "t1", toolName: "edit", content: [{ type: "text", text: "ok" }], isError: false },
+			{ role: "assistant", content: [{ type: "text", text: "Implemented." }] },
+		] as unknown as Message[];
+		const { port, requests } = loom({ claude: { evidence: "claude-transcript", answer: "Implemented.", messages } });
+		const asked: unknown[] = [];
+		const pi = host({ ...port, refusal: ({ agent }, place) => {
+			asked.push([agent, place]);
+			return place.backend === "claude" && place.cwd === join(root, "attempt") ? null : `${agent} writes code`;
+		} });
+		mkdirSync(join(root, "attempt"));
+		await pi.backends("use gemini");
+		const result = await pi.run({ agent: "fixture", task: "implement", cwd: "attempt" });
+		expect(asked).toEqual([["fixture", { backend: "agy", cwd: join(root, "attempt") }], ["fixture", { backend: "claude", cwd: join(root, "attempt") }]]);
+		expect(requests).toMatchObject([{ backend: "claude", cwd: join(root, "attempt") }]);
+		expect(result.details.results[0]).toMatchObject({ backend: "claude", evidence: "claude-transcript", messages, exitCode: 0 });
+		expect(result.content).toEqual([{ type: "text", text: "Implemented." }]);
+		expect(pi.rendered(result, true).match(/→ edit \/repo\/a\.ts/g)).toHaveLength(1);
+
+		const elsewhere = await pi.one({}, "fixture");
+		expect(elsewhere.stderr).toContain("claude: fixture writes code");
+	});
+
+	it("passes them over for a subagent that does more than read", async () => {
+		const { port, requests } = loom();
+		const result = await host(port).one();
+		expect(requests).toEqual([]);
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr).toContain("claude: fixture may use every tool; gemini: fixture may use every tool");
+	});
+
+	it("goes on to the next one, and keeps later calls off the one that failed", async () => {
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
+		const pi = host(port);
+		const result = await pi.one({}, "reader");
+		expect(answer(result)).toContain("answered by agy");
+		// Both attempts are paid for; the context is the last one's.
+		expect(result.usage).toMatchObject({ input: 14, output: 6, turns: 4, contextTokens: 10 });
+		await pi.one({}, "reader");
+		expect(requests.map(({ backend }) => backend)).toEqual(["claude", "agy", "agy"]);
+		expect(JSON.parse(readFileSync(outageFile(), "utf8")).outages).toEqual({ claude: NO_LOGIN });
+	});
+
+	it("keeps an answer that used up the backend, and asks it for no more", async () => {
+		const { port, requests } = loom({ claude: { outage: { ...NO_LOGIN, reason: "80% of the week used, the rest is kept for you" } } });
+		const pi = host(port);
+		expect(answer(await pi.one({}, "reader"))).toContain("answered by claude");
+		expect(answer(await pi.one({}, "reader"))).toContain("answered by agy");
+		expect(requests).toHaveLength(2);
+		expect(pi.notices.at(-1)).toContain("Backend claude is unavailable: 80% of the week used");
+	});
+
+	it("returns a failure that is the task's, once, also when it used up the backend", async () => {
+		for (const outage of [null, { ...NO_LOGIN, reason: "85% of the week used" }]) {
+			const { port, requests } = loom({ claude: { ...FAILED, outage } });
+			expect(await host(port).one({}, "reader")).toMatchObject({ exitCode: 1, stopReason: "error", errorMessage: "Not logged in", messages: [] });
+			expect(requests).toHaveLength(1);
+		}
+		expect(JSON.parse(readFileSync(outageFile(), "utf8")).outages.claude.reason).toBe("85% of the week used");
+	});
+
+	it("goes on when a backend cannot do this one task, and tries it again for the next", async () => {
+		const { port, requests } = loom({ agy: { ...FAILED, errorMessage: "agy needs a Git repository", backendFailed: true } });
+		const pi = host(port);
+		await pi.backends("use gemini");
+		const result = await pi.one({}, "reader");
+		expect(answer(result)).toContain("answered by claude");
+		expect(result.routing?.backend?.skipped).toContainEqual({ entry: "gemini", reason: "agy needs a Git repository" });
+		await pi.one({}, "reader");
+		expect(requests.map(({ backend }) => backend)).toEqual(["agy", "claude", "agy", "claude"]);
+		expect(existsSync(outageFile())).toBe(false);
+	});
+
+	it("stops with the user: the abort reaches the worker and no other backend gets the task", async () => {
+		const stop = new AbortController();
+		const { port, requests } = loom({ claude: { ...FAILED, stopReason: "aborted", outcome: "aborted", outage: NO_LOGIN } });
+		const run: CliWorkerPort["run"] = (request) => {
+			stop.abort();
+			expect(request.signal?.aborted).toBe(true);
+			return port.run(request);
+		};
+		const result = await host({ ...port, run }).run({ agent: "reader", task: "look" }, {}, stop.signal);
+		expect(result.details.results[0]).toMatchObject({ stopReason: "aborted", exitCode: 1 });
+		expect(requests).toHaveLength(1);
+	});
+
+	it("does each task of a parallel call and each step of a chain once", async () => {
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
+		const pi = host(port);
+		const parallel = await pi.run({ tasks: [{ agent: "reader", task: "one" }, { agent: "reader", task: "two" }] });
+		expect(parallel.details.results.map(answer)).toEqual([expect.stringContaining("answered by agy"), expect.stringContaining("answered by agy")]);
+		requests.length = 0;
+		const chain = await pi.run({ chain: [{ agent: "reader", task: "first" }, { agent: "reader", task: "after {previous}" }] });
+		expect(chain.details.results).toHaveLength(2);
+		expect(requests.map(({ task }) => task)).toEqual(["first", "after answered by agy"]);
+	});
+
+	it("does each pooled task once, and goes on to the next backend there too", async () => {
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
+		const pi = host(port);
+		const result = await pi.run({ pool: true, tasks: [{ agent: "reader", task: "one" }, { agent: "reader", task: "two" }] });
+		expect(result.details.results.map(answer)).toEqual([expect.stringContaining("answered by agy"), expect.stringContaining("answered by agy")]);
+		expect(requests.filter(({ backend }) => backend === "agy").map(({ task }) => task).toSorted()).toEqual(["one", "two"]);
+		expect(launched()).toEqual([]);
+	});
+
+	it("starts no worker, on any backend, when Loom refuses the launch", async () => {
+		const { port, requests } = loom();
+		const result = await host(port, "the checkout moved").one({}, "reader");
+		expect(result).toMatchObject({ exitCode: 1, messages: [] });
+		expect(result.stderr).toContain("Loom subagent launch was refused: the checkout moved");
+		expect(requests).toEqual([]);
+		expect(existsSync(outageFile())).toBe(false);
+	});
+
+	it("is quiet about programs this machine does not have", async () => {
+		serves = "glm";
+		logins = { "openai-codex": true };
+		for (const port of [loom({}, ["agy", "claude"]).port, undefined]) {
+			const pi = host(port);
+			await pi.one({}, "reader");
+			expect(pi.notices).toEqual([]);
+		}
+	});
+
+	it("says which subagents get which backend", async () => {
+		logins = { "openai-codex": true };
+		const pi = host(loom({}, ["agy"]).port);
+		const [heading, claude, local, ...rest] = (await pi.backends("use claude"))?.split("\n") ?? [];
+		expect(heading).toBe("Subagents that only read and implementers in a worktree of their own use claude; the others use parent.");
+		expect(claude).toBe("● claude  claude/claude-opus-5-6:high  only for subagents that only read and implementers in a worktree of their own");
+		expect(local).toStartWith("✗ local ");
+		expect(rest).toEqual([`● parent  ${PARENT}:high`, "✗ gemini  agy is not installed or not signed in", "Changed for this session; /backends reset undoes it."]);
+		expect(pi.status()).toBe("subagents: claude to read or implement, parent for the rest");
+		await pi.backends("off parent");
+		await pi.backends("off claude");
+		expect(pi.status()).toStartWith("subagents: no backend (local: ");
+		await pi.backends("on claude");
+		expect(pi.status()).toStartWith("subagents: claude to read or implement, no backend for the rest (local: ");
+	});
+
+	it("needs Loom in the session, whatever is signed in", async () => {
+		const pi = host();
+		expect((await pi.one({}, "reader")).stderr).toContain("claude: Loom, which runs it, is not loaded");
+		expect(await pi.backends("")).toStartWith("No backend is available: subagents are refused.");
+	});
+});
+
+describe("/backends", () => {
+	it("changes which backend subagents get, for this session only, until reset", async () => {
+		const pi = host();
+		expect(await pi.backends("use gemini")).toStartWith("Subagents use gemini.");
+		await pi.one();
+		expect(await pi.backends("off gemini")).toStartWith("Subagents use local.");
+		await pi.backends("off local");
+		await pi.one();
+		expect(launched()).toEqual([GEMINI, PARENT]);
+		expect(pi.status()).toBe("subagents: parent (local: switched off for this session)");
+		expect(await pi.backends("reset")).not.toContain("reset undoes it");
+		expect(process.env.PI_BACKENDS_SESSION).toBeUndefined();
+		expect(pi.status()).toBeUndefined();
+	});
+
+	it("reset also forgets recorded outages", async () => {
+		serves = null;
+		const pi = host();
+		await pi.one({ [PARENT]: QUOTA });
+		expect(await pi.backends("")).toMatch(/✗ parent +usage limit reached, back /);
+		expect(await pi.backends("reset")).toContain(`● parent  ${PARENT}:high`);
+	});
+
+	it("refuses an unknown name and changes nothing", async () => {
+		expect(await host().backends("use nothing")).toStartWith("No backend 'nothing'.");
+		expect(process.env.PI_BACKENDS_SESSION).toBeUndefined();
+	});
+});

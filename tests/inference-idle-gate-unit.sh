@@ -43,13 +43,13 @@ ENGINE=http://127.0.0.1:8000/metrics
 active() { local out rc=0; out="$(inference_active_requests 2>/dev/null)" || rc=$?; printf '%s/%s' "$out" "$rc"; }
 
 # --- reading in-flight requests --------------------------------------------
-body=([$FLARE]=$'hyperflare:requests_running{model_name="glm"} 2\nhyperflare:requests_waiting{model_name="glm"} 1\nhyperflare:requests_total{model_name="glm"} 99')
+body=([$FLARE]=$'hyperflare:requests_running{model_name="duo"} 2\nhyperflare:requests_waiting{model_name="duo"} 1\nhyperflare:requests_total{model_name="duo"} 99')
 expect "hyperflare busy sums running+waiting only" "$(active)" "3/0"
 
-body=([$FLARE]=$'hyperflare:requests_running{model_name="glm"} 0\nhyperflare:requests_waiting{model_name="glm"} 0')
+body=([$FLARE]=$'hyperflare:requests_running{model_name="duo"} 0\nhyperflare:requests_waiting{model_name="duo"} 0')
 expect "hyperflare idle" "$(active)" "0/0"
 
-body=([$DS4]=$'ds4:requests_running{model_name="warmind"} 1\nds4:requests_waiting{model_name="warmind"} 0' [$FLARE]=$'hyperflare:requests_running{model_name="glm"} 5')
+body=([$DS4]=$'ds4:requests_running{model_name="warmind"} 1\nds4:requests_waiting{model_name="warmind"} 0' [$FLARE]=$'hyperflare:requests_running{model_name="duo"} 5')
 expect "ds4 bridge answers first" "$(active)" "1/0"
 
 body=([$ENGINE]=$'vllm:num_requests_running{model_name="q"} 1\nvllm:num_requests_waiting{model_name="q"} 2')
@@ -69,7 +69,7 @@ expect "sglang without its queue gauge fails closed" "$(active)" "/1"
 
 # A bridge 200 that carries neither of its expected series must not sum to a
 # verified 0: a renamed series would read as an idle engine while requests wait.
-body=([$FLARE]=$'hyperflare:requests_total{model_name="glm"} 99')
+body=([$FLARE]=$'hyperflare:requests_total{model_name="duo"} 99')
 expect "a bridge 200 without its request series fails closed" "$(active)" "/1"
 body=([$FLARE]=$'# hyperflare bridge: HTTP Error 401: Unauthorized')
 expect "a bridge 200 with unrelated text fails closed" "$(active)" "/1"
@@ -80,7 +80,7 @@ expect "nothing answers fails closed" "$(active)" "/1"
 # --- naming the runtime a refusal is about ---------------------------------
 body=([$DS4]=$'ds4:requests_running{model_name="warmind"} 1')
 expect "the ds4 bridge names the ds4-native runtime" "$(inference_active_runtime)" ds4-native
-body=([$FLARE]=$'hyperflare:requests_running{model_name="glm"} 1')
+body=([$FLARE]=$'hyperflare:requests_running{model_name="duo"} 1')
 expect "the Hyperflare bridge names the hyperflare runtime" "$(inference_active_runtime)" hyperflare
 body=([$ENGINE]=$'vllm:num_requests_running{model_name="q"} 0\nvllm:num_requests_waiting{model_name="q"} 0')
 expect "vLLM metrics name the vllm runtime" "$(inference_active_runtime)" vllm
@@ -168,7 +168,7 @@ expect "busy-then-idle at the deadline does not claim a request is running" \
 INFERENCE_IDLE_WAIT_SECONDS=60
 
 # Bounded: a busy engine is still refused, naming the count, the budget and who.
-body=([$FLARE]=$'hyperflare:requests_running{model_name="glm"} 3\nhyperflare:requests_waiting{model_name="glm"} 0')
+body=([$FLARE]=$'hyperflare:requests_running{model_name="duo"} 3\nhyperflare:requests_waiting{model_name="duo"} 0')
 SS_OUTPUT=$'0 0 192.168.0.80:8000 192.168.0.28:47802\n0 0 192.168.0.80:8000 192.168.0.30:51000\n0 0 192.168.0.80:8000 192.168.0.28:45406'
 INFERENCE_IDLE_WAIT_SECONDS=6
 DEFAULT_SAMPLE=3
@@ -243,7 +243,7 @@ gate_wiring_verdict() {
 # gate call after the quiesce loop. Both must be judged ungated.
 shapes_dir="$(mktemp -d)"
 trap 'rm -rf "$shapes_dir" "$sample_queue" "$sample_log" "${gate_file:-}"' EXIT
-base_switcher="$ROOT/scripts/inference/glm53/switch-glm53-exl3-profile-v13.sh"
+base_switcher="$ROOT/scripts/inference/shared/hyperflare-switch.sh"
 sed '/^[[:space:]]*inference_require_idle_endpoint/d' "$base_switcher" >"$shapes_dir/gate_removed.sh"
 { sed '/^[[:space:]]*inference_require_idle_endpoint/d' "$base_switcher"; \
   printf '%s\n' '      inference_require_idle_endpoint'; } >"$shapes_dir/gate_after_stop.sh"
@@ -254,11 +254,12 @@ expect "the detector fails a switcher whose gate moved after the quiesce loop" "
 expect "the detector does not obligate a stop-mode-only arm" "$(gate_wiring_verdict "$shapes_dir/stop_mode_only.sh")" n/a
 
 # The real population: every switcher whose quiesce loop stops the running
-# profiles gates before that loop, by the catalog's name.
+# profiles gates before that loop, by the catalog's name, and so does the transaction the Flare
+# switchers share.
 ungated=""
 while IFS= read -r switcher; do
   [ "$(gate_wiring_verdict "$switcher")" = ungated ] && ungated="$ungated$(basename "$switcher") "
-done < <(find "$ROOT/scripts/inference" -name 'switch-*.sh')
+done < <(find "$ROOT/scripts/inference" -name 'switch-*.sh' -o -name 'hyperflare-switch.sh')
 expect "every switcher that stops a running profile gates first" "$ungated" ""
 
 if [ "$failures" -ne 0 ]; then
