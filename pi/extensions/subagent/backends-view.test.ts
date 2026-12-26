@@ -71,15 +71,15 @@ describe("what the user sees", () => {
 		};
 		expect(shown(["parent", "claude", "gemini"])).toEqual(["Subagents use parent.", undefined]);
 		expect(shown(["gemini", "claude", "parent"])).toEqual([
-			"Subagents that only read use gemini; implementers in a worktree of their own use claude; the others use parent.",
-			"subagents: gemini to read, claude to implement, parent for the rest",
+			"Subagents that only read and implementers in a worktree of their own use gemini; the others use parent.",
+			"subagents: gemini to read or implement, parent for the rest",
 		]);
 		expect(shown(["claude", "gemini", "parent"])).toEqual([
 			"Subagents that only read and implementers in a worktree of their own use claude; the others use parent.",
 			"subagents: claude to read or implement, parent for the rest",
 		]);
-		expect(shown(["gemini", "parent", "claude"])).toEqual(["Subagents that only read use gemini; the others use parent.", "subagents: gemini to read, parent for the rest"]);
-		expect(shown(["gemini", "claude"])[0]).toBe("Subagents that only read use gemini; implementers in a worktree of their own use claude; the others are refused.");
+		expect(shown(["gemini", "claude"])[0]).toBe("Subagents that only read and implementers in a worktree of their own use gemini; the others are refused.");
+		expect(shown(["parent", "gemini"], { "openai-codex": false, agy: false })).toEqual(["No backend is available: subagents are refused.", expect.stringContaining("subagents: no backend (parent: ")]);
 		expect(shown(["claude", "parent"], { "openai-codex": false })[1]).toBe("subagents: claude to read or implement, no backend for the rest");
 	});
 
