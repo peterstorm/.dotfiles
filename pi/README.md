@@ -648,29 +648,63 @@ A subagent that only reads gets a throwaway copy of the repository from `agy`, w
 changes in it, and only inside a Git repository. `agy` takes no subagent at all while you have global
 hooks, plugins, rules or a `GEMINI.md` of your own in `~/.gemini`; the reason names them.
 
-**What you see.** The footer names the backend in use while it is not the first one, a notice appears
-once when a backend goes down or comes back, and a result that fell back says so:
-`↪ parent (local: unreachable, back 14:05)`.
+**What you see.** The footer says which backends subagents use while that is not the usual, or while you have
+chosen something: `subagents: local · review gpt-6.2-sol · verify gemini`. A notice appears once when a backend goes
+down or comes back, and a result that fell back says so: `↪ parent (local: unreachable, back 14:05)`.
+
+### Choosing backends for a session
+
+`/model` sets the model your session runs on; `/backends` sets what its subagents run on. Without arguments it opens a
+screen for the arrow keys. A backend that can do none of a row's work is grey there, with the reason. Every choice can also be typed:
 
 | Command | Does |
 |---|---|
-| `/backends` | Shows every backend, whether it is available, and which one subagents use |
-| `/backends use <name>` | Tries that one first |
-| `/backends off <name>`, `/backends on <name>` | Leaves one out, or puts it back |
-| `/backends reset` | Undoes these choices and forgets recorded outages |
+| `/backends only local` | Every subagent runs on the local model or is refused |
+| `/backends use claude` | Every subagent tries Claude first, then what it would have used |
+| `/backends review github-copilot/gpt-6.2-sol:high` | Reviews try that model first. Any model Pi has a saved login for will do, but one with a `/` in its id; without a level it runs at `high` |
+| `/backends implement only claude` | Implementers run on Claude or are refused |
+| `/backends verify gemini parent` | Several, in the order to try them |
+| `/backends code-reviewer parent` | One agent |
+| `/backends off gemini`, `/backends on gemini` | Leaves a backend out everywhere, also under the name of its model, or puts it back where it was. Choosing a backend for any row switches it on |
+| `/backends reset review`, `/backends reset` | Undoes one row, or everything, and then also forgets recorded outages |
+| `/backends save night`, `load night`, `forget night` | Keeps a choice under a name, for every session |
+| `/backends status` | Shows every row, what its agents get now, and every backend |
 
-A choice lasts until Pi exits. Outages are shared by every session through
+The rows are `explore` (`scout`), `plan` (`planner` and Loom's planning agents), `implement` (`worker` and Loom's
+implementers), `review` (`reviewer` and Loom's reviewers) and `verify` (Loom's verifiers). An agent says its kind in its
+definition, as `work: review`; one that does not follows only `everything` and a row of its own. An agent named like a
+row or a command is said as `agent:explore`.
+
+**How rows combine.** The most specific goes first: the agent, then its kind of work, then `everything`, then the policy
+above. Each puts its backends before the ones below it. An `only` drops what is below it, but not what is above. So after
+`/backends only local` and `/backends implement claude`, implementers use Claude, then the local model, and
+everything else the local model alone. A choice holds for every subagent, `worker` and those of a session on a local model
+included. With nothing chosen, the policy decides as it is written.
+
+**One task.** Say "have Claude do this one", and the main model names the backend for that task alone (`backend` in the
+`subagent` tool). It can pick only what your choice allows: after `/backends only local` it cannot send a task to the
+cloud. It cannot do so for a task that Loom has routed itself.
+
+**How long it lasts.** A choice belongs to its session, also when you resume it, and applies from the next `subagent` call;
+subagents already running stay where they are. A new session starts with the preset named `default`, if you saved one,
+or with nothing chosen; it keeps what it started with. A fork takes the choice along. Presets are in `~/.pi/agent/backend-presets.json`. A Pi started with `PI_BACKENDS_SESSION` set
+keeps to that: so do subagents, and the benchmarks, which must not depend on a preset.
+
+Outages are shared by every session through
 `~/.pi/agent/cache/backend-outages.json`, each until the reset time the provider gave (15 minutes for a
 usage limit without one, 5 for a refused login or an implementer's program that ended before it worked, 1 or 2 for the rest). Pi has retried a request for about
 20 seconds before it reports such an error, so one dropped connection records nothing. When the time
 is over the backend is tried again; if it still fails, that costs one failed launch. A `subagent` call that
 is already running keeps the outages it met itself, also after `/backends reset`.
 
-Loom decides the same routes with its own resolver (its ADR-0180 and ADR-0183), from the same file and the same
+Loom decides the same routes with its own resolver (its ADR-0180, ADR-0183 and ADR-0191), from the same file and the same
 session choice. `model-routing/routing-contract.json` holds the cases both must pass: change it in
 both repositories together.
 
-**Switching it on, and off.** A Loom without that ADR refuses a policy that has a `firstAvailable` list. So
+**Updating.** Update Loom and run `loom-sync` before this launcher, then restart every Pi session: an older Loom does not
+read the choice this one writes, and would admit another route than the launcher takes.
+
+**Switching a list on, and off.** A Loom without ADR-0180 refuses a policy that has a `firstAvailable` list. So
 does a Pi session that was already running when this launcher came, since it keeps the old one in memory.
 Every `subagent` call in such a session then fails. So first update Loom and run `loom-sync`, then this
 launcher, then restart every Pi session, and only then add a list. To go back, take the list out first.
@@ -907,6 +941,7 @@ For a generic agent this repo owns:
    ---
    name: my-agent
    description: What this agent does
+   work: review        # explore, plan, implement, review or verify: the /backends row it follows
    model: claude-sonnet-4-5
    skills:
      - my-skill-name

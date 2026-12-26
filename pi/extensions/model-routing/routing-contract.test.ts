@@ -5,14 +5,14 @@
  */
 import { describe, expect, it } from "bun:test";
 import contract from "./routing-contract.json";
+import { parseModelReference, type ModelReference } from "./model-reference";
+import { isWorkKind, NO_SESSION_BACKENDS, parseSessionBackends, serializeSessionBackends, type SessionBackends } from "./session-backends";
 import {
 	cliRefusalsBy,
-	parseModelReference,
 	parseModelRoutingPolicy,
 	resolveModelRoute,
 	type BackendOutage,
 	type CliRefusals,
-	type ModelReference,
 	type ModelRoutingPolicy,
 	type ServedModels,
 } from "./policy";
@@ -40,14 +40,24 @@ const servedModels = (served: Readonly<Record<string, string | null>>): ServedMo
 const present = <T>(record: Readonly<Record<string, T | undefined>>): Readonly<Record<string, T>> =>
 	Object.fromEntries(Object.entries(record).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]])));
 
-const request = (parent: string, agent: string, profile: string) =>
-	({ parent: { model: ref(parent), thinkingLevel: "high" as const }, workload: "subagent", profile, agent });
+const request = (parent: string, agent: string, profile: string, work: string) => {
+	if (!isWorkKind(work)) throw new Error(`no kind of work: ${work}`);
+	return { parent: { model: ref(parent), thinkingLevel: "high" as const }, workload: "subagent", profile, agent, work };
+};
+
+/** A case's choice as it stands in the session variable, which this side writes too; null is none made. */
+const sessionOf = (choice: object | null): SessionBackends => {
+	if (choice === null) return NO_SESSION_BACKENDS;
+	const session = parseSessionBackends(JSON.stringify(choice));
+	expect(JSON.parse(serializeSessionBackends(session))).toEqual(choice);
+	return session;
+};
 
 describe("the routing contract shared with Loom", () => {
 	const policy = policyOf(contract.policy);
 
-	it.each(contract.cases)("$name", ({ parent, agent, profile, route }) => {
-		const routed = resolveModelRoute(policy, { ...request(parent, agent, profile), cliRefusals: cliRefusalsBy(() => null), served: servedModels(contract.served) }, "contract");
+	it.each(contract.cases)("$name", ({ parent, agent, profile, work, route }) => {
+		const routed = resolveModelRoute(policy, { ...request(parent, agent, profile, work), cliRefusals: cliRefusalsBy(() => null), served: servedModels(contract.served) }, "contract");
 		if (!routed.ok) throw new Error(JSON.stringify(routed.error));
 		const model = routed.value.effective?.model;
 		expect(`${model?.provider}/${model?.id}`).toBe(route);
@@ -56,13 +66,13 @@ describe("the routing contract shared with Loom", () => {
 	describe("firstAvailable", () => {
 		const fallback = policyOf(contract.fallback.policy);
 
-		it.each(contract.fallback.cases)("$name", ({ parent, agent, profile, cliRefusal, served, logins, outages, session, route, skipped }) => {
+		it.each(contract.fallback.cases)("$name", ({ parent, agent, profile, work, cliRefusal, served, logins, outages, session, route, skipped }) => {
 			const routed = resolveModelRoute(fallback, {
-				...request(parent, agent, profile),
+				...request(parent, agent, profile, work),
 				// Loom routes only the work it issues, which either program can do or neither.
 				cliRefusals: cliRefusalsBy(() => cliRefusal),
 				served: servedModels(served),
-				backends: { logins: present<boolean>(logins), outages: present<BackendOutage>(outages), session },
+				backends: { logins: present<boolean>(logins), outages: present<BackendOutage>(outages), session: sessionOf(session) },
 			}, "contract");
 			const model = routed.ok ? routed.value.effective?.model : undefined;
 			expect(routed.ok
@@ -74,8 +84,8 @@ describe("the routing contract shared with Loom", () => {
 		it("passes over only the CLI backend that cannot do the work", () => {
 			const chosen = (cliRefusals: CliRefusals) => {
 				const routed = resolveModelRoute(fallback, {
-					...request("openai-codex/gpt", "security-verifier-agent", "refutation"), cliRefusals, served: servedModels({ "desktop-vllm": "served-now" }),
-					backends: { logins: { "openai-codex": true, claude: true, agy: true }, outages: {}, session: { first: null, off: [] } },
+					...request("openai-codex/gpt", "security-verifier-agent", "refutation", "verify"), cliRefusals, served: servedModels({ "desktop-vllm": "served-now" }),
+					backends: { logins: { "openai-codex": true, claude: true, agy: true }, outages: {}, session: NO_SESSION_BACKENDS },
 				}, "contract");
 				return routed.ok ? routed.value.effective?.model.provider : routed.error.kind;
 			};

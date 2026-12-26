@@ -7,6 +7,7 @@ import { runSingleAgent, type SingleResult } from "./index";
 import { parentBinding } from "./model-routing";
 import type { OutageBook } from "../model-routing/backends";
 import type { BackendOutage } from "../model-routing/policy";
+import { NO_SESSION_BACKENDS } from "../model-routing/session-backends";
 import type { AgentConfig } from "./agents";
 import {
 	advertiseSubagentLaunchPort,
@@ -929,7 +930,7 @@ describe("subagent execution shell", () => {
 		const routing = {
 			...snapshot(),
 			policy: parsed.value,
-			backends: { logins: { "desktop-vllm": true, "openai-codex": true }, outages: {}, session: { first: null, off: [] } },
+			backends: { logins: { "desktop-vllm": true, "openai-codex": true }, outages: {}, session: NO_SESSION_BACKENDS },
 		};
 		await usingFakePi("provider-down", async ({ dir, logPath }) => {
 			// An outage another task of the call met must not move this one off the route it was issued for.

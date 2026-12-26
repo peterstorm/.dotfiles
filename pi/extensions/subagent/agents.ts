@@ -5,6 +5,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getAgentDir, loadSkills, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { isWorkKind, type WorkKind } from "../model-routing/session-backends.js";
 import {
 	hasPreloadedSkill,
 	resolvePackageAgentDirs as resolvePackageAgentDirsFrom,
@@ -21,6 +22,8 @@ export type AgentConfig = Readonly<{
 	tools?: readonly string[];
 	model?: string;
 	modelProfile?: string;
+	/** The kind of work it is started for, by which `/backends` sets backends. A kind this launcher does not know is none. */
+	work?: WorkKind;
 	declaredSkills: readonly string[];
 	systemPrompt: string;
 	source: AgentSource;
@@ -210,6 +213,7 @@ function loadAgentsFromDir(dir: string, source: AgentSource, cwd: string): Agent
 			tools,
 			model: frontmatter.model,
 			modelProfile: frontmatter["model-profile"],
+			...(isWorkKind(frontmatter.work) ? { work: frontmatter.work } : {}),
 			declaredSkills: Object.freeze(skillNames),
 			systemPrompt: body,
 			source,

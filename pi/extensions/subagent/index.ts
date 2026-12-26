@@ -29,17 +29,20 @@ import {
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.js";
-import {
-	callOutageBook,
-	fileOutageBook,
-	observeBackends,
-	parseSessionBackends,
-	SESSION_BACKENDS_VARIABLE,
-	type OutageBook,
-} from "../model-routing/backends.js";
+import { callOutageBook, fileOutageBook, observeBackends, type OutageBook } from "../model-routing/backends.js";
 import { defaultAgentDir, loadModelRoutingPolicy, type LoadedModelRoutingPolicy } from "../model-routing/config.js";
-import { type CliBackend, cliRefusalsBy, isCliBackend } from "../model-routing/policy.js";
+import { type CliBackend, cliRefusalsBy, isCliBackend, type ModelRoutingPolicy, type Result } from "../model-routing/policy.js";
 import { servedModelSourceFromRegistry } from "../model-routing/served.js";
+import {
+	hasChoice,
+	isChoosableModel,
+	NO_SESSION_BACKENDS,
+	parseSessionBackends,
+	serializeSessionBackends,
+	SESSION_BACKENDS_VARIABLE,
+	type ChosenBackend,
+	type SessionBackends,
+} from "../model-routing/session-backends.js";
 import {
 	buildRoutingSnapshot,
 	parentBinding,
@@ -62,17 +65,21 @@ import {
 	type SubagentLaunchResolveRequest,
 	type SubagentLaunchSlot,
 } from "./loom-launch-port.js";
+import { DEFAULT_PRESET, readPresets, startingBackends, withPreset, writePresets } from "./backend-presets.js";
 import {
-	applyBackendsRequest,
+	applyChoiceRequest,
 	backendsCompletions,
-	backendsReport,
-	backendsStatusLine,
-	backendsView,
+	isPresetRequest,
+	namedBackends,
+	noSuchPreset,
+	parseBackendName,
 	parseBackendsRequest,
-	serializeSessionBackends,
-	viewChanges,
-	type BackendsView,
-} from "./backends-view.js";
+	type BackendsRequest,
+	type BackendsVocabulary,
+} from "./backends-command.js";
+import { runBackendsScreen } from "./backends-screen.js";
+import { backendsReport, backendsStatusLine, backendsView, viewChanges, type BackendsView, type ViewedAgent } from "./backends-view.js";
+import { chooseInDialog } from "./menu-dialog.js";
 import { backendFailure, backendOutage, isGoodForOneChild, mayRunAgain, neverBegan } from "./failover.js";
 import { runRpcAgent } from "./rpc-launcher.js";
 import { GROUP_KILL_GRACE_MS, killProcessGroup, spawnDetachedOptions } from "./process-group.js";
@@ -416,6 +423,8 @@ type LaunchContext = Readonly<{
 	readinessTimeoutMs?: number;
 	/** The call's outage book. Without one, a failed backend is never replaced by the next. */
 	outages?: OutageBook;
+	/** The backend this task was asked to run on. */
+	asked?: ChosenBackend;
 }>;
 
 type ParseResult<T> =
@@ -554,6 +563,7 @@ type PoolTaskPayload = Readonly<{
 	agent: string;
 	task: string;
 	cwd: string | undefined;
+	asked: ChosenBackend | undefined;
 	index: number;
 	slot: SubagentLaunchSlot;
 }>;
@@ -1169,7 +1179,7 @@ export async function runSingleAgent(
 		const agent = agents.find((candidate) => candidate.name === agentName);
 		const childCwd = path.resolve(defaultCwd, cwd ?? ".");
 		const cliRefusals = agent && cliWorkers && cliRefusalsBy((backend) => cliWorkers.refusal({ agent: agent.name, tools: agent.tools ?? null, task }, { backend, cwd: childCwd }));
-		const admitted: SubagentRoutingSnapshot = Object.freeze({ ...routingSnapshot, cliRefusals });
+		const admitted: SubagentRoutingSnapshot = Object.freeze({ ...routingSnapshot, cliRefusals, asked: launch.asked });
 		const attempt = (snapshot: SubagentRoutingSnapshot): Promise<SingleResult> =>
 			runSingleAgentUnsafe(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, snapshot, launch, cliWorkers);
 		return agent && launch.outages
@@ -1205,7 +1215,7 @@ type PooledExecuteDeps = Readonly<{
 	outages: OutageBook;
 	pool: Dispatcher<PoolTaskPayload, SingleResult>;
 	poolMode: "single" | "parallel";
-	requestedTasks: readonly Readonly<{ agent: string; task: string; cwd: string | undefined }>[];
+	requestedTasks: readonly Readonly<{ agent: string; task: string; cwd: string | undefined; asked: ChosenBackend | undefined }>[];
 	background: boolean;
 	maxAttempts: number;
 	/** Registers a background call so its settlements surface as coalesced messages. */
@@ -1220,6 +1230,7 @@ async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<S
 			agent: requested.agent,
 			task: requested.task,
 			cwd: requested.cwd,
+			asked: requested.asked,
 			index,
 			slot: poolMode === "parallel"
 				? Object.freeze({ kind: "parallel" as const, index })
@@ -1261,7 +1272,7 @@ async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<S
 				},
 			makeDetails,
 			routingSnapshot,
-			{ events, sessionId, toolCallId, slot: payload.slot, outages },
+			{ events, sessionId, toolCallId, slot: payload.slot, outages, asked: payload.asked },
 		);
 		// One home for the retry policy (pool.ts); the shell only supplies its failure predicate.
 		const outcome = classifyPoolAttempt(entry, result, entrySignal.aborted, resultFailed);
@@ -1336,16 +1347,23 @@ function orderedPooledResults(
 		});
 }
 
+const BackendParam = Type.Optional(Type.String({
+	description:
+		"Only when the user asks for it: the backend this task should run on, by name (such as local, parent, claude, gemini) or as provider/model[:level]. Otherwise leave it out. It is refused where the user's /backends choice excludes it.",
+}));
+
 const TaskItem = Type.Object({
 	agent: Type.String({ description: "Name of the agent to invoke" }),
 	task: Type.String({ description: "Task to delegate to the agent" }),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
+	backend: BackendParam,
 });
 
 const ChainItem = Type.Object({
 	agent: Type.String({ description: "Name of the agent to invoke" }),
 	task: Type.String({ description: "Task with optional {previous} placeholder for prior output" }),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
+	backend: BackendParam,
 });
 
 const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
@@ -1363,6 +1381,8 @@ const SubagentParams = Type.Object({
 		Type.Boolean({ description: "Prompt before running project-local agents. Default: true.", default: true }),
 	),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process (single mode)" })),
+	// In parallel and chain mode it stands for every task that names none of its own.
+	backend: BackendParam,
 	pool: Type.Optional(
 		Type.Union([
 			Type.Boolean({
@@ -1388,6 +1408,60 @@ const SubagentParams = Type.Object({
 		]),
 	),
 });
+
+/** Every agent a session in `cwd` can start, or those of the user alone when a project's cannot be read, or none. */
+function sessionAgents(cwd: string): readonly AgentConfig[] {
+	for (const scope of ["both", "user"] as const) {
+		try {
+			return discoverAgents(cwd, scope).agents;
+		} catch {
+			// A broken definition is reported by the call that needs it; what is shown of backends goes on without.
+		}
+	}
+	return [];
+}
+
+/** The session entry a choice is kept in. */
+const CHOICE_ENTRY = "backends";
+
+/** The last choice made in this session, on whichever branch: going back to an earlier message changes no choice. */
+function lastChoice(ctx: ExtensionContext): string | undefined {
+	const entry = ctx.sessionManager.getEntries().findLast((candidate) => candidate.type === "custom" && candidate.customType === CHOICE_ENTRY);
+	const data: unknown = entry?.type === "custom" ? entry.data : undefined;
+	return typeof data === "object" && data !== null && "session" in data && typeof data.session === "string" ? data.session : undefined;
+}
+
+const GIVEN_CHOICE = Symbol.for("dotfiles.pi.backends.given");
+
+/**
+ * The choice this process was started with, or undefined. The variable is overwritten once a session
+ * starts and Pi loads extensions afresh for each, so the first reading is kept on the process.
+ */
+function givenChoice(): string | undefined {
+	const kept = globalThis as { [GIVEN_CHOICE]?: Readonly<{ value: string | undefined }> };
+	kept[GIVEN_CHOICE] ??= Object.freeze({ value: process.env[SESSION_BACKENDS_VARIABLE] });
+	return kept[GIVEN_CHOICE].value;
+}
+
+type AskedTask = Readonly<{ task: string; backend?: string }>;
+
+/** The backend each task names, its own or else the call's, or why one cannot be used. Loom has already routed a task it issued with a descriptor. */
+function askedBackends(tasks: readonly AskedTask[], ofCall: string | undefined, vocabulary: () => BackendsVocabulary): Result<readonly (ChosenBackend | undefined)[], string> {
+	const asked: (ChosenBackend | undefined)[] = [];
+	for (const { task, backend: own } of tasks) {
+		const backend = own?.trim() || ofCall?.trim();
+		if (!backend) {
+			asked.push(undefined);
+			continue;
+		}
+		const descriptor = parseEmissionDescriptor(task);
+		if (!descriptor.ok || descriptor.value !== null) return { ok: false, error: "Loom chose the route of a task it issued, so 'backend' cannot be set for it. The user can change the route with /backends." };
+		const parsed = parseBackendName(backend, vocabulary());
+		if (!parsed.ok) return parsed;
+		asked.push(parsed.value);
+	}
+	return { ok: true, value: asked };
+}
 
 export default function (pi: ExtensionAPI) {
 	advertiseSubagentLaunchPort(pi.events);
@@ -1471,14 +1545,18 @@ export default function (pi: ExtensionAPI) {
 
 	const sharedOutages = (): OutageBook => fileOutageBook(defaultAgentDir());
 
+	const sessionBackends = (): SessionBackends => parseSessionBackends(process.env[SESSION_BACKENDS_VARIABLE]);
+
 	/** Probe and observe once: the routing one tool call, or one `/backends`, sees throughout. */
-	const observeRouting = async (loaded: LoadedModelRoutingPolicy, ctx: ExtensionContext): Promise<SubagentRoutingSnapshot> => {
+	const observeRouting = async (loaded: LoadedModelRoutingPolicy, ctx: ExtensionContext, asked: readonly ChosenBackend[] = []): Promise<SubagentRoutingSnapshot> => {
+		const session = sessionBackends();
 		const cliWorkers = connectCliWorkers(pi.events);
 		const snapshot = await buildRoutingSnapshot(
 			loaded,
 			parentBinding(ctx.model, ctx.thinkingLevel),
 			servedModelSourceFromRegistry(ctx.modelRegistry),
-			(providers) => observeBackends(providers, ctx.modelRegistry, defaultAgentDir(), sharedOutages(), process.env, (backend) => cliWorkers?.signedIn(backend) === true),
+			{ session, asked },
+			(providers) => observeBackends(providers, ctx.modelRegistry, defaultAgentDir(), sharedOutages(), session, (backend) => cliWorkers?.signedIn(backend) === true),
 		);
 		// With Loom loaded they can do some subagents' work; `runSingleAgent` asks again for each task.
 		return cliWorkers === undefined ? snapshot : Object.freeze({ ...snapshot, cliRefusals: cliRefusalsBy(() => null) });
@@ -1488,8 +1566,16 @@ export default function (pi: ExtensionAPI) {
 	let shownBackends: BackendsView | undefined;
 	/** The latest look at the backends, by whichever call took it. */
 	let latestObservation: SubagentRoutingSnapshot | undefined;
+	/** The agents a session in `cwd` can start, project ones included, and what each CLI backend can do for them. */
+	const viewedAgents = (cwd: string): readonly ViewedAgent[] => {
+		const cliWorkers = connectCliWorkers(pi.events);
+		return sessionAgents(cwd).map((agent) => ({
+			...agent,
+			cliRefusals: cliWorkers && cliRefusalsBy((backend) => cliWorkers.usualRefusal?.({ agent: agent.name, tools: agent.tools ?? null }, backend) ?? null),
+		}));
+	};
 	const showBackends = (snapshot: SubagentRoutingSnapshot, ctx: ExtensionContext, announce: boolean): BackendsView => {
-		const view = backendsView(snapshot);
+		const view = backendsView(snapshot, viewedAgents(ctx.cwd));
 		latestObservation = snapshot;
 		if (ctx.hasUI) {
 			ctx.ui.setStatus("backends", backendsStatusLine(view));
@@ -1500,32 +1586,117 @@ export default function (pi: ExtensionAPI) {
 		return view;
 	};
 
-	pi.registerCommand("backends", {
-		description: "Show the backends subagents may use; /backends use|off|on <name> changes this session, reset undoes it",
-		getArgumentCompletions: (prefix) => {
-			const loaded = loadModelRoutingPolicy();
-			return loaded.ok ? [...backendsCompletions(loaded.value.policy, prefix)] : null;
+	/** Keeps the choice for this session: in the environment, so subagents and Loom route by it, and in the session, so it is there when the session is resumed. */
+	const storeChoice = (session: SessionBackends): void => {
+		process.env[SESSION_BACKENDS_VARIABLE] = serializeSessionBackends(session);
+		pi.appendEntry(CHOICE_ENTRY, { session: serializeSessionBackends(session) });
+	};
+
+	const vocabularyFor = (policy: ModelRoutingPolicy, ctx: ExtensionContext): BackendsVocabulary => {
+		const presets = readPresets(defaultAgentDir());
+		return {
+			policy,
+			// With those a loaded preset has a row for, so that such a row can be undone.
+			agents: [...new Set([...sessionAgents(ctx.cwd).map(({ name }) => name), ...Object.keys(sessionBackends().agents)])],
+			models: ctx.modelRegistry.getAvailable().filter(isChoosableModel),
+			presets: presets.ok ? { ok: true, value: Object.keys(presets.value) } : presets,
+		};
+	};
+
+	/** Carries out one `/backends` request, or tells why it cannot. It writes files, whose errors are the user's to know. */
+	const carryOut = (request: BackendsRequest): Result<undefined, string> => {
+		try {
+			return change(request);
+		} catch (cause) {
+			return { ok: false, error: `/backends ${request.kind} failed: ${cause instanceof Error ? cause.message : String(cause)}` };
+		}
+	};
+
+	const change = (request: BackendsRequest): Result<undefined, string> => {
+		if (request.kind === "status") return { ok: true, value: undefined };
+		if (isPresetRequest(request)) {
+			const presets = readPresets(defaultAgentDir());
+			if (!presets.ok) return presets;
+			// Another session may have deleted it since it was offered.
+			if (request.kind !== "save" && !Object.hasOwn(presets.value, request.preset)) return { ok: false, error: noSuchPreset(request.preset, Object.keys(presets.value)) };
+			if (request.kind === "load") storeChoice(presets.value[request.preset]);
+			else writePresets(defaultAgentDir(), withPreset(presets.value, request.preset, request.kind === "save" ? sessionBackends() : null));
+			return { ok: true, value: undefined };
+		}
+		if (request.kind === "reset" && request.row === null) sharedOutages().clear();
+		storeChoice(applyChoiceRequest(sessionBackends(), request));
+		return { ok: true, value: undefined };
+	};
+
+	/** Observed for `/backends`, which also shows the backends no rule uses. */
+	const observeAll = (loaded: LoadedModelRoutingPolicy, ctx: ExtensionContext): Promise<SubagentRoutingSnapshot> =>
+		observeRouting(loaded, ctx, namedBackends(loaded.policy).map((name) => ({ kind: "named", name })));
+
+	const openScreen = (loaded: LoadedModelRoutingPolicy, ctx: ExtensionContext): Promise<void> => runBackendsScreen({
+		look: async () => ({ view: showBackends(await observeAll(loaded, ctx), ctx, false), vocabulary: vocabularyFor(loaded.policy, ctx) }),
+		choose: (menu) => chooseInDialog(ctx.ui, menu),
+		askPresetName: () => ctx.ui.input("Save this choice as", "night"),
+		apply: async (request) => {
+			const done = carryOut(request);
+			if (!done.ok) ctx.ui.notify(done.error, "error");
 		},
+		refuse: (reason) => ctx.ui.notify(reason, "error"),
+	});
+
+	/** What the last look at the vocabulary found, for completions, which get no context. */
+	let latestVocabulary: BackendsVocabulary | undefined;
+
+	pi.registerCommand("backends", {
+		description: "Choose the backends subagents use, by kind of work or agent; without arguments it opens a screen",
+		getArgumentCompletions: (prefix) => (latestVocabulary ? [...backendsCompletions(prefix, latestVocabulary)] : null),
 		handler: async (args, ctx) => {
 			const loaded = loadModelRoutingPolicy();
 			if (!loaded.ok) {
 				ctx.ui.notify(`Cannot read ${loaded.error.path}:\n${loaded.error.message}`, "error");
 				return;
 			}
-			const request = parseBackendsRequest(args, loaded.value.policy);
-			if (!request.ok) {
-				ctx.ui.notify(request.error, "error");
+			if (args.trim() === "" && ctx.mode === "tui") {
+				await openScreen(loaded.value, ctx);
 				return;
 			}
-			if (request.value.kind === "reset") sharedOutages().clear();
-			const session = serializeSessionBackends(
-				applyBackendsRequest(parseSessionBackends(process.env[SESSION_BACKENDS_VARIABLE]), request.value),
-			);
-			// In the environment, so Loom and the helpers it starts route by the same choice.
-			if (session === undefined) delete process.env[SESSION_BACKENDS_VARIABLE];
-			else process.env[SESSION_BACKENDS_VARIABLE] = session;
-			ctx.ui.notify(backendsReport(showBackends(await observeRouting(loaded.value, ctx), ctx, false)), "info");
+			latestVocabulary = vocabularyFor(loaded.value.policy, ctx);
+			const request = parseBackendsRequest(args, latestVocabulary);
+			const done = request.ok ? carryOut(request.value) : request;
+			if (!done.ok) {
+				ctx.ui.notify(done.error, "error");
+				return;
+			}
+			ctx.ui.notify(backendsReport(showBackends(await observeAll(loaded.value, ctx), ctx, false)), "info");
 		},
+	});
+
+	pi.on("session_start", async ({ reason }, ctx) => {
+		const given = givenChoice(), made = lastChoice(ctx);
+		const isNew = !ctx.sessionManager.getEntries().some(({ type }) => type === "message");
+		const live = reason === "reload" || reason === "fork" ? process.env[SESSION_BACKENDS_VARIABLE] : undefined;
+		const presets = readPresets(defaultAgentDir());
+		if (!presets.ok && isNew && (live ?? given ?? made) === undefined) {
+			const warning = `${presets.error}\nSo this session starts without the preset '${DEFAULT_PRESET}', if there was one.`;
+			if (ctx.hasUI) ctx.ui.notify(warning, "warning");
+			else process.stderr.write(`${warning}\n`);
+		}
+		const session = startingBackends({ live, given, made, isNew, presets: presets.ok ? presets.value : {} });
+		const choice = serializeSessionBackends(session);
+		// A session keeps the choice it began with, whatever becomes of the preset; what a process was given is not the session's.
+		if (given === undefined && choice !== (made ?? serializeSessionBackends(NO_SESSION_BACKENDS))) storeChoice(session);
+		// Always set, so that a subagent takes this session's choice and never a preset of its own.
+		process.env[SESSION_BACKENDS_VARIABLE] = choice;
+		const loaded = loadModelRoutingPolicy();
+		if (!loaded.ok || !ctx.hasUI) return;
+		latestVocabulary = vocabularyFor(loaded.value.policy, ctx);
+		if (!hasChoice(session)) {
+			ctx.ui.setStatus("backends", undefined);
+			return;
+		}
+		// Not awaited: a server that is down must not hold up the start of the session.
+		void observeRouting(loaded.value, ctx).then((snapshot) => showBackends(snapshot, ctx, false)).catch(() => {
+			// The session may be gone by then; the next subagent call looks again.
+		});
 	});
 
 	pi.on("session_shutdown", async () => {
@@ -1597,7 +1768,16 @@ export default function (pi: ExtensionAPI) {
 			routingPolicyDigest = loadedRouting.value.digest;
 			// Probe served targets once per call, so every task in a parallel batch or
 			// chain lands on the same model even if the primary switches mid-call.
-			const routingSnapshot = await observeRouting(loadedRouting.value, ctx);
+			const steps = hasChain ? params.chain : params.tasks;
+			const asked = askedBackends(steps?.length ? steps : [{ task: params.task ?? "" }], params.backend, () => vocabularyFor(loadedRouting.value.policy, ctx));
+			if (!asked.ok) {
+				return {
+					content: [{ type: "text", text: asked.error }],
+					details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+					isError: true,
+				};
+			}
+			const routingSnapshot = await observeRouting(loadedRouting.value, ctx, asked.value.filter((backend) => backend !== undefined));
 			const callBook = callOutageBook(sharedOutages());
 			const outages: OutageBook = Object.freeze({
 				...callBook,
@@ -1656,10 +1836,10 @@ export default function (pi: ExtensionAPI) {
 					};
 				}
 				const poolMode: "single" | "parallel" = hasTasks ? "parallel" : "single";
-				const requestedTasks: ReadonlyArray<{ agent: string; task: string; cwd: string | undefined }> = params.tasks
+				const requestedTasks = (params.tasks
 					?? (params.agent !== undefined && params.task !== undefined
 						? [{ agent: params.agent, task: params.task, cwd: params.cwd }]
-						: []);
+						: [])).map(({ agent, task, cwd }, index) => ({ agent, task, cwd, asked: asked.value[index] }));
 				if (requestedTasks.length > MAX_POOL_TASKS) {
 					return {
 						content: [{ type: "text", text: `Too many pooled tasks (${requestedTasks.length}). Max is ${MAX_POOL_TASKS}.` }],
@@ -1741,6 +1921,7 @@ export default function (pi: ExtensionAPI) {
 							toolCallId,
 							slot: { kind: "chain", index: i },
 							outages,
+							asked: asked.value[i],
 						},
 					);
 					results.push(result);
@@ -1819,6 +2000,7 @@ export default function (pi: ExtensionAPI) {
 							toolCallId,
 							slot: { kind: "parallel", index },
 							outages,
+							asked: asked.value[index],
 						},
 					);
 					allResults[index] = result;
@@ -1847,6 +2029,7 @@ export default function (pi: ExtensionAPI) {
 						toolCallId,
 						slot: { kind: "single", index: 0 },
 						outages,
+						asked: asked.value[0],
 					},
 				);
 				return singleToolResult(result, makeDetails("single")([result]));

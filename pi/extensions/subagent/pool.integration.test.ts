@@ -177,7 +177,7 @@ function context(projectDir: string): Record<string, unknown> {
 		hasUI: false,
 		model: { provider: "desktop-vllm", id: "deepseek-v4-flash" },
 		thinkingLevel: "low",
-		modelRegistry: { getAll: () => [], find: () => undefined, getApiKeyForProvider: async () => undefined },
+		modelRegistry: { getProviderAuthStatus: () => ({ configured: false }), getAll: () => [], find: () => undefined, getApiKeyForProvider: async () => undefined },
 		sessionManager: { getSessionId: () => "session-pool-test" },
 	};
 }

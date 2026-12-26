@@ -1,23 +1,21 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentConfig } from "./agents.js";
+import { formatModelBinding, parseModelReference, type ModelBinding } from "../model-routing/model-reference.js";
 import {
-	backendEntries,
-	formatModelBinding,
-	loginProviders,
-	parseModelReference,
+	providersToObserve,
 	resolveModelRoute,
 	routingErrorMessage,
-	servedProviders,
 	type BackendChoice,
 	type BackendObservation,
 	type BackendOutage,
 	type CliRefusals,
-	type ModelBinding,
 	type ModelRoutingPolicy,
 	type ServedModels,
 	type Result,
 	type RoutingDecision,
+	type RoutingRequest,
 } from "../model-routing/policy.js";
+import type { ChosenBackend, SessionBackends } from "../model-routing/session-backends.js";
 import { probeServedModels, type ServedModelSource } from "../model-routing/served.js";
 
 export type SubagentRoutingSnapshot = Readonly<{
@@ -26,10 +24,12 @@ export type SubagentRoutingSnapshot = Readonly<{
 	parent?: ModelBinding;
 	/** provider -> the model it serves or why that is unknown, probed once per tool call (model-routing/served.ts). */
 	served?: ServedModels;
-	/** What was observed for the policy's `firstAvailable` lists, once per tool call (model-routing/backends.ts). */
+	/** What was observed about backends, with the user's choice, once per tool call (model-routing/backends.ts). */
 	backends?: BackendObservation;
 	/** Which CLI backends can do the work (`RoutingRequest.cliRefusals`): the session's answer, then each task's own. */
 	cliRefusals?: CliRefusals;
+	/** The backend one task was asked to run on (`RoutingRequest.asked`). */
+	asked?: ChosenBackend;
 }>;
 
 export type RoutingAudit = Readonly<{
@@ -50,27 +50,25 @@ export type ResolvedSubagentRoute = Readonly<{
 }>;
 
 /**
- * The one routing snapshot for a subagent tool call: probes exactly the providers a
- * rule's served target needs, once, so every task in a parallel batch or chain gets
- * the same answer even if the primary switches mid-call.
+ * The one routing snapshot for a subagent tool call: observes every backend the session could use,
+ * and those `asked` for by a task, once, so every task in a parallel batch or chain gets the same
+ * answer even if the primary switches mid-call.
  */
 export async function buildRoutingSnapshot(
 	loaded: Readonly<{ policy: ModelRoutingPolicy; digest: string }>,
 	parent: ModelBinding | undefined,
 	source: ServedModelSource,
-	observe?: (logins: readonly string[]) => BackendObservation,
+	choice: Readonly<{ session: SessionBackends; asked: readonly ChosenBackend[] }>,
+	observe: (logins: readonly string[]) => BackendObservation,
 ): Promise<SubagentRoutingSnapshot> {
-	const providers = servedProviders(loaded.policy, parent);
-	const served = providers.length > 0 ? await probeServedModels(providers, source) : undefined;
+	const providers = providersToObserve(loaded.policy, parent, choice.session, choice.asked);
+	const served = providers.served.length > 0 ? await probeServedModels(providers.served, source) : undefined;
 	return Object.freeze({
 		policy: loaded.policy,
 		policyDigest: loaded.digest,
 		...(parent ? { parent } : {}),
 		...(served ? { served } : {}),
-		// A policy without a `firstAvailable` list needs no login or outage, so nothing is read for it.
-		...(observe && backendEntries(loaded.policy).length > 0
-			? { backends: observe(loginProviders(loaded.policy, parent)) }
-			: {}),
+		backends: observe(providers.logins),
 	});
 }
 
@@ -106,27 +104,31 @@ export function bindingArguments(binding: ModelBinding | undefined): readonly st
 	]);
 }
 
+/** What is routed for `agent` under `snapshot`. */
+export const routingRequest = (
+	{ parent, served, backends, cliRefusals, asked }: SubagentRoutingSnapshot,
+	agent: Partial<Pick<AgentConfig, "name" | "modelProfile" | "work">>,
+): RoutingRequest => ({
+	parent,
+	workload: "subagent",
+	profile: agent.modelProfile,
+	agent: agent.name,
+	work: agent.work,
+	asked,
+	served,
+	backends,
+	cliRefusals,
+});
+
 export function resolveSubagentRoute(
 	snapshot: SubagentRoutingSnapshot,
-	agent: Pick<AgentConfig, "name" | "model" | "modelProfile">,
+	agent: Pick<AgentConfig, "name" | "model" | "modelProfile" | "work">,
 ): Result<ResolvedSubagentRoute, string> {
 	// Agent model declarations are Pi CLI expressions, not policy model bindings.
 	// Keep them opaque so bare aliases and model IDs containing ':' retain Pi's
 	// catalog-aware resolution semantics. Local/named overrides are exact policy
 	// bindings and never depend on parsing the declaration.
-	const routed = resolveModelRoute(
-		snapshot.policy,
-		{
-			parent: snapshot.parent,
-			workload: "subagent",
-			profile: agent.modelProfile,
-			agent: agent.name,
-			served: snapshot.served,
-			backends: snapshot.backends,
-			cliRefusals: snapshot.cliRefusals,
-		},
-		snapshot.policyDigest,
-	);
+	const routed = resolveModelRoute(snapshot.policy, routingRequest(snapshot, agent), snapshot.policyDigest);
 	if (!routed.ok) return { ok: false, error: routingErrorMessage(routed.error) };
 	const decision = routed.value;
 	const usesDeclaration = decision.kind === "declared";

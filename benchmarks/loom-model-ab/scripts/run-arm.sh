@@ -412,11 +412,12 @@ there, the run is void.
 Launch Pi on the pinned runtime with the arm's parent metadata in the process
 environment. Pi exports PI_PROVIDER/PI_MODEL only to tool children, but Loom's
 spawn admission reads them from its own process to accept the routed agent
-renders; without them every phase spawn is rejected. RPC children inherit all
-four variables:
+renders; without them every phase spawn is rejected. PI_BACKENDS_SESSION=none
+keeps a preset saved with /backends out of the run. RPC children inherit all
+five variables:
 
   cd "$WORKTREE"
-  LOOM_RUNTIME_LOADER_ROOT=$LOOM_RUNTIME PI_PROVIDER=${MODEL%%/*} PI_MODEL=${SELECTOR%%:*} PI_REASONING_LEVEL=${SELECTOR##*:} pi --model $MODEL
+  PI_BACKENDS_SESSION=none LOOM_RUNTIME_LOADER_ROOT=$LOOM_RUNTIME PI_PROVIDER=${MODEL%%/*} PI_MODEL=${SELECTOR%%:*} PI_REASONING_LEVEL=${SELECTOR##*:} pi --model $MODEL
 
 Then type EXACTLY this one line — it is short on purpose, so no paste can be
 truncated and no newline can submit it early:

@@ -1,21 +1,20 @@
 /**
- * What a `firstAvailable` list needs to know beside served models: saved logins, known outages,
- * and the session's `/backends` choice. Also the one place that reads a failed child's error as
+ * What a list of backends needs to know beside served models: saved logins and known outages.
+ * Also the one place that reads a failed child's error as
  * "the backend is out" rather than "the task failed".
  *
- * Loom reads the outage file and the session variable too (its `core/backend-availability.ts`),
- * so their shapes are a contract between the two.
+ * Loom reads the outage file too (its `core/backend-availability.ts`), so its shape is a contract
+ * between the two.
  */
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
 	isCliBackend,
-	NO_SESSION_BACKENDS,
 	type BackendObservation,
 	type BackendOutage,
 	type CliBackend,
-	type SessionBackends,
 } from "./policy.js";
+import type { SessionBackends } from "./session-backends.js";
 
 export type Outages = Readonly<Record<string, BackendOutage>>;
 
@@ -65,18 +64,6 @@ export function withOutage(outages: Outages, provider: string, outage: BackendOu
 }
 
 export const serializeOutages = (outages: Outages): string => `${JSON.stringify({ schemaVersion: 1, outages }, null, 2)}\n`;
-
-/** The environment variable the session's choice is kept in, so Loom's helper processes inherit it. */
-export const SESSION_BACKENDS_VARIABLE = "PI_BACKENDS_SESSION";
-
-export function parseSessionBackends(raw: string | undefined): SessionBackends {
-	const value = raw === undefined ? undefined : parsedJson(raw);
-	if (!isRecord(value) || !hasExactly(value, ["first", "off"])) return NO_SESSION_BACKENDS;
-	const { first, off } = value;
-	if ((first !== null && !isName(first)) || !Array.isArray(off)) return NO_SESSION_BACKENDS;
-	const names: readonly unknown[] = off;
-	return names.every(isName) ? Object.freeze({ first, off: Object.freeze([...names]) }) : NO_SESSION_BACKENDS;
-}
 
 /** What an outage is called, and how long it holds when the error names no reset time. */
 type OutageKind = Readonly<{ reason: string; holdMs: number }>;
@@ -220,7 +207,7 @@ export function observeBackends(
 	registry: AuthRegistry,
 	agentDir: string,
 	book: OutageBook,
-	env: Readonly<Record<string, string | undefined>>,
+	session: SessionBackends,
 	isCliSignedIn: (backend: CliBackend) => boolean,
 ): BackendObservation {
 	const hasSavedLogin = (provider: string): boolean => {
@@ -233,6 +220,6 @@ export function observeBackends(
 	return Object.freeze({
 		logins: Object.freeze(Object.fromEntries(providers.map((provider) => [provider, hasSavedLogin(provider)]))),
 		outages: book.current(),
-		session: parseSessionBackends(env[SESSION_BACKENDS_VARIABLE]),
+		session,
 	});
 }

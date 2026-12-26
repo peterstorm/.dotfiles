@@ -1,15 +1,18 @@
 import { describe, expect, it } from "bun:test";
+import { formatModelBinding, parseModelBinding, parseModelReference } from "./model-reference";
 import {
+	backendEntries,
 	classifyModel,
-	formatModelBinding,
-	parseModelBinding,
-	parseModelReference,
+	NO_BACKEND_OBSERVATION,
 	parseModelRoutingPolicy,
+	providersToObserve,
 	resolveModelRoute,
 	routingErrorMessage,
-	servedProviders,
+	triedBackends,
 	type ModelRoutingPolicy,
+	type RoutingRequest,
 } from "./policy";
+import { NO_SESSION_BACKENDS, parseSessionBackends, type ChosenBackend } from "./session-backends";
 
 function parsePolicy(overrides: Record<string, unknown> = {}): ModelRoutingPolicy {
 	const parsed = parseModelRoutingPolicy({
@@ -259,8 +262,8 @@ describe("served targets", () => {
 	it("parses a served target and lists the providers the shell must probe", () => {
 		const policy = servedPolicy({ served: "desktop-vllm", thinkingLevel: "high" });
 		expect(policy.targets.local).toEqual({ kind: "served", provider: "desktop-vllm", thinkingLevel: "high" });
-		expect(servedProviders(policy)).toEqual(["desktop-vllm"]);
-		expect(servedProviders(parsePolicy())).toEqual([]);
+		expect(providersToObserve(policy, undefined).served).toEqual(["desktop-vllm"]);
+		expect(providersToObserve(parsePolicy(), undefined).served).toEqual([]);
 	});
 
 	it("rejects a target that names both an exact model and a served provider, or neither", () => {
@@ -360,7 +363,7 @@ describe("served targets", () => {
 			targets: { unused: { served: "llama.cpp" }, local: { served: "desktop-vllm" } },
 			rules: [{ id: "local-children", when: { parentClass: "local" }, use: { kind: "named", target: "local" } }],
 		});
-		expect(servedProviders(policy)).toEqual(["desktop-vllm"]);
+		expect(providersToObserve(policy, undefined).served).toEqual(["desktop-vllm"]);
 	});
 
 	it("rejects malformed served providers and mixed malformed fields field by field", () => {
@@ -394,5 +397,75 @@ describe("served targets", () => {
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
 		expect(result.value.effective).toEqual(binding("openai-codex", "gpt-5.4-mini", "medium"));
+	});
+});
+
+/** The rest of what a choice does is in the contract shared with Loom; this is what only the launcher has. */
+describe("one task's own backend", () => {
+	const policy = parsePolicy({
+		targets: {
+			gemini: { model: "google/helium", thinkingLevel: "low" },
+			claude: { model: "claude/opus" },
+			fast: { model: "xai/fast" },
+			list: { firstAvailable: ["gemini", "parent"] },
+		},
+		rules: [
+			{ id: "cloud", when: { parentClass: "cloud" }, use: { kind: "named", target: "list" } },
+			{ id: "worker", when: { parentClass: "cloud", agent: "worker" }, use: { kind: "parent" } },
+			{ id: "own", when: { parentClass: "cloud", agent: "own" }, use: { kind: "declared" } },
+		],
+	});
+	const named = (name: string): ChosenBackend => ({ kind: "named", name });
+	const request = (asked: string | undefined, choice: object = {}, over: Partial<RoutingRequest> = {}): RoutingRequest => ({
+		parent: binding("openai-codex", "gpt", "high"), workload: "subagent", agent: "scout", work: "explore", cliRefusals: { agy: null, claude: null },
+		backends: {
+			...NO_BACKEND_OBSERVATION, logins: { google: true, claude: true, "openai-codex": true, xai: true },
+			session: parseSessionBackends(JSON.stringify({ off: [], everything: null, work: {}, agents: {}, ...choice })),
+		},
+		...(asked === undefined ? {} : { asked: named(asked) }),
+		...over,
+	});
+	const routed = (...args: Parameters<typeof request>) => {
+		const result = resolveModelRoute(policy, request(...args), "d");
+		return result.ok ? (result.value.kind === "override" ? result.value.backend?.entry : "declared") : routingErrorMessage(result.error);
+	};
+	const only = (...backends: string[]) => ({ everything: { only: true, backends } });
+
+	it("goes before the policy's list and the user's rows, for any agent", () => {
+		expect(routed(undefined)).toBe("gemini");
+		expect(routed("claude")).toBe("claude");
+		expect(routed("claude", { work: { explore: { only: false, backends: ["parent"] } } })).toBe("claude");
+		expect(routed("claude", {}, { agent: "worker" })).toBe("claude");
+		expect(routed("claude", {}, { agent: "own" })).toBe("claude");
+		expect(triedBackends(policy, request("claude"))).toEqual(["claude", "gemini", "parent"]);
+	});
+
+	it("goes on to the others when it cannot do the task", () => {
+		expect(routed("claude", {}, { cliRefusals: { agy: null, claude: "it writes" } })).toBe("gemini");
+		expect(routed("claude", {}, { agent: "worker", cliRefusals: { agy: null, claude: "it writes" } })).toBe("parent");
+	});
+
+	it("cannot leave what the user allows", () => {
+		expect(routed("claude", only("gemini", "parent"))).toBe(
+			"the user's /backends choice leaves out claude for this subagent; it allows gemini, parent. Only the user can change that");
+		expect(routed("parent", only("gemini", "parent"))).toBe("parent");
+		expect(routed("claude", { off: ["claude"] })).toContain("leaves out claude for this subagent; it allows gemini, parent");
+		expect(routed("claude", { off: ["claude", "gemini", "parent"] })).toContain("it allows none");
+		// A row above an only adds to it, and that is the user's choice too.
+		expect(routed("claude", { ...only("gemini"), work: { explore: { only: false, backends: ["claude"] } } })).toBe("claude");
+		expect(triedBackends(policy, request("claude", only("gemini")))).toEqual([]);
+	});
+
+	it("says that the user's choice decided when nothing of it is available", () => {
+		expect(routed(undefined, only("missing"))).toBe("no backend is available among those /backends leaves: missing: model-routing.json names no such backend");
+	});
+
+	it("lists every backend once, those of this parent's lists first, and looks at none that nothing uses", () => {
+		const parent = binding("openai-codex", "gpt", "high");
+		const session = parseSessionBackends('{"off":[],"everything":{"only":false,"backends":["claude",{"model":"a/b","thinkingLevel":"high"}]},"work":{},"agents":{}}');
+		expect(backendEntries(policy, parent, NO_SESSION_BACKENDS).map(({ name }) => name)).toEqual(["gemini", "parent", "claude", "fast"]);
+		expect(backendEntries(policy, parent, session).map(({ name }) => name)).toEqual(["gemini", "parent", "claude", "fast", "a/b"]);
+		expect(providersToObserve(policy, parent)).toEqual({ served: [], logins: ["google", "openai-codex"] });
+		expect(providersToObserve(policy, parent, session, [named("fast")]).logins).toEqual(["a", "claude", "google", "openai-codex", "xai"]);
 	});
 });

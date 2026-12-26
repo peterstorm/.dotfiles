@@ -1,6 +1,7 @@
 ---
 name: planner
 description: Creates implementation plans from context and requirements
+work: plan
 tools: read, grep, find, ls
 ---
 

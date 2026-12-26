@@ -8,11 +8,11 @@ import {
 	fileOutageBook,
 	observeBackends,
 	parseOutages,
-	parseSessionBackends,
 	serializeOutages,
 	type OutageBook,
 } from "./backends";
-import { NO_SESSION_BACKENDS, outageEnd } from "./policy";
+import { outageEnd } from "./policy";
+import { NO_SESSION_BACKENDS } from "./session-backends";
 
 const NOW = 1_000_000;
 const MINUTE = 60_000;
@@ -78,7 +78,7 @@ describe("classifyOutage", () => {
 	});
 });
 
-describe("the outage file and the session's choice", () => {
+describe("the outage file", () => {
 	it("reads back exactly what it writes, without the outages that have ended", () => {
 		const text = serializeOutages({ a: { reason: "x", until: NOW + 1 }, b: { reason: "y", until: NOW } });
 		expect(parseOutages(text, NOW)).toEqual({ a: { reason: "x", until: NOW + 1 } });
@@ -92,13 +92,6 @@ describe("the outage file and the session's choice", () => {
 		const [good, week] = [{ reason: "x", until: NOW + 1 }, { reason: "y", until: NOW + 7 * DAY }];
 		const text = JSON.stringify({ schemaVersion: 1, outages: { far: { reason: "x", until: NOW + 9 * DAY }, bad: { reason: "x" }, "": good, good, week } });
 		expect(parseOutages(text, NOW)).toEqual({ good, week });
-	});
-
-	it("reads a choice, and anything else as none", () => {
-		expect(parseSessionBackends('{"first":"parent","off":["local"]}')).toEqual({ first: "parent", off: ["local"] });
-		for (const raw of [undefined, "", "parent", '{"first":"a"}', '{"first":null,"off":[1]}', '{"first":null,"off":[],"x":1}']) {
-			expect(parseSessionBackends(raw)).toEqual(NO_SESSION_BACKENDS);
-		}
 	});
 });
 
@@ -165,7 +158,7 @@ describe("the outage books", () => {
 
 	it("asks the CLI backends' own login, whatever Pi stores under their names", () => {
 		const registry = { getProviderAuthStatus: () => ({ configured: true, source: "stored" }) };
-		const { logins } = observeBackends(["agy", "claude", "openai-codex"], registry, dir, fileOutageBook(dir), {}, (backend) => backend === "claude");
+		const { logins } = observeBackends(["agy", "claude", "openai-codex"], registry, dir, fileOutageBook(dir), NO_SESSION_BACKENDS, (backend) => backend === "claude");
 		expect(logins).toEqual({ agy: false, claude: true, "openai-codex": true });
 	});
 
@@ -179,7 +172,7 @@ describe("the outage books", () => {
 			none: { configured: false },
 		};
 		const loginsOf = (known: typeof sources) =>
-			observeBackends(Object.keys(known), { getProviderAuthStatus: (provider) => known[provider] }, dir, fileOutageBook(dir), {}, () => false).logins;
+			observeBackends(Object.keys(known), { getProviderAuthStatus: (provider) => known[provider] }, dir, fileOutageBook(dir), NO_SESSION_BACKENDS, () => false).logins;
 		expect(loginsOf(sources)).toEqual({ stored: true, unresolved: true, key: true, command: true, environment: false, none: false });
 		// `pi --api-key` covers whatever is saved, and is not passed on to a child.
 		const covered = { saved: { configured: true, source: "runtime" }, unsaved: { configured: true, source: "runtime" } };

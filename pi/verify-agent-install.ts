@@ -15,7 +15,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createAgentSession, getAgentDir, ModelRuntime, parseFrontmatter, SessionManager } from "@earendil-works/pi-coding-agent";
 import { loadModelRoutingPolicy } from "./extensions/model-routing/config";
-import { cliRefusalsBy, NO_BACKEND_OBSERVATION, parseModelReference, resolveModelRoute, servedProviders, type ServedModels } from "./extensions/model-routing/policy";
+import { parseModelReference } from "./extensions/model-routing/model-reference";
+import { cliRefusalsBy, NO_BACKEND_OBSERVATION, providersToObserve, resolveModelRoute, type ServedModels } from "./extensions/model-routing/policy";
 import { catalogDefects, LOCAL_CATALOG } from "./extensions/primary-switch/local-catalog";
 import { PRIMARY_PROVIDER } from "./extensions/primary-switch/switch";
 import { discoverAgents, resolvePackageAgentDirs } from "./extensions/subagent/agents";
@@ -127,7 +128,7 @@ if (!warmindModel.ok || !deepseekModel.ok || !cloudModel.ok || !llamaCppModel.ok
 }
 // /switch moves a session onto PRIMARY_PROVIDER's served model; routing must probe that
 // same provider, or children and the switched parent would follow different engines.
-const routedProviders = servedProviders(loadedRouting.value.policy);
+const routedProviders = providersToObserve(loadedRouting.value.policy, undefined).served;
 if (routedProviders.length !== 1 || routedProviders[0] !== PRIMARY_PROVIDER) {
   fail(`routing probes [${routedProviders.join(", ")}] but /switch serves the primaries under ${PRIMARY_PROVIDER}`);
 }
