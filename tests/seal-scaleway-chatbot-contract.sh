@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Contract for scripts/seal-scaleway-chatbot.sh: keys are sealed only after each has been tried, a second
+# run keeps the four generated secrets and refuses when it cannot read them, any refusal keeps the previous
+# sealed file, malformed input is a usage error that calls nothing, and no secret reaches argv, the output
+# or the sealed file in plaintext. The manifests must then build with the result: every reference resolves,
+# and a changed key changes the names the server refers to.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SEAL="${SEAL_UNDER_TEST:-$ROOT/scripts/seal-scaleway-chatbot.sh}"
+APP=k8s/argocd-scaleway/chatbot
+fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
+for tool in sops age-keygen jq yq kustomize ksops git; do
+  command -v "$tool" >/dev/null || fail "needs $tool on PATH (nix shell nixpkgs#sops nixpkgs#age nixpkgs#jq nixpkgs#yq-go nixpkgs#kustomize nixpkgs#kustomize-sops)"
+done
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# Fixtures, not credentials.
+CLAUDE=sk-ant-fixture-claude-0001 RESEND=re_fixture_resend_0001 GITHUB=ghp_fixtureGithub0001 PASSWORD='p@ss/w:rd#1'
+good="$CLAUDE"$'\n'"$RESEND"$'\n'"$GITHUB"$'\n'
+mkdir "$tmp/bin"
+for t in curl jq sops; do ln -s "$ROOT/tests/fixtures/fake-chatbot-tools.sh" "$tmp/bin/$t"; done
+ln -s "$ROOT/tests/fixtures/fake-scaleway-terraform.sh" "$tmp/bin/terraform"
+age-keygen -o "$tmp/key.txt" 2>/dev/null
+pub=$(age-keygen -y "$tmp/key.txt")
+export SOPS_AGE_KEY_FILE="$tmp/key.txt"
+
+OUT='' RC=0 runs=0 repo=$tmp/repo sealed=$tmp/repo/$APP/secrets.enc.yaml
+fresh() { # a repo in which nothing is sealed yet
+  rm -rf "$repo" "$tmp/origin.git"
+  mkdir -p "$repo/scripts" "$repo/$APP" "$repo/secrets/hosts/scaleway"
+  cp "$SEAL" "$repo/scripts/seal-scaleway-chatbot.sh"
+  cp -R "$ROOT/scripts/lib" "$repo/scripts/"
+  cp "$ROOT/$APP"/*.yaml "$ROOT/$APP"/*.env "$repo/$APP/"
+  rm -f "$sealed"
+  git init -q --bare "$tmp/origin.git" 2>/dev/null; git -C "$repo" init -q -b main; git -C "$repo" remote add origin "$tmp/origin.git"
+  printf 'creation_rules:\n  - path_regex: .*\\.yaml$\n    key_groups:\n    - age:\n      - %s\n' "$pub" >"$repo/.sops.yaml"
+  jq -n --arg p "$PASSWORD" '{chatbot_password: $p}' | (cd "$repo" && sops --encrypt --input-type json --output-type yaml \
+    --filename-override secrets/hosts/scaleway/postgres.yaml /dev/stdin) >"$repo/secrets/hosts/scaleway/postgres.yaml"
+}
+seal() { # seal STDIN [ENV=value ...]
+  stdin=$1
+  shift
+  runs=$((runs + 1))
+  : >"$tmp/argv"
+  : >"$tmp/sent"
+  RC=0
+  OUT=$(printf '%s' "$stdin" | env PATH="$tmp/bin:$PATH" CURL="$tmp/bin/curl" FAKE_SENT="$tmp/sent" TERRAFORM="$tmp/bin/terraform" FAKE_ARGV="$tmp/argv" "$@" \
+    sh "$repo/scripts/seal-scaleway-chatbot.sh" 2>&1) || RC=$?
+  for secret in "$CLAUDE" "$RESEND" "$GITHUB" "$PASSWORD"; do
+    case "$OUT" in *"$secret"*) fail "a secret was printed" ;; esac
+    if grep -qF -- "$secret" "$tmp/argv"; then fail "a secret reached argv"; fi
+    if [ -e "$sealed" ] && grep -qF -- "$secret" "$sealed"; then fail "a secret is in the sealed file in plaintext"; fi
+  done
+}
+sealed_ok() { [ "$RC" -eq 0 ] || fail "$1: expected exit 0, got $RC"$'\n'"$OUT"; }
+env_of() { sops -d --output-type json "$sealed" | jq -r --arg k "$1" '.items[] | select(.metadata.name == "chatbot-env").stringData[$k]'; }
+generated() { for k in SESSION_SECRET ADMIN_SESSION_SECRET EMAIL_HMAC_SECRET APP_ENCRYPTION_KEY; do env_of $k; done; }
+build() { kustomize build --enable-alpha-plugins --enable-exec "$repo/$APP"; }
+
+fresh
+seal "$good"; sealed_ok "a first run"
+[ "$(env_of CLAUDE_API_KEY)|$(env_of RESEND_API_KEY)" = "$CLAUDE|$RESEND" ] || fail "the API keys"
+[ "$(env_of DATABASE_URL)" = 'postgres://chatbot:p%40ss%2Fw%3Ard%231@172.16.32.7:5432/chatbot?sslmode=verify-full' ] || fail "DATABASE_URL: $(env_of DATABASE_URL)"
+env_of APP_ENCRYPTION_KEY | jq -e '.current.key_id == "v1" and (.current.key | test("^[A-Za-z0-9+/]{43}=$")) and .retired == []' >/dev/null || fail "APP_ENCRYPTION_KEY"
+[ "$(generated | sort -u | wc -l)" -eq 4 ] || fail "the four generated secrets must differ"
+sops -d --output-type json "$sealed" | jq -e --arg a "$(printf 'peterstorm:%s' "$GITHUB" | base64 | tr -d '\n')" \
+  '.items[] | select(.metadata.name == "ghcr").stringData[".dockerconfigjson"] | fromjson | .auths["ghcr.io"].auth == $a' >/dev/null || fail "the pull secret"
+
+sops -d --output-type json "$sealed" | jq -re '.items[] | select(.metadata.name == "chatbot-database-ca").stringData["database-ca.crt"]' \
+  | grep -qx fixture || fail "the database CA"
+# Each key goes to its own service, in the header that service reads.
+diff - "$tmp/sent" <<SENT || fail "what each service was sent"
+== https://api.anthropic.com/v1/models
+header = "x-api-key: $CLAUDE"
+header = "anthropic-version: 2023-06-01"
+== https://api.resend.com/domains
+header = "Authorization: Bearer $RESEND"
+== https://ghcr.io/token?service=ghcr.io&scope=repository:peterstorm/chatbot:pull
+user = "peterstorm:$GITHUB"
+SENT
+for k in SESSION_SECRET ADMIN_SESSION_SECRET EMAIL_HMAC_SECRET; do
+  if grep -qF -- "$(env_of $k)" "$tmp/argv"; then fail "$k reached argv"; fi
+done
+if grep -qF -- "$(env_of APP_ENCRYPTION_KEY | jq -r .current.key)" "$tmp/argv"; then fail "the encryption key reached argv"; fi
+
+# The manifests with it.
+build >"$tmp/first.yaml" || fail "the manifests do not build"
+names() { grep -E '^  name: chatbot-(env|settings|database-ca)-' "$1" | awk '{print $2}' | sort; }
+[ "$(names "$tmp/first.yaml" | wc -l)" -eq 3 ] || fail "settings, keys and CA must have a hash in their names"
+for name in $(names "$tmp/first.yaml"); do
+  [ "$(grep -c "name: $name\$\|secretName: $name\$" "$tmp/first.yaml")" -ge 3 ] || fail "$name must be used by the server and the migrations"
+done
+[ "$(grep -c 'image: ghcr.io/peterstorm/chatbot@sha256:' "$tmp/first.yaml")" -eq 2 ] || fail "the server and the migrations must name the image by digest"
+[ "$(grep 'image: ghcr.io/peterstorm/chatbot' "$tmp/first.yaml" | sort -u | wc -l)" -eq 1 ] || fail "the server and the migrations must run the same image"
+object() { # object KIND NAME-PREFIX: that object of the build, as JSON
+  yq -o json -I0 . "$tmp/first.yaml" | jq -ce --arg k "$1" --arg n "$2" 'select(.kind == $k and (.metadata.name | startswith($n)))' || fail "no $1 $2"
+}
+setting() { object ConfigMap chatbot-settings | jq -re --arg k "$1" '.data[$k]'; }
+host=$(object Ingress chatbot | jq -re '[.spec.rules[].host, .spec.tls[].hosts[]] | unique | if length == 1 then .[0] else error("several hosts") end') || fail "the ingress must name one host"
+for k in BASE_URL ADMIN_BASE_URL ADMIN_CORS_ALLOWED_ORIGINS; do
+  [ "$(setting $k)" = "https://$host" ] || fail "$k is not the ingress's host"
+done
+# The dollar limits decide: a visitor's, which fits a reply (0.04), inside the chatbot's inside the whole,
+# each warning before its limit, and never so few tokens (0.10 dollars a million without prompt caching,
+# which the server does not use) that they stop it first. A value that is no number is an error here.
+object ConfigMap chatbot-settings | jq -e '.data | with_entries(select(.key | test("^CHAT_DAILY_|^CHAT_(GLOBAL|VISITOR)_DAILY_")) | .value |= tonumber)
+  | length == 6 and all(. > 0) and .CHAT_VISITOR_DAILY_COST_HARD_LIMIT_USD >= 0.04
+  and .CHAT_VISITOR_DAILY_COST_HARD_LIMIT_USD < .CHAT_DAILY_COST_HARD_LIMIT_USD
+  and .CHAT_DAILY_COST_HARD_LIMIT_USD <= .CHAT_GLOBAL_DAILY_COST_HARD_LIMIT_USD
+  and .CHAT_DAILY_COST_ALERT_USD < .CHAT_DAILY_COST_HARD_LIMIT_USD
+  and .CHAT_DAILY_TOKEN_ALERT_THRESHOLD < .CHAT_DAILY_TOKEN_HARD_LIMIT
+  and .CHAT_DAILY_TOKEN_HARD_LIMIT >= .CHAT_DAILY_COST_HARD_LIMIT_USD * 10000000' >/dev/null || fail "the daily limits in settings.env do not fit together"
+# One proxy, the ingress. With another number a visitor's address is wrong, and with it every limit per visitor.
+[ "$(setting TRUSTED_PROXY_COUNT)" = 1 ] || fail "TRUSTED_PROXY_COUNT must count the ingress and nothing else"
+# With the redirect on, no certificate is ever issued.
+object Ingress chatbot | jq -e '.metadata.annotations["ingress.cilium.io/force-https"] == "disabled"' >/dev/null || fail "Cilium must not force HTTPS"
+for kind in Deployment Job; do
+  mount=$(object $kind chatbot | jq -re '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "database-ca").mountPath')
+  [ "$(setting NODE_EXTRA_CA_CERTS)" = "$mount/database-ca.crt" ] || fail "$kind: NODE_EXTRA_CA_CERTS is not where the CA is mounted"
+done
+object Deployment chatbot | jq -e '.spec.strategy.rollingUpdate == {maxSurge: 1, maxUnavailable: 0}
+  and (.spec.template.spec.containers[0].readinessProbe.httpGet | .path == "/health" and .httpHeaders == [{name: "X-Forwarded-Proto", value: "https"}])' >/dev/null \
+  || fail "the old server must stay until the new one answers /health over what looks like HTTPS"
+# A Job cannot be changed, so each sync needs a new one.
+object Job chatbot-migrate | jq -e '.metadata.annotations | .["argocd.argoproj.io/hook"] == "Sync" and .["argocd.argoproj.io/hook-delete-policy"] == "BeforeHookCreation"' >/dev/null \
+  || fail "the migrations must be a new Job in each sync"
+# Names that kustomize does not check: from the ingress to the pod, the issuer, the pull secret.
+yq -o json -I0 . "$tmp/first.yaml" | jq -se '(map({key: .kind, value: .}) | from_entries) as $o
+  | ([.[] | select(.kind == "Secret").metadata.name]) as $secrets
+  | $o.Ingress.spec.rules[0].http.paths[0].backend.service as $to | $o.Deployment.spec.template as $pod
+  | $to.name == $o.Service.metadata.name and any($o.Service.spec.ports[]; .name == $to.port.name)
+  and ($o.Service.spec.selector | to_entries | all(.value == $pod.metadata.labels[.key]))
+  and any($pod.spec.containers[0].ports[]; .name == $o.Service.spec.ports[0].targetPort)
+  and $o.Ingress.metadata.annotations["cert-manager.io/issuer"] == $o.Issuer.metadata.name
+  and ([$pod, $o.Job.spec.template] | all(.spec.imagePullSecrets[0].name | IN($secrets[])))' >/dev/null || fail "a name in the manifests points at nothing"
+# The node must be able to decrypt the file: the repository's own rule for this path.
+yq -o json . "$ROOT/.sops.yaml" | jq -e --arg f "$APP/secrets.enc.yaml" --arg node "$(sed -n 's/^ *- &scaleway \(age1[0-9a-z]*\).*/\1/p' "$ROOT/.sops.yaml")" \
+  'first(.creation_rules[] | select(.path_regex as $r | $f | test($r))) | [.. | strings] | index($node) and ($node | length > 0)' >/dev/null || fail ".sops.yaml does not seal $APP to the node"
+# Settings and secrets, then the migrations, then the rest; nothing may come later (kustomization.yaml).
+waves=$(yq -o json -I0 . "$tmp/first.yaml" | jq -r '"\(.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0") \(.kind)"' | sort -u)
+[ "$waves" = "$(printf '%s\n' '-1 Job' '-2 ConfigMap' '-2 Secret' '0 Deployment' '0 Ingress' '0 Issuer' '0 Service' | sort)" ] || fail "the order of a sync:"$'\n'"$waves"
+# The old server needs its settings until the new one is up.
+yq -o json -I0 . "$tmp/first.yaml" | jq -se '[.[] | select(.metadata.name | test("^chatbot-(env|settings|database-ca)-"))
+  | .metadata.annotations["argocd.argoproj.io/sync-options"] == "Prune=false"] | length == 3 and all' >/dev/null || fail "hashed settings and secrets must not be pruned"
+
+before=$(generated)
+seal "${good/claude-0001/claude-0002}"; sealed_ok "a second run"
+[ "$(generated)" = "$before" ] || fail "a second run must keep the generated secrets"
+[ "$(env_of CLAUDE_API_KEY)" = sk-ant-fixture-claude-0002 ] || fail "a second run must take the new key"
+build >"$tmp/second.yaml"
+[ "$(names "$tmp/first.yaml" | grep env)" != "$(names "$tmp/second.yaml" | grep env)" ] || fail "a new key must change the Secret's name"
+[ "$(names "$tmp/first.yaml" | grep -v env)" = "$(names "$tmp/second.yaml" | grep -v env)" ] || fail "nothing else may change its name"
+
+copy=$(cat "$sealed")
+kept() { # kept WANT_RC WHY
+  [ "$RC" -eq "$1" ] || fail "$2: expected exit $1, got $RC"$'\n'"$OUT"
+  [ "$(cat "$sealed")" = "$copy" ] || fail "$2: the previous sealed file was replaced"
+  [ ! -e "$sealed.new" ] || fail "$2: left a .new file"
+}
+seal "$good" FAKE_CLAUDE=401;                   kept 1 "a Claude key that is refused"
+seal "$good" FAKE_RESEND_BODY=invalid;          kept 1 "a Resend key that is refused"
+seal "$good" FAKE_RESEND=000 FAKE_RESEND_BODY=; kept 1 "Resend never answered"
+seal "$good" FAKE_GHCR=403;                     kept 1 "a token that cannot pull"
+seal "$good" FAKE_TF_DOWN=1;                    kept 1 "no terraform state"
+seal "$good" FAKE_CA=nonsense;                  kept 1 "a CA that is not PEM"
+seal "$good" FAKE_RESEND=200;                   sealed_ok "a Resend key with full access"
+copy=$(cat "$sealed")
+for bad in "" "$CLAUDE"$'\n' "$RESEND"$'\n'"$CLAUDE"$'\n'"$GITHUB"$'\n' "$CLAUDE"$'\n'"$RESEND"$'\n'"github_pat_x"$'\n' \
+  "$CLAUDE\""$'\n'"$RESEND"$'\n'"$GITHUB"$'\n'; do
+  seal "$bad"; kept 2 "malformed input"
+  [ ! -s "$tmp/argv" ] || fail "malformed input still made a request"
+done
+
+printf 'creation_rules:\n  - path_regex: nothing$\n    age: %s\n' "$pub" >"$repo/.sops.yaml"
+seal "$good"; kept 3 "a sops failure"
+
+echo garbage >"$sealed"; copy=garbage
+seal "$good"; kept 1 "a sealed file that cannot be read"
+
+# A clone that is behind must not make a second set of secrets: origin has the file, this clone does not
+# know it yet. Nor may one that cannot ask.
+fresh; seal "$good"; sealed_ok "a first run again"
+git clone -q "$tmp/origin.git" "$tmp/other" 2>/dev/null
+mkdir -p "$tmp/other/$APP"; mv "$sealed" "$tmp/other/$APP/"
+(cd "$tmp/other" && git add . && git -c user.name=t -c user.email=t@t commit -qm sealed && git push -q origin HEAD:elsewhere)
+refused() { [ "$RC" -eq 1 ] && [ ! -e "$sealed" ] || fail "$1: exit $RC"$'\n'"$OUT"; }
+seal "$good"; refused "a first run although origin has the secrets"
+fresh; git -C "$repo" remote set-url origin "$tmp/nowhere"
+seal "$good"; refused "a first run that cannot ask origin"
+
+fresh; seal "$good"; sealed_ok "a first run again"
+git -C "$repo" add "$APP/secrets.enc.yaml"; git -C "$repo" -c user.name=t -c user.email=t@t commit -qm sealed; git -C "$repo" push -q origin main:elsewhere
+git -C "$repo" checkout -q --orphan old; rm -rf "$sealed"; git -C "$repo" branch -q -D main
+seal "$good"; refused "a first run although the secrets are in git"
+git -C "$repo" remote set-url origin "$tmp/nowhere"
+seal "$good"; refused "a first run with the secrets in git that cannot ask origin"
+
+fresh; seal "$good"; sealed_ok "a first run again"
+sops -d --output-type json "$sealed" | jq 'del(.items[0].stringData.APP_ENCRYPTION_KEY)' \
+  | (cd "$repo" && sops --encrypt --input-type json --output-type yaml --filename-override "$APP/secrets.enc.yaml" /dev/stdin) >"$tmp/partial"
+cp "$tmp/partial" "$sealed"; copy=$(cat "$sealed")
+seal "$good"; kept 1 "a sealed file without the encryption key"
+printf 'PASS: seal scaleway chatbot contract (%s runs)\n' "$runs"

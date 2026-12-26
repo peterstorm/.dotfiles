@@ -1,0 +1,63 @@
+# The chatbot (repo peterstorm/chatbot, docs/runbooks/deploy.md): the API, the widget's backend and the
+# admin panel at /admin, on one hostname. PostgreSQL is Scaleway's managed instance, Redis the app
+# beside this one.
+#
+# One sync goes in waves, and Argo CD stops at the first that fails:
+#   -2  settings and secrets
+#   -1  the migrations (migrate-job.yaml)
+#    0  the server and everything else; the old pod leaves only when the new one is ready
+# Nothing comes after the server: a later wave would wait for it, and while a sync waits for a server that
+# cannot start, Argo CD does not pick up the push that fixes it.
+# The settings, keys and database CA carry a hash of their content in their names, so a change to one rolls
+# the server. The GitHub token does not: it is only used to pull an image. The hashed ones are never pruned
+# (Prune=false): Argo CD would delete the old ones before the new server is up, and the old server could
+# not start again without them. README, "Changing it later", says how to clear them out.
+#
+# secrets.enc.yaml is written by scripts/seal-scaleway-chatbot.sh after `terraform apply`. Until it
+# exists this app cannot be built and Argo CD deploys nothing of it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - migrate-job.yaml
+  - deployment.yaml
+  - service.yaml
+  - issuer.yaml
+  - ingress.yaml
+generators:
+  - secret-generator.yaml
+configMapGenerator:
+  - name: chatbot-settings
+    envs:
+      - settings.env
+    options:
+      annotations:
+        argocd.argoproj.io/sync-wave: "-2"
+        argocd.argoproj.io/sync-options: Prune=false
+        argocd.argoproj.io/compare-options: IgnoreExtraneous
+# The sealed secrets hold data only; the same rules as for the settings above.
+patches:
+  - target:
+      kind: Secret
+    patch: |-
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: all
+        annotations:
+          argocd.argoproj.io/sync-wave: "-2"
+  - target:
+      kind: Secret
+      name: chatbot-.*
+    patch: |-
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: hashed
+        annotations:
+          argocd.argoproj.io/sync-options: Prune=false
+          argocd.argoproj.io/compare-options: IgnoreExtraneous
+images:
+  # The digest that scripts/image-smoke.sh in peterstorm/chatbot passed on. The server and the migrations
+  # use the same one. A digest of zeros means that none has been published.
+  - name: ghcr.io/peterstorm/chatbot
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000

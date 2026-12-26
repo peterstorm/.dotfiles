@@ -9,7 +9,8 @@ excluding VAT at 2026-12 list prices (instance €31.27, database €12.38, IPv4
 |-------|-------|------------|
 | Instance `scaleway` (DEV1-L, 4 vCPU / 8 GB x86_64, 40 GB block volume) | `nl-ams-1` | `server.tf` |
 | NixOS, k3s (`roles/k3s`), Cilium and Argo CD (k3s-deployed charts) | the instance | `machines/scaleway`, flake `.#scaleway` |
-| Apps: Redis (AOF, `noeviction`, chatbot namespace only), later the chatbot | the cluster | `k8s/argocd-scaleway/*` |
+| Public traffic: Cilium's ingress on ports 80 and 443 of the node, certificates by cert-manager (Let's Encrypt) | the cluster | `machines/scaleway/k3s.nix` |
+| Apps: the chatbot (server, migrations, ingress) and Redis (AOF, `noeviction`, chatbot namespace only) | the cluster | `k8s/argocd-scaleway/*` |
 | Managed PostgreSQL 16 (DB-DEV-S, encrypted, daily snapshots kept 14 days in the same region) | `nl-ams`, private network only | `database.tf` |
 | Off-region copy: a nightly `pg_dump`, encrypted to the operators, kept 14 to 28 days | `fr-par` bucket | `backup.tf`, `machines/scaleway/backup.nix`, `backup.json` |
 | Private network `172.16.32.0/24`, node at `172.16.32.10` (reserved); flexible IP; security group (22, 80, 443, ICMP) | `nl-ams` | `network.tf`, `machines/scaleway/network.json` |
@@ -27,8 +28,8 @@ node's address are chosen up front in `machines/scaleway/network.json`, which bo
 ### The firewall
 
 NixOS's firewall is off: it breaks Cilium's datapath (`roles/k3s`, as on the homelab). Scaleway's
-security group is the only filter, open on 22, 80 and 443. The k3s API (6443), the kubelet and
-Hubble are therefore unreachable from outside; reach the API through ssh.
+security group is the only filter, open on 22, 80 and 443. The k3s API (6443) and the
+kubelet are therefore unreachable from outside; reach the API through ssh.
 
 ### Who can log in
 
@@ -61,8 +62,8 @@ every week; this prints the last upload, which should be from last night:
 ssh peterstorm@<ip> journalctl -u pg-offsite-backup --grep uploaded -n 1 -o short-iso
 ```
 
-Restore into a **new, empty database** with the rights and the extension of a first setup (the chatbot
-runbook, "What the container needs"), never over the old one. Then repeat every erasure completed since
+Restore into a **new, empty database** with the rights and the extension of a first setup ("The
+chatbot" below, step 2), never over the old one. Then repeat every erasure completed since
 the dump, because it brings erased people back: `docs/runbooks/deploy.md` in `peterstorm/chatbot`,
 "Rollback", lists them. On a machine with an operator's age key and a bucket key that can read (the
 Terraform key can), download the dump and reach the database through an ssh tunnel to the node:
@@ -77,9 +78,10 @@ pg_restore --exit-on-error --no-owner --no-acl --no-comments \
 `--no-comments`, because `chatbot` may not comment on an extension that `admin` created. `chatbot.dump` is
 everyone's data in plaintext: keep it out of this public repository's checkout, and delete it afterwards.
 
-Then move to the new database. Two places name it: the chatbot's `DATABASE_URL`, and `PGDATABASE` in
-`machines/scaleway/backup.nix`. Change both (their contract tests name it too), seal again and rebuild the
-node. Forget the second and the nightly job goes on dumping the old database, and reports success.
+Then move to the new database. Two places name it: `DATABASE_URL` in `scripts/seal-scaleway-chatbot.sh`,
+and `PGDATABASE` in `machines/scaleway/backup.nix`. Change both (their contract tests name it too), seal
+again, get it on `main` and rebuild the node. Forget the second and the nightly job goes on dumping the old
+database, and reports success.
 
 `tests/scaleway-backup-check.nix` (`nix build .#checks.x86_64-linux.scaleway-backup`) runs the dump
 against a real PostgreSQL and S3 server and restores it.
@@ -127,6 +129,29 @@ unset A S
 git add secrets/hosts/scaleway/backup.yaml && git commit
 ```
 
+### The chatbot's secrets
+
+One sealed file, `k8s/argocd-scaleway/chatbot/secrets.enc.yaml`, holds the API keys, the database URL
+and CA, the token that pulls the image, and four secrets the script generates itself. Run it after
+`terraform apply` and after the image is published, because it tries each key first:
+
+- **Claude API key**;
+- **Resend API key** with sending access only;
+- **GitHub token**, a classic one with `read:packages` and nothing else (ghcr.io takes no other kind).
+
+```zsh
+read -rs 'C?Claude API key: ' && echo && read -rs 'R?Resend API key: ' && echo \
+  && read -rs 'G?GitHub token (classic, read:packages only): ' && echo \
+  && printf '%s\n%s\n%s\n' "$C" "$R" "$G" | scripts/seal-scaleway-chatbot.sh
+unset C R G
+```
+
+Run it again to change a key; the server rolls when the file is on `main` (a new GitHub token rolls
+nothing). It keeps the four generated secrets. It refuses when it cannot read them, and when git knows the
+file but the checkout lacks it: a new `APP_ENCRYPTION_KEY` would make the customers'
+stored API keys unreadable. The database dumps do not contain them either, so **this file in git is their
+only copy**. Pinned by `tests/seal-scaleway-chatbot-contract.sh`, which also builds the manifests.
+
 ## Bring it up
 
 Terraform 1.11+ (write-only attributes). State is local and untracked, like the homelab stack's.
@@ -158,7 +183,7 @@ reinstall, replace the server, which keeps the old disk (and its bill) until you
 
 On first boot k3s installs Cilium (as a bootstrap chart, on the host network: there is no pod
 network before it), then Argo CD, then the root ApplicationSet, which deploys every directory of
-`k8s/argocd-scaleway` from `main` on GitHub. The apps appear once this branch is merged. The
+`k8s/argocd-scaleway` from `main` on GitHub. Only what is on `main` is deployed. The
 first sync can take three minutes: the ApplicationSet controller tries before the repo server is up,
 then waits that long to retry.
 
@@ -192,6 +217,44 @@ ssh -L 8080:localhost:8080 peterstorm@<ip> kubectl -n argocd port-forward svc/ar
 ssh peterstorm@<ip> kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
 ```
 
+### The chatbot
+
+Before this, Argo CD shows `chatbot` with a comparison error and deploys nothing of it.
+
+1. **Publish the image** and note its digest: `docs/runbooks/deploy.md` in `peterstorm/chatbot`, step 3.
+   Build it from that repo's `main` as of 2026-12-26 or later: the settings here need #144 to #147 (without
+   #146 the server ignores the limit per visitor).
+2. **Give the database user its rights.** `ALL` on a database does not include creating tables. Through the
+   ssh tunnel, as `chatbot`: `SELECT has_schema_privilege('public', 'CREATE')`. If that is false, as
+   `admin` on the `chatbot` database: `GRANT USAGE, CREATE ON SCHEMA public TO chatbot`. If `chatbot`
+   may not create the extension `pg_trgm`, the migrations stop at 030: `CREATE EXTENSION pg_trgm` as `admin`.
+3. **Point DNS at the node:** an `A` record for the hostname to `terraform output server_ip`,
+   **not proxied**. Without it no certificate is issued. The hostname is in `settings.env` and in
+   `ingress.yaml`; `tests/seal-scaleway-chatbot-contract.sh` holds them equal.
+4. **Read `k8s/argocd-scaleway/chatbot/settings.env`**: the hostname, the sender, the sites that may show a
+   widget, the model and the daily spending limits. Set a monthly spend limit in the Claude Console too.
+5. **Seal the secrets** (above), set the digest in `kustomization.yaml`, commit both and get them on `main`.
+
+```zsh
+kubectl -n argocd get applications                       # chatbot: Synced, Healthy
+kubectl -n chatbot get pods,certificate                  # migrate Completed, server 1/1, certificate True
+kubectl -n chatbot logs job/chatbot-migrate --tail 20
+curl -i https://<hostname>/health                        # 200
+```
+
+Then the runbook's "Verify". A later release is a new digest, and its own checklist is that runbook.
+
+What a failure looks like, each tried in a local VM of this node on 2026-12-25:
+
+| What fails | What happens |
+|---|---|
+| A migration | The old server keeps answering. The migrations before the failed one stay applied, and unless one of them extended the list of audit events (the runbook's "Rollback"), the old server can restart. Argo CD retries five times, each time with the newest commit |
+| A setting or key the server refuses | The new pod restarts with the reason in its log, the old one keeps answering |
+| The node reboots | The site is back after about two and a half minutes. The server restarts a few times until Redis answers |
+
+After five failed retries Argo CD waits for the next commit; an empty one will do
+(`git commit --allow-empty`).
+
 ## Changing it later
 
 The OS is the flake, not Terraform: `image` and `cloud_init` are ignored after creation.
@@ -201,18 +264,27 @@ nixos-rebuild switch --flake .#scaleway \
   --target-host peterstorm@<ip> --build-host peterstorm@<ip> --use-remote-sudo
 ```
 
-Cilium and Argo CD versions are in `machines/scaleway/k3s.nix` (chart version + hash), kept in step
-with the homelab's `k8s/terraform-homelab/helm-cilium` and `argocd`. Apps change through git.
+Cilium, cert-manager and Argo CD versions are in `machines/scaleway/k3s.nix` (chart version + hash), kept in step
+with the homelab's `k8s/terraform-homelab/helm-cilium`, `helm-cert-manager` and `argocd`. Apps change through git.
+`tests/scaleway-cluster-contract.sh` compares the versions, and pins what the ingress depends on.
 
-The database's address and CA are sealed for the nightly dump. After a change to either, run
-`scripts/seal-scaleway-backup.sh` again, commit, and rebuild the
-node.
+Every change to the chatbot's settings or keys leaves the previous ones in the cluster, so that the old
+server can restart until the new one is up. Now and then, once the new one runs, delete those that
+nothing names any more:
+
+```zsh
+kubectl -n chatbot get deploy chatbot -o yaml | grep -oE 'chatbot-(env|settings|database-ca)-[a-z0-9]+' | sort -u   # keep
+kubectl -n chatbot get secrets,configmaps -o name | grep -E 'chatbot-(env|settings|database-ca)-'                  # all
+```
+
+The database's address and CA are sealed twice, for the chatbot and for the nightly dump. After a change to
+either, run both `scripts/seal-scaleway-chatbot.sh` and `scripts/seal-scaleway-backup.sh` again, get the
+files on `main` and rebuild the node.
 
 The root volume has `delete_on_termination = false`: destroying the server keeps the disk, so
 Redis's volume survives a mistaken `terraform destroy`; delete the volume by hand when you mean it.
 
 ## Not here yet
 
-- The chatbot itself: its image, `k8s/argocd-scaleway/chatbot` (Deployment, its ksops secrets:
-  the database password from `postgres.yaml`, `SESSION_SECRET`, ...), and getting traffic in: TLS
-  on 80/443 (Cilium ingress or Gateway with cert-manager) and DNS.
+- The chatbot's image: `kustomization.yaml` names a digest of zeros until the first one is published.
+- The DNS record, made by hand.
