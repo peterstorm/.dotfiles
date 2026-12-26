@@ -77,5 +77,8 @@ In Pi, `/switch nano` ↔ `/switch nano-warmind` (or toggle from a Nano session)
 | Nano, one GPU | 217 | 493 | 951 | 1,506 |
 | `duo` v4.0, both GPUs (2026-12-25) | 207 | 452 | 667 | – |
 
+**Task bench (2026-12-26):** 47 of 48 attempts passed, against 48 of 48 for `glimmer`, which took 0.3–0.4×
+the time ([Glimmer runbook](muse-glimmer-duo-flare-runbook-2026-12-26.md)).
+
 Not measured: a task bench against `deepseek` or `duo`, decode at long context, and Nano with ComfyUI
 rendering on GPU 1.

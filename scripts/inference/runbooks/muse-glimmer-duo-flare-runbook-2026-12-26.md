@@ -45,3 +45,50 @@ Reasoning: `reasoning_effort` low, medium, high or xhigh (the default, and Pi's)
     scripts/inference/meta/muse-glimmer-duo/run-muse-glimmer-duo.sh --preflight
     scripts/inference/switch-primary.sh glimmer          # from another primary: the full transaction
     scripts/inference/switch-primary.sh glimmer-warmind  # while Glimmer serves: a no-op on desktop
+
+## Against Nano: the paired task bench (2026-12-26)
+
+`benchmarks/paired-task-bench`, both sets (8 easy and 8 hard tasks), 3 attempts each, one GPU, 8 tasks at a
+time for both, each model at its vendor's sampling and highest reasoning level: Nano `max`, temperature 1,
+top-p 1, min-p 0.005; Glimmer `xhigh`, temperature 1, top-p 0.95, top-k 64. Stock on both.
+
+| | Nano | Glimmer | Glimmer / Nano (95 % CI) |
+|---|---|---|---|
+| hard set, passed | 23/24 | 24/24 | |
+| hard set, mean wall time | 946 s | 318 s | 0.39× (0.29–0.62) |
+| hard set, mean completion tokens | 106,454 | 39,389 | 0.43× (0.31–0.69) |
+| easy set, passed | 24/24 | 24/24 | |
+| easy set, mean wall time | 281 s | 87 s | 0.31× (0.26–0.36) |
+| easy set, mean completion tokens | 34,515 | 12,701 | 0.37× (0.30–0.44) |
+| the whole arm | 84 min | 23 min | |
+
+**Glimmer is the better one-card coding model here because it is quicker, not because it passes more**: one
+attempt's difference in 48 decides nothing. It gets there by writing fewer tokens; its decode is slower than
+Nano's (below). Nano was faster on one task, `ledger-reconcile` (104 s against 184 s). Nano's miss was one
+hidden test of 121 in `rrule-expand`. The bench does not separate the two at the top: both nearly saturate
+the hard set. Runs, transcripts and reports: desktop, `/models/nvme2/bench/nano-vs-glimmer/`.
+
+## Verify
+
+- **Package (2026-12-26):** all 60 files hashed against `package.manifest`. Receipt
+  `~/.local/state/ds41/glimmer-duo-package.txt`.
+- **Boot (2026-12-26):** 17 s from `switch-primary.sh glimmer` (`nano` serving) to promoted; 21.56 GiB
+  loaded, 11,583,488 KV tokens at 16 slots, 1,225 shared snapshot slots. GPU 1 stayed at 2 MiB.
+- **Steering**, whole answers at temperature 0, one request at a time, four prompts: an explicit 0.0 through
+  the proxy = stock, and WARMIND differs from stock, on all four. No parameter = 0.0 and the proxy = 1.0 when
+  sent together. Compare requests sent the same way only: stock in a batch of four differs from stock alone.
+- **Reasoning effort** is honoured: on one puzzle low / medium / high reasoned for 625 / 1,906 / 4,468
+  characters. `xhigh` gave 2,742 and no field 3,072, so on an easy question the top levels do not order.
+- **Tool calls:** the defects reported for this model on Hugging Face (2026-12-23: call ids reused across
+  turns, tools without arguments crashing) do not appear on this server: 12 sessions of 5 calls, half WARMIND,
+  no id used twice, every argument-less call `{}`.
+- **Vision** works on both models.
+- **Speed**, the DUO runbook's probe (1,200-token essays, half of them WARMIND, prefill included):
+
+| aggregate tok/s | C=1 | C=4 | C=8 | C=16 |
+|---|---|---|---|---|
+| Glimmer | 179 | 532 | 824 | 1,193 |
+| Nano | 217 | 493 | 951 | 1,506 |
+
+Not measured: WARMIND Glimmer on the task bench, Glimmer against `deepseek` or `duo`, decode at long context,
+and Glimmer with ComfyUI rendering on GPU 1.
