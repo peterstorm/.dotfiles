@@ -42,6 +42,7 @@ same_duo() { is_duo "$1" && [ "$(duo_of "$1")" = "$(duo_of "$2")" ]; }
 # 1017 and came back on 2026-12-17 as WARMIND-1214, so it is a primary again. The exhaustive loops below keep proving the retired stay retired.
 RETIRED=(glm uncensored glm-native uncensored-native cyber-native trellis)
 # The retired 1017 containers stay catalog profiles (their launchers remain): never primaries.
+# shellcheck disable=SC2034 # read in a check, through eval
 RETIRED_1017_CONTAINERS=(ds41-1017-native ds41-flash-trellismx-tp2)
 REQUESTS=("${PRIMARIES[@]}" "${RETIRED[@]}" toggle bogus "")
 ACTIVES=("${PRIMARIES[@]}" "${RETIRED[@]}" none multiple other:qwen38-27b-bf16 weird "")
@@ -208,6 +209,7 @@ check "report refuses an unknown primary" '! report qwen >/dev/null 2>&1'
 check "report refuses a retired primary" '! report trellis >/dev/null 2>&1'
 
 # Every primary serves an id of its own, and a stranger has none.
+# shellcheck disable=SC2034 # read in the checks, through eval
 served_ids="$(for primary in "${PRIMARIES[@]}"; do served_of_primary "$primary"; done)"
 check "each primary serves its own id" '[ "$(sort -u <<<"$served_ids" | grep -c .)" = "${#PRIMARIES[@]}" ]'
 check "an unknown primary serves nothing" '[ -z "$(served_of_primary qwen)" ]'
