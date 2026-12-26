@@ -61,6 +61,28 @@ describe("what the user sees", () => {
 		);
 	});
 
+	it("says which kind of subagent gets which backend, whatever order they are listed in", () => {
+		const shown = (list: readonly string[], logins: Readonly<Record<string, boolean>> = {}) => {
+			const seen = backendsView({
+				policy: policyWith(list, { claude: { model: "claude/opus" }, gemini: { model: "agy/helium" } }), policyDigest: "d", parent: parentBinding({ provider: "openai-codex", id: "gpt" }, "high"),
+				served: UP, cliRefusals: { agy: null, claude: null }, backends: { logins: { "openai-codex": true, claude: true, agy: true, ...logins }, outages: {}, session: NO_SESSION_BACKENDS },
+			});
+			return [backendsReport(seen).split("\n")[0], backendsStatusLine(seen)];
+		};
+		expect(shown(["parent", "claude", "gemini"])).toEqual(["Subagents use parent.", undefined]);
+		expect(shown(["gemini", "claude", "parent"])).toEqual([
+			"Subagents that only read and implementers in a worktree of their own use gemini; the others use parent.",
+			"subagents: gemini to read or implement, parent for the rest",
+		]);
+		expect(shown(["claude", "gemini", "parent"])).toEqual([
+			"Subagents that only read and implementers in a worktree of their own use claude; the others use parent.",
+			"subagents: claude to read or implement, parent for the rest",
+		]);
+		expect(shown(["gemini", "claude"])[0]).toBe("Subagents that only read and implementers in a worktree of their own use gemini; the others are refused.");
+		expect(shown(["parent", "gemini"], { "openai-codex": false, agy: false })).toEqual(["No backend is available: subagents are refused.", expect.stringContaining("subagents: no backend (parent: ")]);
+		expect(shown(["claude", "parent"], { "openai-codex": false })[1]).toBe("subagents: claude to read or implement, no backend for the rest");
+	});
+
 	it("explains a policy without a list", () => {
 		expect(backendsReport(backendsView({ policy: policyWith(undefined), policyDigest: "d" }))).toStartWith("No firstAvailable list");
 	});
@@ -85,9 +107,9 @@ describe("viewChanges", () => {
 	it("does not announce a CLI backend that was never set up here, but does one that went down", () => {
 		const listed = policyWith(["local", "claude"], { claude: { model: "claude/opus" } });
 		const seen = (signedIn: boolean, over: Partial<SubagentRoutingSnapshot> = {}, outages: BackendObservation["outages"] = {}) =>
-			backendsView({ policy: listed, policyDigest: "d", parent: parentBinding({ provider: "openai-codex", id: "gpt" }, "high"), served: UP, cliRefusal: null, backends: { logins: { claude: signedIn }, outages, session: NO_SESSION_BACKENDS }, ...over });
+			backendsView({ policy: listed, policyDigest: "d", parent: parentBinding({ provider: "openai-codex", id: "gpt" }, "high"), served: UP, cliRefusals: { agy: null, claude: null }, backends: { logins: { claude: signedIn }, outages, session: NO_SESSION_BACKENDS }, ...over });
 		expect(viewChanges(undefined, seen(false))).toBeUndefined();
-		expect(viewChanges(undefined, seen(true, { cliRefusal: undefined }))).toBeUndefined();
+		expect(viewChanges(undefined, seen(true, { cliRefusals: undefined }))).toBeUndefined();
 		expect(backendsReport(seen(false))).toContain("✗ claude  claude is not installed or not signed in");
 		const out = seen(true, {}, { claude: { reason: "login refused", until: Date.now() + 60_000 } });
 		expect(viewChanges(undefined, out)?.text).toStartWith("Backend claude is unavailable: login refused, back ");

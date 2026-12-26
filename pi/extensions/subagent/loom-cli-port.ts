@@ -1,8 +1,10 @@
 /**
  * The launcher's side of Loom's CLI worker port: `agy` and `claude`, each run as a whole program that
- * does one read-only task. Loom owns everything about them (who may use them, whether they are signed
- * in, how they are run) and answers with the port itself; its side is `pi/cli-worker-port.ts` there.
+ * does one task: it only reads, or it implements in an attempt's own worktree. Loom owns everything
+ * about them (who may use them, whether they are signed in, how they are run) and answers with the port
+ * itself; its side is `pi/cli-worker-port.ts` there.
  */
+import type { Message } from "@earendil-works/pi-ai";
 import type { BackendOutage, CliBackend } from "../model-routing/policy.js";
 import type { SubagentLaunchEventBus } from "./loom-launch-port.js";
 
@@ -26,12 +28,14 @@ export type CliWorkerRequest = CliTask & Readonly<{
 
 export type CliWorkerResult = Readonly<{
 	backend: CliBackend;
-	/** Tells Loom that the answer is all the evidence there is: it never takes this for a Pi transcript. */
+	/** Tells Loom what the result proves: its answer alone, or the transcript in `messages`. */
 	evidence: string;
 	outcome: string;
 	exitCode: number;
 	stopReason: "stop" | "error" | "aborted";
 	answer: string | null;
+	/** Everything the program did, as a Pi child would have said it; null, or absent from an older Loom, when there is only the answer. */
+	messages?: readonly Message[] | null;
 	errorMessage: string | null;
 	usage: Readonly<{ input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; contextTokens: number; turns: number }>;
 	stderr: string;
@@ -43,8 +47,8 @@ export type CliWorkerResult = Readonly<{
 
 export type CliWorkerPort = Readonly<{
 	signedIn: (backend: CliBackend) => boolean;
-	/** Why no CLI backend can do this task, or null when they can. */
-	refusal: (task: CliTask) => string | null;
+	/** Why this backend cannot do the task in that folder, or null when it can. */
+	refusal: (task: CliTask, place: Readonly<{ backend: CliBackend; cwd: string }>) => string | null;
 	/** Always resolves; a failure is a result. */
 	run: (request: CliWorkerRequest) => Promise<CliWorkerResult>;
 }>;

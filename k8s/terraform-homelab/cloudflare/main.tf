@@ -62,6 +62,29 @@ resource "cloudflare_dns_record" "dotslash_dev_www" {
   ttl     = 1
 }
 
+# What other mail servers should do with mail that claims to be from dotslash.dev but is not.
+# p=none only asks for reports. Tighten to quarantine once DKIM is set up and the reports show
+# that our own mail passes.
+resource "cloudflare_dns_record" "dotslash_dev_dmarc" {
+  zone_id = var.cloudflare_dotslash_zone_id
+  name    = "_dmarc"
+  content = "\"v=DMARC1; p=none; rua=mailto:hello@dotslash.dev\""
+  type    = "TXT"
+  ttl     = 1
+}
+
+# http:// is answered with a redirect to https://, and TLS 1.0 and 1.1 are refused.
+resource "cloudflare_zone_setting" "dotslash_dev" {
+  for_each = {
+    always_use_https = "on"
+    min_tls_version  = "1.2"
+  }
+
+  zone_id    = var.cloudflare_dotslash_zone_id
+  setting_id = each.key
+  value      = each.value
+}
+
 # Services on Cilium ingress LB IP (LAN only, not proxied)
 locals {
   lan_services = [

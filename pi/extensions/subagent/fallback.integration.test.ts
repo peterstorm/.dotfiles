@@ -11,6 +11,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import subagentExtension, { type SubagentDetails } from "./index";
 import { LOOM_SUBAGENT_LAUNCH_CHANNEL } from "./loom-launch-port";
+import type { Message } from "@earendil-works/pi-ai";
 import { LOOM_CLI_WORKER_CHANNEL, type CliWorkerPort, type CliWorkerRequest, type CliWorkerResult } from "./loom-cli-port";
 
 const LOCAL = "desktop-vllm/glm";
@@ -359,6 +360,31 @@ describe("a CLI backend on a firstAvailable route", () => {
 		}
 	});
 
+	it("gives an implementer to the one backend that takes it in its worktree, and hands Loom its whole transcript", async () => {
+		const messages = [
+			{ role: "assistant", content: [{ type: "toolCall", id: "t1", name: "edit", arguments: { path: "/repo/a.ts" } }] },
+			{ role: "toolResult", toolCallId: "t1", toolName: "edit", content: [{ type: "text", text: "ok" }], isError: false },
+			{ role: "assistant", content: [{ type: "text", text: "Implemented." }] },
+		] as unknown as Message[];
+		const { port, requests } = loom({ claude: { evidence: "claude-transcript", answer: "Implemented.", messages } });
+		const asked: unknown[] = [];
+		const pi = host({ ...port, refusal: ({ agent }, place) => {
+			asked.push([agent, place]);
+			return place.backend === "claude" && place.cwd === join(root, "attempt") ? null : `${agent} writes code`;
+		} });
+		mkdirSync(join(root, "attempt"));
+		await pi.backends("use gemini");
+		const result = await pi.run({ agent: "fixture", task: "implement", cwd: "attempt" });
+		expect(asked).toEqual([["fixture", { backend: "agy", cwd: join(root, "attempt") }], ["fixture", { backend: "claude", cwd: join(root, "attempt") }]]);
+		expect(requests).toMatchObject([{ backend: "claude", cwd: join(root, "attempt") }]);
+		expect(result.details.results[0]).toMatchObject({ backend: "claude", evidence: "claude-transcript", messages, exitCode: 0 });
+		expect(result.content).toEqual([{ type: "text", text: "Implemented." }]);
+		expect(pi.rendered(result, true).match(/→ edit \/repo\/a\.ts/g)).toHaveLength(1);
+
+		const elsewhere = await pi.one({}, "fixture");
+		expect(elsewhere.stderr).toContain("claude: fixture writes code");
+	});
+
 	it("passes them over for a subagent that does more than read", async () => {
 		const { port, requests } = loom();
 		const result = await host(port).one();
@@ -465,16 +491,16 @@ describe("a CLI backend on a firstAvailable route", () => {
 		logins = { "openai-codex": true };
 		const pi = host(loom({}, ["agy"]).port);
 		const [heading, claude, local, ...rest] = (await pi.backends("use claude"))?.split("\n") ?? [];
-		expect(heading).toBe("Subagents that only read use claude; the others use parent.");
-		expect(claude).toBe("● claude  claude/claude-opus-5-6:high  only for subagents that just read");
+		expect(heading).toBe("Subagents that only read and implementers in a worktree of their own use claude; the others use parent.");
+		expect(claude).toBe("● claude  claude/claude-opus-5-6:high  only for subagents that only read and implementers in a worktree of their own");
 		expect(local).toStartWith("✗ local ");
-		expect(rest).toEqual([`○ parent  ${PARENT}:high`, "✗ gemini  agy is not installed or not signed in", "Changed for this session; /backends reset undoes it."]);
-		expect(pi.status()).toBe("subagents: claude to read, parent for the rest");
+		expect(rest).toEqual([`● parent  ${PARENT}:high`, "✗ gemini  agy is not installed or not signed in", "Changed for this session; /backends reset undoes it."]);
+		expect(pi.status()).toBe("subagents: claude to read or implement, parent for the rest");
 		await pi.backends("off parent");
 		await pi.backends("off claude");
 		expect(pi.status()).toStartWith("subagents: no backend (local: ");
 		await pi.backends("on claude");
-		expect(pi.status()).toStartWith("subagents: claude to read, no backend for the rest (local: ");
+		expect(pi.status()).toStartWith("subagents: claude to read or implement, no backend for the rest (local: ");
 	});
 
 	it("needs Loom in the session, whatever is signed in", async () => {

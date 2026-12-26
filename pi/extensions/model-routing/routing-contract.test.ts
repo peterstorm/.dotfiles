@@ -6,10 +6,12 @@
 import { describe, expect, it } from "bun:test";
 import contract from "./routing-contract.json";
 import {
+	cliRefusalsBy,
 	parseModelReference,
 	parseModelRoutingPolicy,
 	resolveModelRoute,
 	type BackendOutage,
+	type CliRefusals,
 	type ModelReference,
 	type ModelRoutingPolicy,
 	type ServedModels,
@@ -45,7 +47,7 @@ describe("the routing contract shared with Loom", () => {
 	const policy = policyOf(contract.policy);
 
 	it.each(contract.cases)("$name", ({ parent, agent, profile, route }) => {
-		const routed = resolveModelRoute(policy, { ...request(parent, agent, profile), cliRefusal: null, served: servedModels(contract.served) }, "contract");
+		const routed = resolveModelRoute(policy, { ...request(parent, agent, profile), cliRefusals: cliRefusalsBy(() => null), served: servedModels(contract.served) }, "contract");
 		if (!routed.ok) throw new Error(JSON.stringify(routed.error));
 		const model = routed.value.effective?.model;
 		expect(`${model?.provider}/${model?.id}`).toBe(route);
@@ -57,7 +59,8 @@ describe("the routing contract shared with Loom", () => {
 		it.each(contract.fallback.cases)("$name", ({ parent, agent, profile, cliRefusal, served, logins, outages, session, route, skipped }) => {
 			const routed = resolveModelRoute(fallback, {
 				...request(parent, agent, profile),
-				cliRefusal,
+				// Loom routes only the work it issues, which either program can do or neither.
+				cliRefusals: cliRefusalsBy(() => cliRefusal),
 				served: servedModels(served),
 				backends: { logins: present<boolean>(logins), outages: present<BackendOutage>(outages), session },
 			}, "contract");
@@ -66,6 +69,19 @@ describe("the routing contract shared with Loom", () => {
 				? { route: `${model?.provider}/${model?.id}` }
 				: { skipped: routed.error.kind === "no-backend-available" ? routed.error.skipped.map(({ entry }) => entry) : routed.error.kind },
 			).toEqual(route === undefined ? { skipped } : { route });
+		});
+
+		it("passes over only the CLI backend that cannot do the work", () => {
+			const chosen = (cliRefusals: CliRefusals) => {
+				const routed = resolveModelRoute(fallback, {
+					...request("openai-codex/gpt", "security-verifier-agent", "refutation"), cliRefusals, served: servedModels({ "desktop-vllm": "served-now" }),
+					backends: { logins: { "openai-codex": true, claude: true, agy: true }, outages: {}, session: { first: null, off: [] } },
+				}, "contract");
+				return routed.ok ? routed.value.effective?.model.provider : routed.error.kind;
+			};
+			expect(chosen({ agy: null, claude: null })).toBe("claude");
+			expect(chosen({ agy: null, claude: "it writes" })).toBe("agy");
+			expect(chosen({ agy: "it writes", claude: null })).toBe("claude");
 		});
 
 		it.each(contract.invalidTargets)("refuses $name", ({ targets }) => {

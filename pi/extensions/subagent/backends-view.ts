@@ -10,23 +10,27 @@ import {
 	NO_SESSION_BACKENDS,
 	sessionBackendEntries,
 	type BackendStatus,
+	type ModelReference,
 	type ModelRoutingPolicy,
 	type Result,
 	type SessionBackends,
 } from "../model-routing/policy.js";
 import type { SubagentRoutingSnapshot } from "./model-routing.js";
 
-/** Whether only subagents that do nothing but read can use this backend. */
-const isReadOnly = (status: BackendStatus): boolean => status.kind === "available" && isCliBackend(status.binding.model.provider);
+/** The kinds of subagent, as far as backends tell them apart: what a CLI backend can take, and the rest. */
+const WORK = ["cli", "other"] as const;
+type Work = (typeof WORK)[number];
+const NAMES: Readonly<Record<Work, string>> = Object.freeze({
+	cli: "subagents that only read and implementers in a worktree of their own",
+	other: "the others",
+});
 
-/**
- * Every backend this session's subagents can use, in the order tried, and which one they get now:
- * `current` when they only read, `others` when they do more, which a CLI backend cannot.
- */
+const workOf = ({ provider }: ModelReference): readonly Work[] => (isCliBackend(provider) ? ["cli"] : WORK);
+
+/** Every backend this session's subagents can use, in the order tried, and the one each kind of subagent gets now. */
 export type BackendsView = Readonly<{
 	statuses: readonly BackendStatus[];
-	current: string | undefined;
-	others: string | undefined;
+	used: Readonly<Record<Work, string | undefined>>;
 	session: SessionBackends;
 }>;
 
@@ -37,37 +41,39 @@ export function backendsView(snapshot: SubagentRoutingSnapshot): BackendsView {
 		...statuses.filter(({ entry }) => entry === session.first),
 		...statuses.filter(({ entry }) => entry !== session.first),
 	];
+	const firstFor = (work: Work): string | undefined =>
+		ordered.find((status) => status.kind === "available" && workOf(status.binding.model).includes(work))?.entry;
 	return Object.freeze({
 		statuses: Object.freeze(ordered),
-		current: ordered.find(({ kind }) => kind === "available")?.entry,
-		others: ordered.find((status) => status.kind === "available" && !isReadOnly(status))?.entry,
+		used: Object.freeze({ cli: firstFor("cli"), other: firstFor("other") }),
 		session,
 	});
 }
 
 /** Which backend subagents get, in a sentence. */
-function usageLine({ current, others }: BackendsView): string {
-	if (current === undefined) return "No backend is available: subagents are refused.";
-	if (current === others) return `Subagents use ${current}.`;
-	return `Subagents that only read use ${current}; the others ${others === undefined ? "are refused" : `use ${others}`}.`;
+function usageLine({ used }: BackendsView): string {
+	if (used.cli === used.other) return used.other === undefined ? "No backend is available: subagents are refused." : `Subagents use ${used.other}.`;
+	const line = WORK.map((work) => `${NAMES[work]} ${used[work] === undefined ? "are refused" : `use ${used[work]}`}`).join("; ");
+	return `${line.charAt(0).toUpperCase()}${line.slice(1)}.`;
 }
 
 /** The footer text: nothing while every subagent gets the first backend. */
-export function backendsStatusLine({ statuses, current, others }: BackendsView): string | undefined {
+export function backendsStatusLine({ statuses, used }: BackendsView): string | undefined {
 	const [first] = statuses;
-	if (first === undefined || (first.entry === current && current === others)) return undefined;
-	const used = current === others ? (current ?? "no backend") : `${current} to read, ${others ?? "no backend"} for the rest`;
-	return `subagents: ${used}${first.kind === "available" ? "" : ` (${first.entry}: ${first.reason})`}`;
+	if (first === undefined || (used.cli === used.other && used.other === first.entry)) return undefined;
+	const { cli = "no backend", other = "no backend" } = used;
+	return `subagents: ${cli === other ? other : `${cli} to read or implement, ${other} for the rest`}${first.kind === "available" ? "" : ` (${first.entry}: ${first.reason})`}`;
 }
 
 export function backendsReport(view: BackendsView): string {
-	const { statuses, current, session } = view;
+	const { statuses, used, session } = view;
 	if (statuses.length === 0) return "No firstAvailable list in model-routing.json applies to this session's model: subagents have one fixed route and no fallback.";
 	const width = Math.max(...statuses.map(({ entry }) => entry.length));
 	const rows = statuses.map((status) => {
 		const name = status.entry.padEnd(width);
 		if (status.kind === "unavailable") return `✗ ${name}  ${status.reason}`;
-		return `${status.entry === current ? "●" : "○"} ${name}  ${formatModelBinding(status.binding)}${isReadOnly(status) ? "  only for subagents that just read" : ""}`;
+		const limit = workOf(status.binding.model).includes("other") ? "" : `  only for ${NAMES.cli}`;
+		return `${Object.values(used).includes(status.entry) ? "●" : "○"} ${name}  ${formatModelBinding(status.binding)}${limit}`;
 	});
 	const chosen = session.first !== null || session.off.length > 0;
 	return [usageLine(view), ...rows, ...(chosen ? ["Changed for this session; /backends reset undoes it."] : [])].join("\n");
