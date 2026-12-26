@@ -85,6 +85,16 @@ resource "cloudflare_zone_setting" "dotslash_dev" {
   value      = each.value
 }
 
+# AI crawlers may read dotslash.dev: no blocking, and no Cloudflare text in front of the robots.txt
+# the site serves itself. The per-purpose settings (ai_training, ai_search, ai_user) are newer than
+# provider 5.16, so they were set to "disabled" (= allow) through the API on 2026-12-26. With
+# ai_training at "disallow", Cloudflare answered GPTBot and ClaudeBot with 403.
+resource "cloudflare_bot_management" "dotslash_dev" {
+  zone_id               = var.cloudflare_dotslash_zone_id
+  ai_bots_protection    = "disabled"
+  is_robots_txt_managed = false
+}
+
 # Services on Cilium ingress LB IP (LAN only, not proxied)
 locals {
   lan_services = [
