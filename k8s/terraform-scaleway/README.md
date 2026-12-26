@@ -74,7 +74,8 @@ pg_restore --exit-on-error --no-owner --no-acl --no-comments \
   -d "host=localhost port=5433 user=chatbot dbname=<the new database>" chatbot.dump
 ```
 
-`--no-comments`, because `chatbot` may not comment on an extension that `admin` created.
+`--no-comments`, because `chatbot` may not comment on an extension that `admin` created. `chatbot.dump` is
+everyone's data in plaintext: keep it out of this public repository's checkout, and delete it afterwards.
 
 `tests/scaleway-backup-check.nix` (`nix build .#checks.x86_64-linux.scaleway-backup`) runs the dump
 against a real PostgreSQL and S3 server and restores it.
