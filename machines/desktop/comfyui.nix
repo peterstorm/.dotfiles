@@ -4344,7 +4344,8 @@ in
   systemd.services.comfyui-qwen21 = {
     description = "Isolated ComfyUI 0.37 Qwen Image 2.1 research workstation";
     # Intentionally not boot-started. A two-card model owns both GPUs until an
-    # explicit workload cutover; Nano (nemochonk-*) keeps to GPU 0 and may stay. The old 0.34 service and its DB remain untouched.
+    # explicit workload cutover; Nano (nemochonk-*) keeps to GPU 0 and may stay.
+    # The old 0.34 service and its DB remain untouched.
     wants = [ "network-online.target" "nvidia-power-limit.service" ];
     after = [ "network-online.target" "nvidia-persistenced.service" "nvidia-power-limit.service" ];
     environment = {

@@ -60,8 +60,8 @@ TRELLISMX_GPUS="0"
 TRELLISMX_RUNTIME_ENV=(CUDA_DEVICE_ORDER=PCI_BUS_ID)
 # Nano has no Engram tables, so no table storage and no row cache.
 TRELLISMX_DEFAULT_TABLES="none"
-# All 16 captured slots serve: 6.91M KV tokens (the card's, and desktop's, at C=16) hold sixteen conversations at
-# Pi's 400K cap (6.4M). Speculation is the core's own setting; the card passes none.
+# All 16 captured slots serve: 6.91M KV tokens (the card's, and desktop's, at C=16) hold sixteen
+# conversations at Pi's 400K cap (6.4M). Speculation is the core's own setting; the card passes none.
 TRELLISMX_CORE_SLOTS=16
 TRELLISMX_DEFAULT_CONCURRENCY=16
 TRELLISMX_CARD_ARGS=(--kv-cache-limit memory)
