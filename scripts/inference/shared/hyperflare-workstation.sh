@@ -1,14 +1,13 @@
 # shellcheck shell=bash
 # The workstation gates the Flare run script (deepseek/ds41-trellismx/run-ds41-trellismx.sh)
-# passes before it reserves its GPUs. Source it; it defines functions only.
-
-# The card comfyui.service is pinned to (machines/desktop/comfyui.nix, CUDA_VISIBLE_DEVICES).
-HYPERFLARE_COMFYUI_GPU=1
+# passes before it reserves its GPUs. Source it; it defines functions only, comfyui-gpu.sh's among them.
+# shellcheck source=scripts/inference/shared/comfyui-gpu.sh
+source "$(dirname "${BASH_SOURCE[0]}")/comfyui-gpu.sh"
 
 # hyperflare_require_workstation SCRIPT_DIR GPUS: status 0 when desktop can host a
 # profile on GPUS (nvidia-smi indexes, comma-separated) now: the declarative GPU power
 # limit is pinned in machines/desktop/default.nix (found by walking up from SCRIPT_DIR),
-# comfyui.service is not holding one of them, the host has its two cards, and each of
+# no ComfyUI is holding one of them, the host has its two cards, and each of
 # GPUS is an idle RTX PRO 6000 Blackwell at that power limit. Otherwise status 1 with
 # the reason on stderr. A card outside GPUS may be busy: it is not this profile's.
 hyperflare_require_workstation() {
@@ -30,10 +29,7 @@ hyperflare_require_workstation() {
   declared_gpu_watts="$(sed -nE 's/^[[:space:]]*gpuPowerLimitWatts = ([0-9]+);$/\1/p' "$nix_gpu_config" | tail -1)"
   [[ -n "$declared_gpu_watts" ]] || { echo "error: gpuPowerLimitWatts is not pinned in $nix_gpu_config" >&2; return 1; }
 
-  if [ -n "${pending[$HYPERFLARE_COMFYUI_GPU]:-}" ] && systemctl is-active --quiet comfyui.service 2>/dev/null; then
-    echo "error: comfyui.service is active; stop it before reserving GPU $HYPERFLARE_COMFYUI_GPU" >&2
-    return 1
-  fi
+  inference_require_comfyui_off "$gpus" || return 1
   mapfile -t gpu_rows < <(nvidia-smi --query-gpu=index,name,memory.total,memory.used,power.limit --format=csv,noheader,nounits)
   [ "${#gpu_rows[@]}" -eq 2 ] || { echo "error: desktop has exactly two GPUs; found ${#gpu_rows[@]}" >&2; return 1; }
   for row in "${gpu_rows[@]}"; do

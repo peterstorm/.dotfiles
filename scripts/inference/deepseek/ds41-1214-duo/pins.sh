@@ -10,13 +10,13 @@
 # v4.0 replaced the TrellisMX 2.65 bpw DUO v2.1 (2026-12-19 to 2026-12-25) behind the same names:
 # the container, the served ids, the proxy and Pi's catalog ids say "DUO", not a bit width.
 #
-# Like 1214's, this file sources the 1017 pins (the pure functions, the host budgets) and
-# overrides what differs: the package, the publisher (jcartu) and its key, the deployment, the
-# card's serving arguments and slot count, the runtime (Flare 0.7.9 on Local Inference Lab's base
-# image), the names and the root.
+# This file sources what jcartu's DUO packages share (jcartu-duo-pins.sh: the publisher's key, the
+# Flare 0.7.9 runtime and, from the 1017 pins, the pure functions and host budgets) and pins what is
+# its own: the package, the deployment, the card's serving arguments and slot count, the names and
+# the root.
 SCRIPT_DIR_1214_DUO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/inference/deepseek/ds41-trellismx/pins.sh
-source "$SCRIPT_DIR_1214_DUO/../ds41-trellismx/pins.sh"
+# shellcheck source=scripts/inference/deepseek/ds41-trellismx/jcartu-duo-pins.sh
+source "$SCRIPT_DIR_1214_DUO/../ds41-trellismx/jcartu-duo-pins.sh"
 
 # --- the package -----------------------------------------------------------------
 # main = gb202 = v4.0 at 2026-12-25T20:02:28Z. One core, one deployment: gb202-tp2-dcp2, 100 %
@@ -37,28 +37,8 @@ TRELLISMX_FILES=100
 TRELLISMX_BYTES=402516833916 # 374.87 GiB
 # The card prints the same core sha256.
 TRELLISMX_CORE_SHA256="066b73618ab005898eb74d0a9a07594e7311de222f67a0b3defb9a3c70d587b9"
-# publisher.json is byte-identical to jcartu's earlier DUO packages': one key.
-TRELLISMX_PUBLISHER_KEYS_SHA256="6b82796c5293cda2f2e7e0fea4eb791bceaefd2271554c173aa5e735ec7acee1"
 
-# --- trust -----------------------------------------------------------------------
-# The fingerprint is the sha256 of the public key; the card names the same one.
-TRELLISMX_PUBLISHER="jcartu"
-TRELLISMX_SIGNING_PUBLIC_KEY="f2662bb959d872da15e0ff7ade8ac439caab290f47351a4e5add1abb24af1469"
-TRELLISMX_SIGNING_KEY_FINGERPRINT="52bdd3a8dc62a31049a3bb038437e9857678e022f5d02ecc8795ee467cc3bdb8"
-
-# --- the runtime image -----------------------------------------------------------
-# The card requires Flare 0.7.9+ and was measured on 0.7.9. Local Inference Lab has not published
-# one (their release tag is still 0.7.5), so: their 0.7.5 image as the base, with
-# NVIDIA/hyperflare-inference v0.7.9's released Linux binary in place of its flare
-# (Dockerfile.flare-binary). The tarball's sha256 is the release asset's published digest;
-# v0.7.9 is commit 1eb3ad45.
-TRELLISMX_FLARE_IMAGE="ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d8993bd8d33f7f0aaf1ab893235866dbb65d57b1dd03c1e86b1"
-TRELLISMX_FLARE_VERSION="0.7.9"
-TRELLISMX_FLARE_REVISION="1eb3ad4557466162a463270542217440d2ac24da"
-TRELLISMX_DOCKERFILE="Dockerfile.flare-binary"
-TRELLISMX_FLARE_BINARY_URL="https://github.com/NVIDIA/hyperflare-inference/releases/download/v0.7.9/flare-linux-amd64.tgz"
-TRELLISMX_FLARE_BINARY_SHA256="e6cbc172f0b5640fe3ca4b87f63093a43e59a91551f52b12be70df027c5903d4"
-TRELLISMX_IMAGE="peterstorm/flare-ds41-trellismx:flare-${TRELLISMX_FLARE_VERSION}-${TRELLISMX_FLARE_IMAGE: -64:12}"
+# --- the runtime environment -------------------------------------------------------
 # The card's quick start sets it.
 TRELLISMX_RUNTIME_ENV=(CUDA_DEVICE_MAX_CONNECTIONS=32)
 

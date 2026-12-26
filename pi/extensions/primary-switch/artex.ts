@@ -2,8 +2,9 @@
  * ARTEX follows the desktop primary.
  *
  * ARTEX (the agent platform on homelab's k8s) sends its LLM calls to whatever desktop
- * serves on :8000. After a `/switch` it must name the model that now serves, with that
- * model's context window, and run no more agents at once than the engine has Lanes.
+ * serves on :8000, or for a DUO's WARMIND to the proxy in front of it on :8002. After a
+ * `/switch` it must name the model that now serves, with that model's context window, and run
+ * no more agents at once than the engine has Lanes.
  * Every engine batches (Flare's slots, ds4-native's Lanes) and wants the parallelism.
  *
  * /switch owns one ARTEX profile, MANAGED_PROFILE, and points it at the primary; the
@@ -16,11 +17,11 @@ import { errorMessage } from "../model-routing/served.js";
 import type { Primary } from "./switch.js";
 
 /**
- * The engines the primaries run on, as their launches configure them. `flare-duo` and
- * `flare-nano` are Flare serving the WARMIND-1214 and Nano DUO cores, whose slot counts are
- * pinned apart from TrellisMX's.
+ * The engines the primaries run on, as their launches configure them. `flare-duo`, `flare-nano`
+ * and `flare-glimmer` are Flare serving the WARMIND-1214, Nano and Glimmer DUO cores, whose slot
+ * counts are pinned apart from TrellisMX's.
  */
-export type Engine = "ds4-native" | "flare" | "flare-duo" | "flare-nano";
+export type Engine = "ds4-native" | "flare" | "flare-duo" | "flare-nano" | "flare-glimmer";
 
 export const ENGINE_OF: Readonly<Record<Primary, Engine>> = Object.freeze({
 	deepseek: "flare",
@@ -31,6 +32,8 @@ export const ENGINE_OF: Readonly<Record<Primary, Engine>> = Object.freeze({
 	"duo-warmind": "flare-duo",
 	nano: "flare-nano",
 	"nano-warmind": "flare-nano",
+	glimmer: "flare-glimmer",
+	"glimmer-warmind": "flare-glimmer",
 });
 
 /**
@@ -43,6 +46,7 @@ export const ENGINE_LANES: Readonly<Record<Engine, number>> = Object.freeze({
 	flare: 8,
 	"flare-duo": 8,
 	"flare-nano": 16,
+	"flare-glimmer": 16,
 });
 
 /**

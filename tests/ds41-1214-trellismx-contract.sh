@@ -56,7 +56,8 @@ source "$PINS"
 [ "$(sha256sum "$MANIFEST" | cut -d' ' -f1)" = "$TRELLISMX_MANIFEST_SHA256" ] || fail "package.manifest does not match TRELLISMX_MANIFEST_SHA256"
 [ "$(trellismx_manifest_census <"$MANIFEST")" = "$TRELLISMX_FILES $TRELLISMX_BYTES" ] || fail "package.manifest census differs from pins.sh"
 [ "$(cut -d' ' -f3 "$MANIFEST" | sort -u | wc -l)" = "$TRELLISMX_FILES" ] || fail "package.manifest names a path twice"
-! cut -d' ' -f3 "$MANIFEST" | grep -Eq '^/|(^|/)\.\.(/|$)' || fail "package.manifest has an absolute or escaping path"
+# No -q in a negated pipe: grep would stop at the first match, and cut's SIGPIPE would pass the check.
+! cut -d' ' -f3 "$MANIFEST" | grep -E '^/|(^|/)\.\.(/|$)' || fail "package.manifest has an absolute or escaping path"
 while read -r _sha _size path; do
   trellismx_in_closure "$path" || fail "package.manifest's $path is outside TRELLISMX_CLOSURE_PATTERNS"
 done <"$MANIFEST"
@@ -106,7 +107,7 @@ contains "$DOWNLOAD" '/../ds41-trellismx/download-ds41-trellismx.sh" "$@"'
 [ "$(bash -c "source '$SHARED/select-pins.sh' && echo \$TRELLISMX_PROFILE \${TRELLISMX_PINS_DIR##*/}")" = "1017 ds41-trellismx" ] \
   || fail "select-pins.sh must default to the 1017 pins"
 rc=0; err="$(TRELLISMX_PROFILE=../evil bash -c "source '$SHARED/select-pins.sh'" 2>&1)" || rc=$?
-[ "$rc" = 2 ] && [[ "$err" == *"must be 1017, 1214, duo or nano"* ]] || fail "select-pins.sh must refuse an unknown profile with exit 2 (rc=$rc)"
+[ "$rc" = 2 ] && [[ "$err" == *"must be 1017, 1214, duo, nano or glimmer"* ]] || fail "select-pins.sh must refuse an unknown profile with exit 2 (rc=$rc)"
 for shared in run-ds41-trellismx.sh switch-ds41-trellismx.sh build-ds41-trellismx-image.sh download-ds41-trellismx.sh; do
   contains "$SHARED/$shared" 'source "$SCRIPT_DIR/select-pins.sh"'
 done

@@ -8,11 +8,11 @@
 # warmind-duo-proxy on :8002 (machines/desktop/warmind-duo-proxy.nix), as `nano-warmind`.
 # Runbook: runbooks/nemochonk-nano-duo-flare-runbook-2026-12-26.md.
 #
-# Like the DS4.1 DUO's, this file sources the shared Flare pins (the pure functions, the host
-# budgets) and overrides what differs. New here: one GPU, and no Engram tables.
+# Like the DS4.1 DUO's, this file sources what jcartu's DUO packages share (jcartu-duo-pins.sh) and
+# pins what is its own. New here: one GPU, and no Engram tables.
 SCRIPT_DIR_NANO_DUO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/inference/deepseek/ds41-trellismx/pins.sh
-source "$SCRIPT_DIR_NANO_DUO/../../deepseek/ds41-trellismx/pins.sh"
+# shellcheck source=scripts/inference/deepseek/ds41-trellismx/jcartu-duo-pins.sh
+source "$SCRIPT_DIR_NANO_DUO/../../deepseek/ds41-trellismx/jcartu-duo-pins.sh"
 
 # --- the package -----------------------------------------------------------------
 # main at 2026-12-23T19:09:39Z: v3.5.1's files (the gb202 and v3.5.1 refs) with a newer card.
@@ -33,25 +33,6 @@ TRELLISMX_FILES=48
 TRELLISMX_BYTES=61086908032 # 56.89 GiB, the card's own figure for gb202-tp1
 # The card prints the same core sha256.
 TRELLISMX_CORE_SHA256="dbb439daac9aac671f46bcd46dcc6f2e707ed2d130f0e0c168c1bfe6ac5e8a67"
-# publisher.json is byte-identical to jcartu's DS4.1 DUO packages': one key.
-TRELLISMX_PUBLISHER_KEYS_SHA256="6b82796c5293cda2f2e7e0fea4eb791bceaefd2271554c173aa5e735ec7acee1"
-
-# --- trust -----------------------------------------------------------------------
-# The fingerprint is the sha256 of the public key; the card names the same one.
-TRELLISMX_PUBLISHER="jcartu"
-TRELLISMX_SIGNING_PUBLIC_KEY="f2662bb959d872da15e0ff7ade8ac439caab290f47351a4e5add1abb24af1469"
-TRELLISMX_SIGNING_KEY_FINGERPRINT="52bdd3a8dc62a31049a3bb038437e9857678e022f5d02ecc8795ee467cc3bdb8"
-
-# --- the runtime image -----------------------------------------------------------
-# The DS4.1 DUO's image (its pins.sh says how it is built and why): the card was measured on
-# Flare 0.7.7 and names no newer minimum, so both DUO profiles run one 0.7.9 image.
-TRELLISMX_FLARE_IMAGE="ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d8993bd8d33f7f0aaf1ab893235866dbb65d57b1dd03c1e86b1"
-TRELLISMX_FLARE_VERSION="0.7.9"
-TRELLISMX_FLARE_REVISION="1eb3ad4557466162a463270542217440d2ac24da"
-TRELLISMX_DOCKERFILE="Dockerfile.flare-binary"
-TRELLISMX_FLARE_BINARY_URL="https://github.com/NVIDIA/hyperflare-inference/releases/download/v0.7.9/flare-linux-amd64.tgz"
-TRELLISMX_FLARE_BINARY_SHA256="e6cbc172f0b5640fe3ca4b87f63093a43e59a91551f52b12be70df027c5903d4"
-TRELLISMX_IMAGE="peterstorm/flare-ds41-trellismx:flare-${TRELLISMX_FLARE_VERSION}-${TRELLISMX_FLARE_IMAGE: -64:12}"
 
 # --- serving ---------------------------------------------------------------------
 # One card, GPU 0 in nvidia-smi's (PCI) order, which the runtime is told to count in too: GPU 1 is

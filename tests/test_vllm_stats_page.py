@@ -58,6 +58,10 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(page.family_of("warmind-1214-duo-tp2")[0], "warmind")
         self.assertEqual(page.variant_of("nemochonk-nano-95b-duo-tp1", "nemochonk-nano"), "95b-duo-tp1")
 
+    def test_both_glimmer_models_are_one_family_with_the_older_glimmer(self):
+        ids = {page.family_of(n)[0] for n in ["muse-glimmer-1.5-30b-duo-tp1", "warmind-glimmer-30b-duo-tp1", "muse-glimmer-30b"]}
+        self.assertEqual(ids, {"muse-glimmer"})
+
     def test_the_pre_tracking_aggregate_is_its_own_family(self):
         self.assertEqual(page.family_of(page.LEGACY_MODEL), page.LEGACY_FAMILY)
 

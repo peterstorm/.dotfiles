@@ -9,8 +9,8 @@
 # getpwuid), and labels that say what runs: the base image, the Flare version and revision of
 # the binary (overriding the base's OCI labels), and the tarball digest.
 #
-# Used by the WARMIND-1214 DUO profile (deepseek/ds41-1214-duo/pins.sh: Flare v0.7.9, which
-# its v4.0 core requires). Built by build-ds41-trellismx-image.sh when the selected pins
+# Used by jcartu's DUO profiles (jcartu-duo-pins.sh: Flare v0.7.9, which the WARMIND-1214 v4.0 core
+# requires; Nano and Glimmer run the same image). Built by build-ds41-trellismx-image.sh when the selected pins
 # set TRELLISMX_DOCKERFILE=Dockerfile.flare-binary.
 ARG FLARE_IMAGE=ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d8993bd8d33f7f0aaf1ab893235866dbb65d57b1dd03c1e86b1
 FROM ${FLARE_IMAGE}

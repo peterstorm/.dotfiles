@@ -51,6 +51,8 @@ const SERVED: Readonly<Record<Primary, string>> = {
 	"duo-warmind": "warmind-1214-duo-tp2",
 	nano: "nemochonk-nano-95b-duo-tp1",
 	"nano-warmind": "warmind-nano-95b-duo-tp1",
+	glimmer: "muse-glimmer-1.5-30b-duo-tp1",
+	"glimmer-warmind": "warmind-glimmer-30b-duo-tp1",
 };
 
 /** A primary's catalog window, from its own provider's entries. */
@@ -72,6 +74,7 @@ describe("the engines, against their launchers", () => {
 			DS41_1214_RUN: "ds4-native",
 			DUO_SWITCH: "flare-duo",
 			NANO_SWITCH: "flare-nano",
+			GLIMMER_SWITCH: "flare-glimmer",
 		};
 		const fromScript = new Map<string, Engine>();
 		// An arm may continue over lines; its launcher is the last "$NAME" before the arm's `;;`.
@@ -95,6 +98,7 @@ describe("the engines, against their launchers", () => {
 		expect(defaultSlots("scripts/inference/deepseek/ds41-trellismx/pins.sh")).toBe(ENGINE_LANES.flare);
 		expect(defaultSlots("scripts/inference/deepseek/ds41-1214-duo/pins.sh")).toBe(ENGINE_LANES["flare-duo"]);
 		expect(defaultSlots("scripts/inference/mistral/nemochonk-nano-duo/pins.sh")).toBe(ENGINE_LANES["flare-nano"]);
+		expect(defaultSlots("scripts/inference/meta/muse-glimmer-duo/pins.sh")).toBe(ENGINE_LANES["flare-glimmer"]);
 		expect(read("scripts/inference/switch-primary.sh")).toMatch(/^TRELLISMX_ENV=\(-u MAX_CONCURRENCY /m);
 	});
 
@@ -179,6 +183,11 @@ describe("the agent shape an engine allows", () => {
 			shape: { workers: 3, tasks: 4 },
 		});
 		expect(targetFor("nano-warmind")).toEqual({ ...targetFor("nano"), model: "warmind-nano-95b-duo-tp1" });
+	});
+
+	it("hands ARTEX either Glimmer model on the Glimmer container's shape, as wide as Nano's", () => {
+		expect(targetFor("glimmer")).toEqual({ ...targetFor("nano"), model: "muse-glimmer-1.5-30b-duo-tp1" });
+		expect(targetFor("glimmer-warmind")).toEqual({ ...targetFor("nano"), model: "warmind-glimmer-30b-duo-tp1" });
 	});
 
 	it("hands ARTEX deepseek's (1214 TrellisMX) 400K catalog cap, not Flare's 1M engine context", () => {
