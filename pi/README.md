@@ -254,7 +254,8 @@ with its weights; `warmind` returned on 2026-12-17 as WARMIND-1214. Every GLM-5.
 - `desktop-vllm/nemochonk-nano-95b-duo-tp1` and `desktop-warmind/warmind-nano-95b-duo-tp1` — the `nano` and `nano-warmind` primaries (since 2026-12-26): Mistral 5 Nano (NemoChonk Nano-95B, a preview) and its WARMIND from one container of jcartu's Nano DUO v3.5.1 core on Flare 0.7.9, chosen per request like the pair above. It runs on **GPU 0 alone**, so ComfyUI can have GPU 1. 16 slots shared by both, text and images, 400K catalog cap of the engine's 1M; `reasoning_effort` `low`, `high` or `max`. Runbook `scripts/inference/runbooks/nemochonk-nano-duo-flare-runbook-2026-12-26.md`.
 - `desktop-vllm/muse-glimmer-1.5-30b-duo-tp1` and `desktop-warmind/warmind-glimmer-30b-duo-tp1` — the `glimmer` and `glimmer-warmind` primaries (since 2026-12-26): Meta's Muse Glimmer 1.5 30B and its WARMIND from one container of jcartu's NVFP4 DUO core on Flare 0.7.9, on **GPU 0 alone** like Nano. 16 slots shared by both, text and images, 400K catalog cap of the engine's 1M; `reasoning_effort` `low`, `medium`, `high` or `xhigh`. Runbook `scripts/inference/runbooks/muse-glimmer-duo-flare-runbook-2026-12-26.md`.
 
-Thinking defaults to **max** everywhere (2026-11-14): each primary's `defaultThinkingLevel`,
+Thinking defaults to **max** everywhere (2026-11-14), or to a model's strongest level when it has no
+`max` (Glimmer: `xhigh`, which Pi also gives it when `max` is asked for): each primary's `defaultThinkingLevel`,
 Pi's global `defaultThinkingLevel` (cloud models start at `max` too; Home Manager copies
 `settings.json` into `~/.pi/agent` on activation), the `local` routing target for subagents, and the ds41 engine's server-side
 `reasoning_effort` for requests that name none. Choose less per session with `Shift+Tab` or a
@@ -676,7 +677,7 @@ launcher, then restart every Pi session, and only then add a list. To go back, t
 
 A parallel `subagent` call names at most 8 tasks and runs up to 8 at once
 (`MAX_PARALLEL_TASKS`, `MAX_CONCURRENCY` in `extensions/subagent/index.ts`; separate knobs).
-8 matches desktop: `deepseek` and `duo` serve 8 slots (Nano 16), and ds4-native runs 4 Lanes and keeps the
+8 matches desktop: `deepseek` and `duo` serve 8 slots (Nano and Glimmer 16), and ds4-native runs 4 Lanes and keeps the
 rest alive in its queue.
 
 Every child receives one routing decision snapshotted at the beginning of its parent tool

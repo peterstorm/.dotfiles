@@ -2,8 +2,9 @@
  * ARTEX follows the desktop primary.
  *
  * ARTEX (the agent platform on homelab's k8s) sends its LLM calls to whatever desktop
- * serves on :8000. After a `/switch` it must name the model that now serves, with that
- * model's context window, and run no more agents at once than the engine has Lanes.
+ * serves on :8000, or for a DUO's WARMIND to the proxy in front of it on :8002. After a
+ * `/switch` it must name the model that now serves, with that model's context window, and run
+ * no more agents at once than the engine has Lanes.
  * Every engine batches (Flare's slots, ds4-native's Lanes) and wants the parallelism.
  *
  * /switch owns one ARTEX profile, MANAGED_PROFILE, and points it at the primary; the

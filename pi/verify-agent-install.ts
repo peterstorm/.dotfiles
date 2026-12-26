@@ -16,7 +16,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createAgentSession, getAgentDir, ModelRuntime, parseFrontmatter, SessionManager } from "@earendil-works/pi-coding-agent";
 import { loadModelRoutingPolicy } from "./extensions/model-routing/config";
 import { NO_BACKEND_OBSERVATION, parseModelReference, resolveModelRoute, servedProviders, type ServedModels } from "./extensions/model-routing/policy";
-import { DUO_WARMIND_PROVIDER, PRIMARY_PROVIDER } from "./extensions/primary-switch/switch";
+import { catalogDefects, LOCAL_CATALOG } from "./extensions/primary-switch/local-catalog";
+import { PRIMARY_PROVIDER } from "./extensions/primary-switch/switch";
 import { discoverAgents, resolvePackageAgentDirs } from "./extensions/subagent/agents";
 
 const requiredPanelAgents = [
@@ -42,27 +43,6 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 const field = (value: unknown, key: string): unknown => (isRecord(value) ? value[key] : undefined);
 const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
-
-type CatalogModel = Readonly<{
-  id?: string;
-  defaultThinkingLevel?: string;
-  thinkingLevelMap: Readonly<Record<string, unknown>>;
-  contextWindow?: number;
-  supportsDeveloperRole: unknown;
-  thinkingFormat?: string;
-}>;
-const catalogModel = (raw: unknown): CatalogModel => {
-  const levels = field(raw, "thinkingLevelMap");
-  const context = field(raw, "contextWindow");
-  return {
-    id: text(field(raw, "id")),
-    defaultThinkingLevel: text(field(raw, "defaultThinkingLevel")),
-    thinkingLevelMap: isRecord(levels) ? levels : {},
-    contextWindow: typeof context === "number" ? context : undefined,
-    supportsDeveloperRole: field(field(raw, "compat"), "supportsDeveloperRole"),
-    thinkingFormat: text(field(field(raw, "compat"), "thinkingFormat")),
-  };
-};
 
 type RpcResponse = Readonly<{
   type?: string;
@@ -138,30 +118,6 @@ if (resolve(dirname(routingLink), readlinkSync(routingLink)) !== expectedRouting
 
 const loadedRouting = loadModelRoutingPolicy(agentDir);
 if (!loadedRouting.ok) fail(`invalid model routing policy: ${loadedRouting.error.message}`);
-// The local catalog is exactly the primaries' served ids (switch-primary.sh; /switch's own tests hold
-// each id to its provider), with what Pi must know of each. Context: the ds4-native launcher's
-// executor context, or the 400K the catalog caps Flare's 1M at (owner's choice, 2026-12-13: quality
-// at longer contexts is unmeasured). Thinking: DeepSeek's own request shape, or for Nano and
-// Glimmer the plain `reasoning_effort` that Mistral's and Meta's templates read.
-type ExpectedModel = Readonly<{ contextWindow: number; thinkingFormat: "deepseek" | undefined }>;
-const NATIVE: ExpectedModel = { contextWindow: 262_144, thinkingFormat: "deepseek" };
-const FLARE_DEEPSEEK: ExpectedModel = { contextWindow: 400_000, thinkingFormat: "deepseek" };
-const FLARE_PLAIN: ExpectedModel = { contextWindow: 400_000, thinkingFormat: undefined };
-const expectedCatalog: Readonly<Record<string, Readonly<Record<string, ExpectedModel>>>> = {
-  [PRIMARY_PROVIDER]: {
-    "deepseek-v4.1-flash-1214-trellismx-tp2": FLARE_DEEPSEEK,
-    "deepseek-v4.1-flash-1214-native": NATIVE,
-    "warmind-1214-native": NATIVE,
-    "deepseek-v4.1-flash-1214-duo-tp2": FLARE_DEEPSEEK,
-    "nemochonk-nano-95b-duo-tp1": FLARE_PLAIN,
-    "muse-glimmer-1.5-30b-duo-tp1": FLARE_PLAIN,
-  },
-  [DUO_WARMIND_PROVIDER]: {
-    "warmind-1214-duo-tp2": FLARE_DEEPSEEK,
-    "warmind-nano-95b-duo-tp1": FLARE_PLAIN,
-    "warmind-glimmer-30b-duo-tp1": FLARE_PLAIN,
-  },
-};
 const warmindModel = parseModelReference("desktop-vllm/warmind-1214-native");
 const deepseekModel = parseModelReference("desktop-vllm/deepseek-v4.1-flash-1214-trellismx-tp2");
 const cloudModel = parseModelReference("openai-codex/gpt-5.6-sol");
@@ -277,41 +233,18 @@ if (!isRecord(installedCatalog) || !isRecord(installedProviders)) fail(`${models
 if (text(field(installedProviders[PRIMARY_PROVIDER], "baseUrl")) !== "http://192.168.0.80:8000/v1") {
   fail("desktop-vllm does not target the workstation's OpenAI-compatible endpoint");
 }
-// Every engine answers any model id with whatever is loaded, so a pinned id keeps
-// working across a primary switch; the entries differ only in context, input and thinking.
-for (const [provider, expectedModels] of Object.entries(expectedCatalog)) {
-  const models = list(field(installedProviders[provider], "models")).map(catalogModel);
-  const ids = models.map((model) => model.id ?? "").sort();
-  const expectedIds = Object.keys(expectedModels).sort();
-  if (JSON.stringify(ids) !== JSON.stringify(expectedIds)) {
-    fail(`${provider} must list exactly the primaries ${expectedIds.join(", ")}; found ${ids.join(", ")}`);
-  }
-  for (const model of models) {
-    const id = model.id ?? "";
-    const expected = expectedModels[id];
-    if (model.defaultThinkingLevel !== "max") fail(`${id} does not declare max as its model default`);
-    for (const level of ["low", "high", "max"] as const) {
-      if (model.thinkingLevelMap[level] !== level) fail(`${id} does not expose the ${level} reasoning contract`);
-    }
-    for (const level of ["minimal", "medium", "xhigh"] as const) {
-      if (model.thinkingLevelMap[level] !== null) fail(`${id} does not hide unsupported ${level} reasoning`);
-    }
-    if (model.supportsDeveloperRole !== false || model.thinkingFormat !== expected.thinkingFormat) {
-      fail(`${id} does not use the system role and the ${expected.thinkingFormat ?? "plain reasoning_effort"} thinking contract its engine serves`);
-    }
-    if (model.contextWindow !== expected.contextWindow) {
-      fail(`${id} declares ${model.contextWindow} context, expected ${expected.contextWindow}`);
-    }
-  }
-}
+// Every engine answers any model id with whatever is loaded, so a pinned id keeps working across a
+// primary switch; the entries differ in context, input and thinking.
+const localDefects = catalogDefects(installedProviders);
+if (localDefects.length > 0) fail(localDefects.join("; "));
 
 const runtimeAgentDir = mkdtempSync(join(tmpdir(), "pi-routing-verify-"));
 const installedThinkingLevel = settingsThinkingLevel(join(agentDir, "settings.json"));
 copyFileSync(join(agentDir, "settings.json"), join(runtimeAgentDir, "settings.json"));
 // Two fixtures in the isolated catalog. The cross-capability check needs a model
 // that cannot think (upstream's built-in catalog rotates). The model-local-default
-// checks need a model whose default differs from the global one; every local
-// primary defaults to the global "max", so that model (default "high") is declared here.
+// checks need a model whose default differs from the global "max" and that knows "max" too, which
+// no local primary is, so that model (default "high") is declared here.
 const nonThinkingFixture = "verify-fixture/no-thinking";
 const modelDefaultFixture = "verify-fixture/high-default";
 // A thinking model with no model-local default, standing in for "any cloud model"
@@ -777,7 +710,7 @@ if (designer) {
 }
 
 process.stdout.write(
-  `Pi install verified: primary local catalog (${Object.values(expectedCatalog).flatMap((models) => Object.keys(models)).join(", ")}) and local-aware routing, ` +
+  `Pi install verified: primary local catalog (${Object.values(LOCAL_CATALOG).flatMap((models) => Object.keys(models)).join(", ")}) and local-aware routing, ` +
     `Obsidian skill, ${discovered.length} agents, ` +
     `${packageAgentDirs.length} package agent dir(s), ${renderedAgents.size} current Loom render(s), ` +
     `panel roster available.\n`,
