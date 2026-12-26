@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Switch desktop's primary model: seven served models on two engines, one container at a time.
+# Switch desktop's primary model: nine served models on two engines, one container at a time.
 #   deepseek           deepseek-v4.1-flash-1214-trellismx-tp2       Flare 0.7.5  (deepseek/ds41-1214-trellismx/switch-ds41-1214-trellismx.sh: 1214's 2.35 bpw TrellisMX package)
 #   deepseek-1214      deepseek-v4.1-flash-1214-native              ds4-native + Maya  (deepseek/ds41-1214-native/run-ds41-1214-native.sh: built from 1214's own Checkpoint)
 #   warmind            warmind-1214-native                          ds4-native + Maya  (same launcher, WEIGHTS=warmind: jcartu's WARMIND-1214 Backbone)
@@ -7,9 +7,11 @@
 #   duo-warmind        warmind-1214-duo-tp2 on :8002                the same container, through warmind-duo-proxy (steering_scale 1.0)
 #   nano               nemochonk-nano-95b-duo-tp1                   Flare, GPU 0 only  (mistral/nemochonk-nano-duo/switch-nemochonk-nano-duo.sh: jcartu's WARMIND NemoChonk Nano-95B DUO core, stock by default)
 #   nano-warmind       warmind-nano-95b-duo-tp1 on :8002            the same container, through warmind-duo-proxy (steering_scale 1.0)
+#   glimmer            muse-glimmer-1.5-30b-duo-tp1                 Flare, GPU 0 only  (meta/muse-glimmer-duo/switch-muse-glimmer-duo.sh: jcartu's WARMIND Muse-Glimmer-1.5-30B NVFP4 DUO core, stock by default)
+#   glimmer-warmind    warmind-glimmer-30b-duo-tp1 on :8002         the same container, through warmind-duo-proxy (steering_scale 1.0)
 #
-# duo and duo-warmind are one container serving both models at once, and so are nano and
-# nano-warmind: a DUO core steers per request (core_parameters.steering_scale), and
+# duo and duo-warmind are one container serving both models at once, and so are the nano and the
+# glimmer pair: a DUO core steers per request (core_parameters.steering_scale), and
 # machines/desktop/warmind-duo-proxy.nix serves the steered model of whichever DUO core is up on
 # :8002, for clients that cannot send the parameter (ARTEX, Pi). So between the two of a pair
 # nothing on desktop changes: asking for either while its container serves is a no-op, and what
@@ -18,8 +20,8 @@
 # resolves it from the session's model. While a DUO switcher is missing, its pair is refused
 # before anything stops (docs/plans/2026-12-18-warmind-duo-switching.md).
 #
-# Every primary takes :8000, so Nano never serves beside another primary even though it leaves
-# GPU 1 free (for ComfyUI, say).
+# Every primary takes :8000, so Nano and Glimmer never serve beside another primary even though
+# each leaves GPU 1 free (for ComfyUI, say).
 #
 # Retired: every GLM-5.3 primary (glm and uncensored on Hyperflare, 2026-12-26, with their weights,
 # images and scripts; the ds4-native ones on 2026-12-08) and the 1017 primaries (2026-12-16; their
@@ -32,8 +34,8 @@
 #             `deepseek`, which has no uncensored build, and on a DUO pair, which one container
 #             serves at once (name one, or toggle from Pi, which resolves it from the session's
 #             model); with nothing running, bring back whichever primary stopped last
-#   PRIMARY   deepseek, deepseek-1214, warmind, duo, duo-warmind, nano or nano-warmind: make that
-#             one the primary (no-op if its container already serves it)
+#   PRIMARY   deepseek, deepseek-1214, warmind, duo, duo-warmind, nano, nano-warmind, glimmer or
+#             glimmer-warmind: make that one the primary (no-op if its container already serves it)
 #   status    what serves now, and what toggle would do
 #
 # Run anywhere: off desktop it re-runs itself there over ssh. Each engine keeps
@@ -51,13 +53,15 @@ DS41_1214_CONTAINER="ds41-1214-native"
 WARMIND_CONTAINER="ds41-1214-warmind-native"
 DUO_CONTAINER="ds41-1214-flash-duo-tp2"
 NANO_CONTAINER="nemochonk-nano-duo-tp1"
+GLIMMER_CONTAINER="muse-glimmer-duo-tp1"
 # Every container that can be a primary; the catalog's other profiles are foreign to the switcher.
-PRIMARY_CONTAINERS=("$DEEPSEEK_CONTAINER" "$DS41_1214_CONTAINER" "$WARMIND_CONTAINER" "$DUO_CONTAINER" "$NANO_CONTAINER")
+PRIMARY_CONTAINERS=("$DEEPSEEK_CONTAINER" "$DS41_1214_CONTAINER" "$WARMIND_CONTAINER" "$DUO_CONTAINER" "$NANO_CONTAINER" "$GLIMMER_CONTAINER")
 DEEPSEEK_SWITCH="$SCRIPT_DIR/deepseek/ds41-1214-trellismx/switch-ds41-1214-trellismx.sh"
 DS41_1214_RUN="$SCRIPT_DIR/deepseek/ds41-1214-native/run-ds41-1214-native.sh"
 # preflight_primary refuses a DUO pair while its switcher is missing.
 DUO_SWITCH="$SCRIPT_DIR/deepseek/ds41-1214-duo/switch-ds41-1214-duo.sh"
 NANO_SWITCH="$SCRIPT_DIR/mistral/nemochonk-nano-duo/switch-nemochonk-nano-duo.sh"
+GLIMMER_SWITCH="$SCRIPT_DIR/meta/muse-glimmer-duo/switch-muse-glimmer-duo.sh"
 SERVING_HOST="desktop"
 
 # --- functional core -------------------------------------------------------
@@ -72,6 +76,8 @@ primary_of_served() {
     warmind-1214-duo-tp2) echo duo-warmind ;;
     nemochonk-nano-95b-duo-tp1) echo nano ;;
     warmind-nano-95b-duo-tp1) echo nano-warmind ;;
+    muse-glimmer-1.5-30b-duo-tp1) echo glimmer ;;
+    warmind-glimmer-30b-duo-tp1) echo glimmer-warmind ;;
     *) echo "" ;;
   esac
 }
@@ -84,6 +90,8 @@ served_of_primary() {
     duo-warmind) echo warmind-1214-duo-tp2 ;;
     nano) echo nemochonk-nano-95b-duo-tp1 ;;
     nano-warmind) echo warmind-nano-95b-duo-tp1 ;;
+    glimmer) echo muse-glimmer-1.5-30b-duo-tp1 ;;
+    glimmer-warmind) echo warmind-glimmer-30b-duo-tp1 ;;
   esac
 }
 
@@ -92,22 +100,22 @@ served_of_primary() {
 # the engine's :8000.
 port_of_primary() {
   case "$1" in
-    duo-warmind | nano-warmind) echo 8002 ;;
+    duo-warmind | nano-warmind | glimmer-warmind) echo 8002 ;;
     *) echo 8000 ;;
   esac
 }
 provider_of_primary() {
   case "$1" in
-    duo-warmind | nano-warmind) echo desktop-warmind ;;
+    duo-warmind | nano-warmind | glimmer-warmind) echo desktop-warmind ;;
     *) echo desktop-vllm ;;
   esac
 }
 
 # Whether a name is a primary: the one list every decision below checks against.
-PRIMARY_NAMES="deepseek, deepseek-1214, warmind, duo, duo-warmind, nano or nano-warmind"
+PRIMARY_NAMES="deepseek, deepseek-1214, warmind, duo, duo-warmind, nano, nano-warmind, glimmer or glimmer-warmind"
 is_primary() {
   case "$1" in
-    deepseek | deepseek-1214 | warmind | duo | duo-warmind | nano | nano-warmind) return 0 ;;
+    deepseek | deepseek-1214 | warmind | duo | duo-warmind | nano | nano-warmind | glimmer | glimmer-warmind) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -120,6 +128,7 @@ container_of_primary() {
     warmind) echo "$WARMIND_CONTAINER" ;;
     duo | duo-warmind) echo "$DUO_CONTAINER" ;;
     nano | nano-warmind) echo "$NANO_CONTAINER" ;;
+    glimmer | glimmer-warmind) echo "$GLIMMER_CONTAINER" ;;
   esac
 }
 
@@ -129,6 +138,7 @@ duo_pair_of() {
   case "$1" in
     duo | duo-warmind) echo "duo or duo-warmind" ;;
     nano | nano-warmind) echo "nano or nano-warmind" ;;
+    glimmer | glimmer-warmind) echo "glimmer or glimmer-warmind" ;;
   esac
 }
 
@@ -242,6 +252,7 @@ primary_of_container() {
     "$WARMIND_CONTAINER") echo warmind ;;
     "$DUO_CONTAINER") echo duo ;;
     "$NANO_CONTAINER") echo nano ;;
+    "$GLIMMER_CONTAINER") echo glimmer ;;
   esac
 }
 
@@ -300,6 +311,7 @@ stop_primary() {
     # TRELLISMX_PROFILE.
     duo | duo-warmind) env "${TRELLISMX_ENV[@]}" "$DUO_SWITCH" stop ;;
     nano | nano-warmind) env "${TRELLISMX_ENV[@]}" "$NANO_SWITCH" stop ;;
+    glimmer | glimmer-warmind) env "${TRELLISMX_ENV[@]}" "$GLIMMER_SWITCH" stop ;;
     none) ;;
   esac
 }
@@ -312,6 +324,7 @@ start_primary() {
     warmind) WEIGHTS=warmind "$DS41_1214_RUN" --launch ;;
     duo | duo-warmind) env "${TRELLISMX_ENV[@]}" "$DUO_SWITCH" start ;;
     nano | nano-warmind) env "${TRELLISMX_ENV[@]}" "$NANO_SWITCH" start ;;
+    glimmer | glimmer-warmind) env "${TRELLISMX_ENV[@]}" "$GLIMMER_SWITCH" start ;;
   esac
 }
 
@@ -325,6 +338,7 @@ preflight_primary() {
     warmind) WEIGHTS=warmind "$DS41_1214_RUN" --preflight ;;
     duo | duo-warmind) require_switcher "$DUO_SWITCH" ;;
     nano | nano-warmind) require_switcher "$NANO_SWITCH" ;;
+    glimmer | glimmer-warmind) require_switcher "$GLIMMER_SWITCH" ;;
   esac
 }
 
@@ -348,7 +362,7 @@ report() {
 switch_to() {
   local target="$1" active="$2"
   case "$target" in
-    deepseek | duo | duo-warmind | nano | nano-warmind)
+    deepseek | duo | duo-warmind | nano | nano-warmind | glimmer | glimmer-warmind)
       # The Flare switchers gate, quiesce, accept and roll back by themselves.
       preflight_primary "$target" || { echo "error: $target fails its preflight; $active keeps serving" >&2; return 1; }
       start_primary "$target" || return 1

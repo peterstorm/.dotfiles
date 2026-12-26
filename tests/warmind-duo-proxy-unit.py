@@ -45,7 +45,8 @@ CFG = proxy.DuoModel(SERVED, ALIAS, 1.0)
 NANO_SERVED = "nemochonk-nano-95b-duo-tp1"
 NANO_ALIAS = "warmind-nano-95b-duo-tp1"
 NANO = proxy.DuoModel(NANO_SERVED, NANO_ALIAS, 1.0)
-MODELS = (CFG, NANO)
+GLIMMER = proxy.DuoModel("muse-glimmer-1.5-30b-duo-tp1", "warmind-glimmer-30b-duo-tp1", 1.0)
+MODELS = (CFG, NANO, GLIMMER)
 
 
 def steered(body, path="/v1/chat/completions", method="POST", cfg=CFG):

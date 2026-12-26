@@ -2,8 +2,9 @@
 """The WARMIND endpoint of the DUO Flare servers: :8002 in front of :8000.
 
 A DUO core serves a stock model and its WARMIND variant from one set of weights (`duo`: DeepSeek-
-V4.1-Flash-1214 and WARMIND-1214; `nano`: NemoChonk Nano-95B and WARMIND Nano). A request without `core_parameters.steering_scale` (or with 0.0) is bit-exact stock, 1.0 is
-WARMIND. Neither ARTEX (its profile carries a model id and a base URL) nor Pi (a provider and a
+V4.1-Flash-1214 and WARMIND-1214; `nano`: NemoChonk Nano-95B and WARMIND Nano; `glimmer`:
+Muse-Glimmer-1.5-30B and WARMIND Glimmer). A request without `core_parameters.steering_scale`
+(or with 0.0) is bit-exact stock, 1.0 is WARMIND. Neither ARTEX (its profile carries a model id and a base URL) nor Pi (a provider and a
 model id) can send that field, so this proxy adds it. Clients pick WARMIND by pointing at :8002
 instead of :8000; switching between the two models reloads nothing.
 

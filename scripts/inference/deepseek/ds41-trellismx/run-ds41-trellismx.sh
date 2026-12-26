@@ -2,8 +2,9 @@
 # Serve a prepared, signed Flare core on desktop: the one launcher behind every Flare profile.
 # select-pins.sh chooses the package (TRELLISMX_PROFILE, set by each profile's own wrapper):
 # DeepSeek-V4.1-Flash-1017 (the default, retired), 1214's TrellisMX (`deepseek`), the WARMIND-1214
-# DUO (`duo`/`duo-warmind`), all TP2 across both RTX PRO 6000 Blackwell cards, and the NemoChonk
-# Nano DUO (`nano`/`nano-warmind`) on one. switch-primary.sh starts them through
+# DUO (`duo`/`duo-warmind`), all TP2 across both RTX PRO 6000 Blackwell cards, and on one card the
+# NemoChonk Nano DUO (`nano`/`nano-warmind`) and the Muse Glimmer DUO
+# (`glimmer`/`glimmer-warmind`). switch-primary.sh starts them through
 # switch-ds41-trellismx.sh at these defaults (every knob below cleared) with PCIE_PERF_CHECK=bypass.
 #
 #   run-ds41-trellismx.sh --preflight   everything but the GPUs; prints the launch
@@ -14,14 +15,14 @@
 # The cards it runs on (TRELLISMX_GPUS) and its card's serving settings (TRELLISMX_CARD_ARGS)
 # are fixed in its pins.sh. What this script chooses:
 #   MAX_CONCURRENCY   the pins' TRELLISMX_DEFAULT_CONCURRENCY by default (8 here and for
-#                     1214 and its DUO, 16 for Nano), 1 to the core's
+#                     1214 and its DUO, 16 for Nano and Glimmer), 1 to the core's
 #                     TRELLISMX_CORE_SLOTS: requests decoded at once. The KV cache is what
 #                     GPU memory the serving slots leave, so 8 slots hold more KV than 16
 #                     (runbook: Measured on desktop).
 #   EMBEDDING_TABLES  disk (default): the 188.8 GiB Engram tables are read from the
 #                     package on NVMe through io_uring. ram needs 320 GiB of host
 #                     RAM and is refused on desktop's 96 GB. none, and only none, for a
-#                     model without them (Nano).
+#                     model without them (Nano, Glimmer).
 #   ROW_CACHE         32G (default; 0G without tables), whole GiB: host RAM for Engram rows
 #                     read from disk (flare's --embedding-table-cache-size, 4G there). The
 #                     card's disk example uses 112G, which desktop's 96 GB cannot hold

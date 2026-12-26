@@ -141,23 +141,25 @@ if (!loadedRouting.ok) fail(`invalid model routing policy: ${loadedRouting.error
 // The local catalog is exactly the primaries' served ids (switch-primary.sh; /switch's own tests hold
 // each id to its provider), with what Pi must know of each. Context: the ds4-native launcher's
 // executor context, or the 400K the catalog caps Flare's 1M at (owner's choice, 2026-12-13: quality
-// at longer contexts is unmeasured). Thinking: DeepSeek's own request shape, or for Nano the plain
-// `reasoning_effort` that Mistral's template reads.
+// at longer contexts is unmeasured). Thinking: DeepSeek's own request shape, or for Nano and
+// Glimmer the plain `reasoning_effort` that Mistral's and Meta's templates read.
 type ExpectedModel = Readonly<{ contextWindow: number; thinkingFormat: "deepseek" | undefined }>;
 const NATIVE: ExpectedModel = { contextWindow: 262_144, thinkingFormat: "deepseek" };
 const FLARE_DEEPSEEK: ExpectedModel = { contextWindow: 400_000, thinkingFormat: "deepseek" };
-const FLARE_NANO: ExpectedModel = { contextWindow: 400_000, thinkingFormat: undefined };
+const FLARE_PLAIN: ExpectedModel = { contextWindow: 400_000, thinkingFormat: undefined };
 const expectedCatalog: Readonly<Record<string, Readonly<Record<string, ExpectedModel>>>> = {
   [PRIMARY_PROVIDER]: {
     "deepseek-v4.1-flash-1214-trellismx-tp2": FLARE_DEEPSEEK,
     "deepseek-v4.1-flash-1214-native": NATIVE,
     "warmind-1214-native": NATIVE,
     "deepseek-v4.1-flash-1214-duo-tp2": FLARE_DEEPSEEK,
-    "nemochonk-nano-95b-duo-tp1": FLARE_NANO,
+    "nemochonk-nano-95b-duo-tp1": FLARE_PLAIN,
+    "muse-glimmer-1.5-30b-duo-tp1": FLARE_PLAIN,
   },
   [DUO_WARMIND_PROVIDER]: {
     "warmind-1214-duo-tp2": FLARE_DEEPSEEK,
-    "warmind-nano-95b-duo-tp1": FLARE_NANO,
+    "warmind-nano-95b-duo-tp1": FLARE_PLAIN,
+    "warmind-glimmer-30b-duo-tp1": FLARE_PLAIN,
   },
 };
 const warmindModel = parseModelReference("desktop-vllm/warmind-1214-native");

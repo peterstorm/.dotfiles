@@ -106,7 +106,7 @@ contains "$DOWNLOAD" '/../ds41-trellismx/download-ds41-trellismx.sh" "$@"'
 [ "$(bash -c "source '$SHARED/select-pins.sh' && echo \$TRELLISMX_PROFILE \${TRELLISMX_PINS_DIR##*/}")" = "1017 ds41-trellismx" ] \
   || fail "select-pins.sh must default to the 1017 pins"
 rc=0; err="$(TRELLISMX_PROFILE=../evil bash -c "source '$SHARED/select-pins.sh'" 2>&1)" || rc=$?
-[ "$rc" = 2 ] && [[ "$err" == *"must be 1017, 1214, duo or nano"* ]] || fail "select-pins.sh must refuse an unknown profile with exit 2 (rc=$rc)"
+[ "$rc" = 2 ] && [[ "$err" == *"must be 1017, 1214, duo, nano or glimmer"* ]] || fail "select-pins.sh must refuse an unknown profile with exit 2 (rc=$rc)"
 for shared in run-ds41-trellismx.sh switch-ds41-trellismx.sh build-ds41-trellismx-image.sh download-ds41-trellismx.sh; do
   contains "$SHARED/$shared" 'source "$SCRIPT_DIR/select-pins.sh"'
 done

@@ -1,18 +1,18 @@
 # switch-primary runbook — the desktop's primary-model switcher (2026-11-19)
 
-`switch-primary.sh` decides and sequences which of the seven primaries serves. It holds no
+`switch-primary.sh` decides and sequences which of the nine primaries serves. It holds no
 engine logic: a pure decision (`primary_decide`), the shared idle gate, and each engine's own
 launcher with its gates, acceptance and rollback. Run from any machine — off desktop it re-runs
 itself there over ssh.
 
 ```bash
 ~/.dotfiles/scripts/inference/switch-primary.sh [toggle|PRIMARY|status]
-# PRIMARY: deepseek, deepseek-1214, warmind, duo, duo-warmind, nano or nano-warmind
+# PRIMARY: deepseek, deepseek-1214, warmind, duo, duo-warmind, nano, nano-warmind, glimmer or glimmer-warmind
 ```
 
 ## The primaries
 
-Five containers, seven primaries ([INDEX.md](../INDEX.md) has the launchers and pins):
+Six containers, nine primaries ([INDEX.md](../INDEX.md) has the launchers and pins):
 
 | primary | served id | engine | cards |
 |---|---|---|---|
@@ -23,6 +23,8 @@ Five containers, seven primaries ([INDEX.md](../INDEX.md) has the launchers and 
 | duo-warmind | `warmind-1214-duo-tp2` on :8002 | the `duo` container, through `warmind-duo-proxy` | both |
 | nano | `nemochonk-nano-95b-duo-tp1` | Flare 0.7.9 | GPU 0 |
 | nano-warmind | `warmind-nano-95b-duo-tp1` on :8002 | the `nano` container, through `warmind-duo-proxy` | GPU 0 |
+| glimmer | `muse-glimmer-1.5-30b-duo-tp1` | Flare 0.7.9 | GPU 0 |
+| glimmer-warmind | `warmind-glimmer-30b-duo-tp1` on :8002 | the `glimmer` container, through `warmind-duo-proxy` | GPU 0 |
 
 A Flare primary always starts at its run script's defaults with `PCIE_PERF_CHECK=bypass`:
 `switch-primary.sh` clears every knob the run script reads. Retired names (`glm`, `uncensored`, the
@@ -37,7 +39,7 @@ GLM-5.3 full three, `trellis`) are refused as unknown requests.
   - deepseek-1214 ↔ **warmind** (ds4-native; stop, wait for the GPUs, relaunch with the other WEIGHTS)
   - deepseek has **none** (Flare serves only the stock TrellisMX package): a toggle while it serves
     is an error that names the primaries, never a guess
-  - a DUO pair (duo/duo-warmind, nano/nano-warmind) is one container serving both, so there is nothing
+  - a DUO pair (duo, nano or glimmer with its `-warmind`) is one container serving both, so there is nothing
     to toggle on desktop: refused, naming the pair. Which of the two a client uses is the client's
     state, and Pi's `/switch` resolves it from the session's model
   - crossing engines is always a named request (`… nano`, `… warmind`, …)
@@ -50,7 +52,7 @@ GLM-5.3 full three, `trellis`) are refused as unknown requests.
 ## The sequence
 
 1. **Read active** from the containers themselves (labels, not memory).
-2. Flare targets (deepseek, duo, nano and the WARMIND sides): their switcher does everything itself
+2. Flare targets (deepseek, duo, nano, glimmer and the WARMIND sides): their switcher does everything itself
    (its own idle gate, quiesce, acceptance, rollback), through `shared/hyperflare-switch.sh`. A DUO
    whose switcher is missing is refused before anything stops.
 3. ds4-native targets (deepseek-1214, warmind): preflight, then the **idle endpoint** (only when
@@ -127,3 +129,4 @@ GLM-5.3 full three, `trellis`) are refused as unknown requests.
 - 2026-12-19: `duo` and `duo-warmind`, one container on two ports (DUO runbook).
 - 2026-12-26: `nano` and `nano-warmind`, a second DUO pair, on GPU 0 alone. `glm` and `uncensored` retired
   with every GLM-5.3 weight, image and script (operator: "we dont need it anymore").
+- 2026-12-26: `glimmer` and `glimmer-warmind`, a third DUO pair, on GPU 0 alone like Nano's.

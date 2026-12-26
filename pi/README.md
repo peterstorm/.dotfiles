@@ -240,8 +240,8 @@ this server with the real Neovim adapter, and reads replies this extension write
 ## Local AI Workstation
 
 `models.json` registers two OpenAI-compatible providers on the `desktop` workstation:
-`desktop-vllm` with five **primary** models, served by engines that take turns on port 8000,
-and `desktop-warmind` with two more, the DUO containers' WARMIND on port 8002
+`desktop-vllm` with six **primary** models, served by engines that take turns on port 8000,
+and `desktop-warmind` with three more, the DUO containers' WARMIND on port 8002
 (the full table, with launchers and pins, is `scripts/inference/INDEX.md`). Every
 DeepSeek-V4.1-Flash-1017 model (`warmind`, the 1017 `deepseek`, `trellis`) retired on 2026-12-16
 with its weights; `warmind` returned on 2026-12-17 as WARMIND-1214. Every GLM-5.3 model retired on
@@ -252,6 +252,7 @@ with its weights; `warmind` returned on 2026-12-17 as WARMIND-1214. Every GLM-5.
 - `desktop-vllm/warmind-1214-native` — the `warmind` primary since 2026-12-17: jcartu's WARMIND-1214 (a norm-preserving subspace abliteration of 1214's 132 `attn.wo_b` and `ffn.shared_experts.w2` tensors in layers 4-36; every other tensor DeepSeek's) on the same launcher as `deepseek-1214` (`WEIGHTS=warmind`), in its own container (`ds41-1214-warmind-native`): 1214's Checkpoint, Expert store, layout file and Engram copy with WARMIND's Backbone, which the build checks byte for byte against DeepSeek's. Same 262K context and 4 Lanes. Toggle counterpart of `deepseek-1214`, and what ARTEX runs after `/switch warmind`. Runbook: the `ds41-1214-native` one, *WARMIND-1214*.
 - `desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2` and `desktop-warmind/warmind-1214-duo-tp2` — the `duo` and `duo-warmind` primaries (since 2026-12-19; on jcartu's DUO **v4.0**, PAIR8K 2.60 bpw on Flare 0.7.9, since 2026-12-25): stock 1214 and WARMIND-1214 from **one** container, chosen per request by `steering_scale`. The second provider is desktop's `warmind-duo-proxy` (:8002), which adds the steering Pi cannot send. `/switch duo` ↔ `/switch duo-warmind`, or toggle from a session on either, reloads nothing. 8 slots shared by both, text and images, 400K catalog cap. Runbook `scripts/inference/runbooks/ds41-1214-duo-flare-runbook-2026-12-19.md`.
 - `desktop-vllm/nemochonk-nano-95b-duo-tp1` and `desktop-warmind/warmind-nano-95b-duo-tp1` — the `nano` and `nano-warmind` primaries (since 2026-12-26): Mistral 5 Nano (NemoChonk Nano-95B, a preview) and its WARMIND from one container of jcartu's Nano DUO v3.5.1 core on Flare 0.7.9, chosen per request like the pair above. It runs on **GPU 0 alone**, so ComfyUI can have GPU 1. 16 slots shared by both, text and images, 400K catalog cap of the engine's 1M; `reasoning_effort` `low`, `high` or `max`. Runbook `scripts/inference/runbooks/nemochonk-nano-duo-flare-runbook-2026-12-26.md`.
+- `desktop-vllm/muse-glimmer-1.5-30b-duo-tp1` and `desktop-warmind/warmind-glimmer-30b-duo-tp1` — the `glimmer` and `glimmer-warmind` primaries (since 2026-12-26): Meta's Muse Glimmer 1.5 30B and its WARMIND from one container of jcartu's NVFP4 DUO core on Flare 0.7.9, on **GPU 0 alone** like Nano. 16 slots shared by both, text and images, 400K catalog cap of the engine's 1M; `reasoning_effort` `low`, `medium`, `high` or `xhigh`. Runbook `scripts/inference/runbooks/muse-glimmer-duo-flare-runbook-2026-12-26.md`.
 
 Thinking defaults to **max** everywhere (2026-11-14): each primary's `defaultThinkingLevel`,
 Pi's global `defaultThinkingLevel` (cloud models start at `max` too; Home Manager copies
@@ -264,7 +265,7 @@ Switch the primary with `scripts/inference/switch-primary.sh` (from any machine;
 
 ```bash
 scripts/inference/switch-primary.sh            # toggle stock <-> uncensored on the same engine: deepseek-1214 <-> warmind (none for deepseek; a DUO pair is named, not toggled)
-scripts/inference/switch-primary.sh nano       # or nano-warmind / deepseek / deepseek-1214 / warmind / duo / duo-warmind: exactly that one
+scripts/inference/switch-primary.sh nano       # or nano-warmind / glimmer / glimmer-warmind / deepseek / deepseek-1214 / warmind / duo / duo-warmind: exactly that one
 scripts/inference/switch-primary.sh status
 ```
 
@@ -280,7 +281,7 @@ From inside Pi, `/switch` does the same and moves the session along
 
 ```text
 /switch                 toggle, like the script with no argument
-/switch nano            or nano-warmind / deepseek / deepseek-1214 / warmind / duo / duo-warmind
+/switch nano            or nano-warmind / glimmer / glimmer-warmind / deepseek / deepseek-1214 / warmind / duo / duo-warmind
 /switch status          what serves now, what toggle would do, and whether ARTEX matches
 ```
 
@@ -305,7 +306,7 @@ ARTEX runs at once, all through ARTEX's HTTP API, hot-applied, no restart:
   ARTEX's other profiles are never edited, only deactivated by the activation.
 - **The agent shape.** Each engine decodes a fixed number of requests at once (its Lanes,
   read from the launchers by the tests): ds4-native 4, Flare what each
-  package's pins serve (8, Nano 16). An
+  package's pins serve (8; Nano and Glimmer 16). An
   ARTEX task calls the model from one planner plus `workers` workers, so `/switch` sets
   the widest shape whose callers fit, with task concurrency on:
 
@@ -314,6 +315,7 @@ ARTEX runs at once, all through ARTEX's HTTP API, hot-applied, no restart:
   | `deepseek` (Flare, 1214 TrellisMX) | 8 | 3 | 2 |
   | `duo`, `duo-warmind` (Flare, one DUO container) | 8 | 3 | 2 |
   | `nano`, `nano-warmind` (Flare, one DUO container) | 16 | 3 | 4 |
+  | `glimmer`, `glimmer-warmind` (Flare, one DUO container) | 16 | 3 | 4 |
   | `deepseek-1214`, `warmind` (ds4-native) | 4 | 3 | 1 |
 
   ARTEX reads the worker count when a task starts, so running tasks keep theirs.

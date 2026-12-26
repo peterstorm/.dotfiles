@@ -6,11 +6,12 @@ in `runbooks/` are the source of truth for rationale; the contract tests in
 `tests/` are the source of truth for the pins. [INDEX.md](INDEX.md) maps primaries,
 launchers, runbooks and contracts; retired runbooks live in `runbooks/archive/`.
 
-**Primaries.** Pi offers seven local models, listed with their pins in
+**Primaries.** Pi offers nine local models, listed with their pins in
 [INDEX.md](INDEX.md): DeepSeek-V4.1-Flash-1214 as TrellisMX 2.35 bpw on Flare (`deepseek`,
 Pi's default), on ds4-native (`deepseek-1214`, and `warmind` with jcartu's Backbone) and as the
 WARMIND-1214 DUO on Flare (`duo`, `duo-warmind`: one container), and NemoChonk Nano-95B as a DUO
-on one GPU (`nano`, `nano-warmind`: one container). Retired with their weights: GLM-5.3 full on
+on one GPU (`nano`, `nano-warmind`: one container), and Muse Glimmer 1.5 30B the same way
+(`glimmer`, `glimmer-warmind`). Retired with their weights: GLM-5.3 full on
 2026-12-08, DeepSeek-V4.1-Flash-1017 on 2026-12-16 and GLM-5.3 Flash on 2026-12-26.
 Switch between them with `switch-primary.sh [toggle|PRIMARY|status]`
 from any machine: a pure decision (`primary_decide`, `tests/switch-primary-unit.sh`)
@@ -41,7 +42,9 @@ deepseek/  DeepSeek-V4-Flash-0731 r18 rollback plus the source-guarded
            2.35 bpw package and the image build) behind every Flare profile, chosen by
            select-pins.sh: 1017's (retired 2026-12-16 with its weights) and, through
            their own wrappers, ds41-1214-trellismx/ (the deepseek primary),
-           ds41-1214-duo/ (duo, duo-warmind) and mistral/nemochonk-nano-duo/.
+           ds41-1214-duo/ (duo, duo-warmind), mistral/nemochonk-nano-duo/ and
+           meta/muse-glimmer-duo/.
+meta/      muse-glimmer-duo/, the glimmer and glimmer-warmind primaries, built as mistral/'s.
 mistral/   nemochonk-nano-duo/, the nano and nano-warmind primaries: pins, manifest and
            wrappers over deepseek/ds41-trellismx/'s scripts, on GPU 0 alone.
 shared/    Components more than one profile uses: the credential helper every

@@ -89,7 +89,7 @@ FAMILY_RULES = [
     (re.compile(r"^deepseek-v4\.1-flash"), "deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
     (re.compile(r"^deepseek-v4-flash"), "deepseek-v4-flash", "DeepSeek V4 Flash"),
     (re.compile(r"^qwen3\.8"), "qwen3.8", "Qwen 3.8"),
-    (re.compile(r"^muse-glimmer"), "muse-glimmer", "Muse Glimmer"),
+    (re.compile(r"^(muse|warmind)-glimmer"), "muse-glimmer", "Muse Glimmer"),
     (re.compile(r"^(nemochonk|warmind)-nano"), "nemochonk-nano", "NemoChonk Nano"),
     (re.compile(r"^warmind"), "warmind", "Warmind"),
 ]

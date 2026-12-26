@@ -20,14 +20,18 @@ check() {
   fi
 }
 
-PRIMARIES=(deepseek deepseek-1214 warmind duo duo-warmind nano nano-warmind)
-PRIMARY_RE='(deepseek|deepseek-1214|warmind|duo|duo-warmind|nano|nano-warmind)'
+PRIMARIES=(deepseek deepseek-1214 warmind duo duo-warmind nano nano-warmind glimmer glimmer-warmind)
+PRIMARY_RE='(deepseek|deepseek-1214|warmind|duo|duo-warmind|nano|nano-warmind|glimmer|glimmer-warmind)'
+# The stock member of each DUO pair, and both members of every pair.
+DUO_STOCKS=(duo nano glimmer)
+DUO_MEMBERS=(); for p in "${DUO_STOCKS[@]}"; do DUO_MEMBERS+=("$p" "$p-warmind"); done
 # The DUO pairs: one container each, serving stock (:8000) and WARMIND (:8002) at once. duo_of
 # names a DUO primary's pair by its stock member; empty for every other name.
 duo_of() {
   case "$1" in
     duo | duo-warmind) echo duo ;;
     nano | nano-warmind) echo nano ;;
+    glimmer | glimmer-warmind) echo glimmer ;;
   esac
 }
 is_duo() { [ -n "$(duo_of "$1")" ]; }
@@ -44,7 +48,7 @@ ACTIVES=("${PRIMARIES[@]}" "${RETIRED[@]}" none multiple other:qwen38-27b-bf16 w
 LASTS=("${PRIMARIES[@]}" "${RETIRED[@]}" none "")
 engine() {
   case "$1" in
-    deepseek | duo | duo-warmind | nano | nano-warmind) echo flare ;;
+    deepseek | duo | duo-warmind | nano | nano-warmind | glimmer | glimmer-warmind) echo flare ;;
     deepseek-1214 | warmind) echo ds4-native ;;
     *) echo none ;;
   esac
@@ -54,6 +58,7 @@ model() {
   case "$1" in
     deepseek | deepseek-1214 | warmind | duo | duo-warmind) echo ds41-1214 ;;
     nano | nano-warmind) echo nemochonk-nano ;;
+    glimmer | glimmer-warmind) echo muse-glimmer ;;
     *) echo none ;;
   esac
 }
@@ -61,8 +66,8 @@ model() {
 # weights or by steering).
 alignment() {
   case "$1" in
-    deepseek | deepseek-1214 | duo | nano) echo stock ;;
-    warmind | duo-warmind | nano-warmind) echo uncensored ;;
+    deepseek | deepseek-1214 | duo | nano | glimmer) echo stock ;;
+    warmind | duo-warmind | nano-warmind | glimmer-warmind) echo uncensored ;;
     *) echo none ;;
   esac
 }
@@ -96,7 +101,7 @@ for request in "${REQUESTS[@]}"; do
       fi
       if [[ "$active" =~ ^${PRIMARY_RE}$ ]] || [ "$active" = none ]; then
         case "$request" in
-          deepseek | deepseek-1214 | warmind | duo | duo-warmind | nano | nano-warmind)
+          deepseek | deepseek-1214 | warmind | duo | duo-warmind | nano | nano-warmind | glimmer | glimmer-warmind)
             # An explicit request lands on exactly that primary.
             check "explicit: $ctx" '[ "$d" = "noop:$request" ] || [ "$d" = "start:$request" ]'
             check "noop iff already: $ctx" '[ "$active" != "$request" ] || [ "$d" = "noop:$request" ]'
@@ -236,11 +241,13 @@ check "every primary has a container, and exactly the two of a DUO pair share on
        done
      done )'
 check "a DUO container reads as its stock primary" \
-  '[ "$(primary_of_container "$DUO_CONTAINER")" = duo ] && [ "$(primary_of_container "$NANO_CONTAINER")" = nano ]'
+  '[ "$(primary_of_container "$DUO_CONTAINER")" = duo ] && [ "$(primary_of_container "$NANO_CONTAINER")" = nano ] &&
+   [ "$(primary_of_container "$GLIMMER_CONTAINER")" = glimmer ]'
 check "each DUO pair runs its own switch" \
   '[ "$DUO_SWITCH" = "$ROOT/scripts/inference/deepseek/ds41-1214-duo/switch-ds41-1214-duo.sh" ] &&
-   [ "$NANO_SWITCH" = "$ROOT/scripts/inference/mistral/nemochonk-nano-duo/switch-nemochonk-nano-duo.sh" ]'
-for p in duo nano; do
+   [ "$NANO_SWITCH" = "$ROOT/scripts/inference/mistral/nemochonk-nano-duo/switch-nemochonk-nano-duo.sh" ] &&
+   [ "$GLIMMER_SWITCH" = "$ROOT/scripts/inference/meta/muse-glimmer-duo/switch-muse-glimmer-duo.sh" ]'
+for p in "${DUO_STOCKS[@]}"; do
   check "warmind-duo-proxy serves $p-warmind on :8002 in front of $p on :8000" \
     '( nix="$ROOT/machines/desktop/warmind-duo-proxy.nix"
        grep -Fq "\"--listen 0.0.0.0:$(port_of_primary "$p-warmind")\"" "$nix" &&
@@ -270,7 +277,7 @@ dispatch_dir="$(mktemp -d)"
 # shellcheck disable=SC2016 # expanded by the stub, not here
 printf '#!/usr/bin/env bash\necho "ds41-1214-run PCIE=${PCIE_PERF_CHECK-unset} WEIGHTS=${WEIGHTS-unset} $*"\n' >"$dispatch_dir/ds41-1214-run"
 # A Flare switcher's stub prints every knob its launcher reads, and the profile.
-for stub in deepseek-switch duo-switch nano-switch; do
+for stub in deepseek-switch duo-switch nano-switch glimmer-switch; do
   # shellcheck disable=SC2016 # expanded by the stub, not here
   printf '#!/usr/bin/env bash\necho "%s PCIE=${PCIE_PERF_CHECK-unset} KNOBS=${MAX_CONCURRENCY-}${EMBEDDING_TABLES-}${ROW_CACHE-}${PREFIX_CACHE-}${SCHEDULER-}${TRELLISMX_ROOT-}${TRELLISMX_PROFILE-} $*"\n' "$stub" \
     >"$dispatch_dir/$stub"
@@ -303,12 +310,13 @@ check "stop none does nothing" '[ -z "$(stop_primary none)" ]'
 # A DUO pair: one switcher for both, at the same cleared knobs and PCIe bypass as deepseek.
 DUO_SWITCH="$dispatch_dir/duo-switch"
 NANO_SWITCH="$dispatch_dir/nano-switch"
-for p in duo nano; do
+GLIMMER_SWITCH="$dispatch_dir/glimmer-switch"
+for p in "${DUO_STOCKS[@]}"; do
   check "a DUO profile ($p) without an executable switcher fails preflight, naming it" \
     '! preflight_primary "$p" 2>/dev/null && [[ "$(preflight_primary "$p-warmind" 2>&1)" == *"has no switcher"*"$dispatch_dir/$p-switch"* ]]'
 done
-chmod +x "$dispatch_dir/duo-switch" "$dispatch_dir/nano-switch"
-for p in duo duo-warmind nano nano-warmind; do
+chmod +x "$dispatch_dir/duo-switch" "$dispatch_dir/nano-switch" "$dispatch_dir/glimmer-switch"
+for p in "${DUO_MEMBERS[@]}"; do
   stub="$(duo_of "$p")-switch"
   check "$p with its switcher passes preflight here (its transaction preflights itself)" 'preflight_primary "$p"'
   check "start $p runs its pair's switcher at the launcher's defaults with the PCIe bypass" \
@@ -365,6 +373,10 @@ state; running[$NANO_CONTAINER]=0; running[$DUO_CONTAINER]=0
 check "both DUO containers up" '[ "$(read_active)" = multiple ]'
 state; finished[$NANO_CONTAINER]=2026-12-26T10:00:00Z; finished[$DUO_CONTAINER]=2026-12-26T09:00:00Z
 check "the Nano container stopped last reads as nano" '[ "$(read_last)" = nano ]'
+state; running[$GLIMMER_CONTAINER]=0
+check "active glimmer (the Glimmer container, which serves glimmer-warmind too)" '[ "$(read_active)" = glimmer ]'
+state; running[$GLIMMER_CONTAINER]=0; running[$NANO_CONTAINER]=0
+check "both one-card containers up" '[ "$(read_active)" = multiple ]'
 state; running[qwen38-27b-bf16]=0
 check "foreign profile on the GPUs" '[ "$(read_active)" = "other:qwen38-27b-bf16" ]'
 state; running[$DS41_1017_CONTAINER]=0; label[$DS41_1017_CONTAINER]=deepseek-v4.1-flash-native
@@ -411,7 +423,7 @@ run_switch() {
 
 # Every Flare primary takes one path: its preflight here, then its own switcher gates, quiesces and
 # rolls back, so this script never idles, stops or restores around it.
-for p in deepseek duo duo-warmind nano nano-warmind; do
+for p in deepseek "${DUO_MEMBERS[@]}"; do
   for from in deepseek-1214 warmind; do
     run_switch "$p" "$from"
     check "$from to $p: preflight, then its own switcher does gate and rollback" \
@@ -539,6 +551,17 @@ done
 run duo-warmind
 check "duo-warmind while Nano serves starts the DUO container" \
   '[ "$request_rc" = 0 ] && [ "$calls" = "preflight:duo-warmind start:duo-warmind report:duo-warmind" ]'
+run glimmer
+check "glimmer while Nano serves starts the Glimmer container, though each uses one card" \
+  '[ "$request_rc" = 0 ] && [ "$calls" = "preflight:glimmer start:glimmer report:glimmer" ]'
+state; running[$GLIMMER_CONTAINER]=0
+run status
+check "status names glimmer's served id and says toggle is refused, naming the Glimmer pair" \
+  '[ "$request_rc" = 0 ] && [[ "$request_out" == *"active:     glimmer (muse-glimmer-1.5-30b-duo-tp1)"* ]] && [[ "$request_out" == *"name glimmer or glimmer-warmind"* ]] && [ -z "$calls" ]'
+for p in glimmer glimmer-warmind; do
+  run "$p"
+  check "$p while Glimmer serves: reported, nothing stopped or started" '[ "$request_rc" = 0 ] && [ "$calls" = "report:$p" ]'
+done
 for retired in "${RETIRED[@]}"; do
   run "$retired"
   check "a retired primary ($retired) cannot be requested: refused, nothing touched" \
