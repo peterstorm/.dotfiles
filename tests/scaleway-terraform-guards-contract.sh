@@ -8,16 +8,18 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
 block() { # block DIR TYPE NAME: that resource, without comments, one space between words
-  cat "$1"/*.tf | awk -v head="resource \"$2\" \"$3\" {" '$0 == head { on = 1 } on { print } on && /^}/ { exit }' | sed -E 's/#.*//; s/[[:space:]]+/ /g; s/^ //'
+  # It reads to the end, and so does `has`: who stops early ends the writer before it with SIGPIPE, a failure here.
+  cat "$1"/*.tf | awk -v head="resource \"$2\" \"$3\" {" '$0 == head { on = 1 } on { print } on && /^}/ { on = 0 }' | sed -E 's/#.*//; s/[[:space:]]+/ /g; s/^ //'
 }
+has() { grep -cx "$1" >/dev/null; } # has LINE: it is in what is read
 problem() { # problem DIR: the first thing that is wrong, or nothing
   local dir=$1 group r
   for r in "scaleway_rdb_instance chatbot" "scaleway_rdb_database chatbot" "scaleway_object_bucket database_backups"; do
     # shellcheck disable=SC2086 # a type and a name
-    block "$dir" $r | grep -qx 'prevent_destroy = true' || { echo "$r can be destroyed"; return; }
+    block "$dir" $r | has 'prevent_destroy = true' || { echo "$r can be destroyed"; return; }
   done
   ! grep -rqE '^[[:space:]]*load_balancer\b' "$dir"/*.tf || { echo "the database has a public endpoint"; return; }
-  block "$dir" scaleway_rdb_instance chatbot | grep -qx 'encryption_at_rest = true' || { echo "the database is not encrypted at rest"; return; }
+  block "$dir" scaleway_rdb_instance chatbot | has 'encryption_at_rest = true' || { echo "the database is not encrypted at rest"; return; }
   group=$(block "$dir" scaleway_instance_security_group chatbot)
   grep -qx 'inbound_default_policy = "drop"' <<<"$group" || { echo "the firewall lets in what no rule names"; return; }
   [ "$(grep -E '^(dynamic "inbound_rule"|inbound_rule|for_each|port|protocol|action)' <<<"$group")" = 'dynamic "inbound_rule" {
@@ -29,8 +31,8 @@ inbound_rule {
 action = "accept"
 protocol = "ICMP"' ] || { echo "the firewall must accept TCP 22, 80 and 443, and ICMP, only"; return; }
   [ "$(cat "$dir"/*.tf | grep -cE '^resource "scaleway_instance_security_group')" = 1 ] || { echo "a second security group"; return; }
-  block "$dir" scaleway_instance_server chatbot | grep -qx 'security_group_id = scaleway_instance_security_group.chatbot.id' || { echo "the server is not behind the firewall"; return; }
-  block "$dir" scaleway_instance_server chatbot | grep -qx 'delete_on_termination = false' || { echo "deleting the server deletes its disk"; return; }
+  block "$dir" scaleway_instance_server chatbot | has 'security_group_id = scaleway_instance_security_group.chatbot.id' || { echo "the server is not behind the firewall"; return; }
+  block "$dir" scaleway_instance_server chatbot | has 'delete_on_termination = false' || { echo "deleting the server deletes its disk"; return; }
 }
 
 found=$(problem "$ROOT/k8s/terraform-scaleway")
