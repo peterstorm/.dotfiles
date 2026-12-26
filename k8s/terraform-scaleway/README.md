@@ -78,6 +78,11 @@ pg_restore --exit-on-error --no-owner --no-acl --no-comments \
 `--no-comments`, because `chatbot` may not comment on an extension that `admin` created. `chatbot.dump` is
 everyone's data in plaintext: keep it out of this public repository's checkout, and delete it afterwards.
 
+Then move to the new database. Two places name it: `DATABASE_URL` in `scripts/seal-scaleway-chatbot.sh`,
+and `PGDATABASE` in `machines/scaleway/backup.nix`. Change both (their contract tests name it too), seal
+again, get it on `main` and rebuild the node. Forget the second and the nightly job goes on dumping the old
+database, and reports success.
+
 `tests/scaleway-backup-check.nix` (`nix build .#checks.x86_64-linux.scaleway-backup`) runs the dump
 against a real PostgreSQL and S3 server and restores it.
 
@@ -271,6 +276,10 @@ nothing names any more:
 kubectl -n chatbot get deploy chatbot -o yaml | grep -oE 'chatbot-(env|settings|database-ca)-[a-z0-9]+' | sort -u   # keep
 kubectl -n chatbot get secrets,configmaps -o name | grep -E 'chatbot-(env|settings|database-ca)-'                  # all
 ```
+
+The database's address and CA are sealed twice, for the chatbot and for the nightly dump. After a change to
+either, run both `scripts/seal-scaleway-chatbot.sh` and `scripts/seal-scaleway-backup.sh` again, get the
+files on `main` and rebuild the node.
 
 The root volume has `delete_on_termination = false`: destroying the server keeps the disk, so
 Redis's volume survives a mistaken `terraform destroy`; delete the volume by hand when you mean it.

@@ -16,7 +16,8 @@ ACCESS=SCWFAKEACCESSKEY0000
 SECRET=00000000-0000-4000-8000-0000fa4e5ec7 # a fixture, not a credential
 good="$ACCESS"$'\n'"$SECRET"$'\n'
 mkdir "$tmp/bin"
-for t in curl terraform; do ln -s "$ROOT/tests/fixtures/fake-backup-tools.sh" "$tmp/bin/$t"; done
+ln -s "$ROOT/tests/fixtures/fake-backup-tools.sh" "$tmp/bin/curl"
+ln -s "$ROOT/tests/fixtures/fake-scaleway-terraform.sh" "$tmp/bin/terraform"
 age-keygen -o "$tmp/key.txt" 2>/dev/null
 pub=$(age-keygen -y "$tmp/key.txt")
 export SOPS_AGE_KEY_FILE="$tmp/key.txt"
@@ -29,13 +30,15 @@ seal() { # seal STDIN [ENV=value ...]: in a fresh repo that already holds a seal
   repo=$tmp/repo$cases sealed=$tmp/repo$cases/secrets/hosts/scaleway/backup.yaml
   mkdir -p "$repo/scripts" "$repo/machines/scaleway" "$(dirname "$sealed")"
   cp "$SEAL" "$repo/scripts/seal-scaleway-backup.sh"
+  cp -R "$ROOT/scripts/lib" "$repo/scripts/"
   cp "$ROOT/machines/scaleway/backup.json" "$repo/machines/scaleway/"
   printf 'creation_rules:\n  - path_regex: %s\n    key_groups:\n    - age:\n      - %s\n' \
     "${RULE:-secrets/hosts/.*\\.yaml\$}" "$pub" >"$repo/.sops.yaml"
   echo previous >"$sealed"
   : >"$tmp/argv"
+  : >"$tmp/sent"
   RC=0
-  OUT=$(printf '%s' "$stdin" | env CURL="$tmp/bin/curl" TERRAFORM="$tmp/bin/terraform" FAKE_ARGV="$tmp/argv" "$@" \
+  OUT=$(printf '%s' "$stdin" | env CURL="$tmp/bin/curl" TERRAFORM="$tmp/bin/terraform" FAKE_ARGV="$tmp/argv" FAKE_SENT="$tmp/sent" "$@" \
     sh "$repo/scripts/seal-scaleway-backup.sh" 2>&1) || RC=$?
 }
 kept() { # kept WANT_RC WHY
@@ -53,6 +56,13 @@ seal "$good"
 case "$(value db_ca)" in *"BEGIN CERTIFICATE"*"fixture"*) ;; *) fail "db_ca" ;; esac
 if grep -qF "$SECRET" "$sealed" "$tmp/argv"; then fail "the secret leaked into the file or argv"; fi
 case "$OUT" in *"$SECRET"*) fail "the secret was printed" ;; esac
+
+# A 403 says something about the key only if the request carried it, signed, to the dumps' own bucket.
+bucket=$(jq -r '"https://\(.bucket).s3.\(.region).scw.cloud/seal-check"' "$ROOT/machines/scaleway/backup.json")
+region=$(jq -r .region "$ROOT/machines/scaleway/backup.json")
+for method in PUT GET DELETE; do
+  printf '%s aws:amz:%s:s3 %s\nuser = "%s:%s"\n' "$method" "$region" "$bucket" "$ACCESS" "$SECRET"
+done | diff - "$tmp/sent" || fail "the three requests must carry the key to the bucket"
 
 seal "$good" FAKE_PUT=403;      kept 1 "a key that cannot write"
 seal "$good" FAKE_GET=200;      kept 1 "a key that can read"

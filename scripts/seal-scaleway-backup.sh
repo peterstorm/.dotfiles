@@ -10,11 +10,12 @@
 #
 # The key belongs to its own IAM application whose only permission set is ObjectStorageObjectsWrite on
 # the project (k8s/terraform-scaleway/README.md, "The backup key"). The node holds it, so the check is
-# that it can write a dump and can do nothing to one already there:
+# that it can write a dump and can neither read nor delete one:
 #   - PUT    <bucket>/seal-check  must answer 200
 #   - GET    <bucket>/seal-check  must answer 403
 #   - DELETE <bucket>/seal-check  must answer 403
-# The object it leaves behind holds no data and expires with the dumps.
+# It can still overwrite one, so the bucket keeps the old version for 14 days (backup.tf). The object the
+# check leaves behind holds no data and expires with the dumps.
 #
 # The secret key reaches curl as a config on stdin (-K -), never argv, and is never printed. The sealed
 # file replaces the previous one by rename: a failed run leaves the old secret intact. Pinned by
@@ -25,18 +26,14 @@ set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 cd "$here/.."
+. scripts/lib/scaleway-seal.sh
 
 curl_bin=${CURL:-curl}
-terraform_bin=${TERRAFORM:-terraform}
 sealed=secrets/hosts/scaleway/backup.yaml
 
 usage() {
   printf '%s\n' "usage: two lines on stdin (access key, then secret key) | $0" >&2
   exit 2
-}
-refuse() {
-  echo "not sealed: $*" >&2
-  exit 1
 }
 
 ACCESS=
@@ -48,15 +45,7 @@ case $ACCESS in SCW*) ;; *) echo "the access key should start with SCW; were the
 printf '%s\n' "$SECRET" | grep -q '^[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}$' \
   || { echo "the secret key is not a UUID; were the two lines swapped?" >&2; usage; }
 
-output() {
-  "$terraform_bin" -chdir=k8s/terraform-scaleway output -raw "$1" \
-    || refuse "\`terraform output $1\` failed (apply k8s/terraform-scaleway first)"
-}
-db_host=$(output database_host)
-db_port=$(output database_port)
-db_ca=$(output database_ca)
-[ -n "$db_host" ] && [ -n "$db_port" ] || refuse "terraform has no address for the database"
-case $db_ca in *"BEGIN CERTIFICATE"*) ;; *) refuse "terraform output database_ca is not a PEM certificate" ;; esac
+read_database_endpoint
 
 region=$(jq -er .region machines/scaleway/backup.json)
 bucket=$(jq -er .bucket machines/scaleway/backup.json)
@@ -77,14 +66,6 @@ for method in GET DELETE; do
 done
 echo "ok: the key can write to $bucket, and cannot read or delete"
 
-new="$sealed.new"
-mkdir -p "$(dirname "$sealed")"
-if ! A="$ACCESS" S="$SECRET" H="$db_host" P="$db_port" C="$db_ca" \
-  jq -n '{s3_access_key: env.A, s3_secret_key: env.S, db_host: env.H, db_port: env.P, db_ca: env.C}' \
-  | sops --encrypt --input-type json --output-type yaml --filename-override "$sealed" /dev/stdin >"$new"; then
-  rm -f "$new"
-  echo "not sealed: sops failed; the previous sealed file, if any, is untouched" >&2
-  exit 3
-fi
-mv "$new" "$sealed"
+A="$ACCESS" S="$SECRET" H="$db_host" P="$db_port" C="$db_ca" \
+  jq -n '{s3_access_key: env.A, s3_secret_key: env.S, db_host: env.H, db_port: env.P, db_ca: env.C}' | seal_to "$sealed"
 echo "sealed: $sealed; commit it (nix ignores untracked files)"

@@ -35,8 +35,7 @@ in
       automatic = true;
       options = "--delete-older-than 10d";
     };
-    # nixos-anywhere --build-on remote and later `nixos-rebuild --target-host` push closures as
-    # peterstorm.
+    # `nixos-rebuild --target-host` pushes closures as peterstorm.
     settings.trusted-users = [ "root" "peterstorm" ];
   };
 

@@ -104,6 +104,12 @@ done
 install "$tmp/ok" "$IP" -- FAKE_NIXOS=installer
 [ "$RC" -eq 0 ] || fail "a rerun over the installer must install; exit $RC"$'\n'"$OUT"
 
+# 3b. No answer is not "nothing installed".
+for answer in lost "" garbage; do
+  install "$tmp/ok" "$IP" -- FAKE_OS_ANSWER="$answer"
+  refused "a target that does not say what runs on it ('$answer')"
+done
+
 # 4. Disks: none, two, or not the declared one.
 install "$tmp/ok" "$IP" -- FAKE_DISKS=""
 refused "no disk"

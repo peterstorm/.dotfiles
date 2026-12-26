@@ -27,9 +27,9 @@ set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 cd "$here/.."
+. scripts/lib/scaleway-seal.sh
 
 curl_bin=${CURL:-curl}
-terraform_bin=${TERRAFORM:-terraform}
 sealed=k8s/argocd-scaleway/chatbot/secrets.enc.yaml
 owner=peterstorm
 package=$owner/chatbot
@@ -37,10 +37,6 @@ package=$owner/chatbot
 usage() {
   printf '%s\n' "usage: three lines on stdin (Claude key, Resend key, GitHub token) | $0" >&2
   exit 2
-}
-refuse() {
-  echo "not sealed: $*" >&2
-  exit 1
 }
 
 CLAUDE=
@@ -57,15 +53,7 @@ case $CLAUDE in sk-ant-*) ;; *) echo "the Claude key should start with sk-ant-; 
 case $RESEND in re_*) ;; *) echo "the Resend key should start with re_; were the lines swapped?" >&2; usage ;; esac
 case $GITHUB in ghp_*) ;; *) echo "the GitHub token should be a classic one (ghp_): ghcr.io takes no other kind" >&2; usage ;; esac
 
-output() {
-  "$terraform_bin" -chdir=k8s/terraform-scaleway output -raw "$1" \
-    || refuse "\`terraform output $1\` failed (apply k8s/terraform-scaleway first)"
-}
-db_host=$(output database_host)
-db_port=$(output database_port)
-db_ca=$(output database_ca)
-[ -n "$db_host" ] && [ -n "$db_port" ] || refuse "terraform has no address for the database"
-case $db_ca in *"BEGIN CERTIFICATE"*) ;; *) refuse "terraform output database_ca is not a PEM certificate" ;; esac
+read_database_endpoint
 db_password=$(sops -d --extract '["chatbot_password"]' secrets/hosts/scaleway/postgres.yaml) \
   || refuse "cannot decrypt the database password (this needs an operator's age key)"
 [ -n "$db_password" ] || refuse "the database password is empty"
@@ -110,10 +98,9 @@ answer=$(ask "user = \"$owner:$GITHUB\"" "https://ghcr.io/token?service=ghcr.io&
 [ "$(status_of "$answer")" = 200 ] || refuse "ghcr.io answered $(status_of "$answer"): this token cannot pull $package (publish the image first; the token needs read:packages)"
 echo "ok: the token can pull $package"
 
-new="$sealed.new"
 # One List, so that one file holds three Secrets. needs-hash puts a hash of the content in the name of the
 # two the server reads, so a new value rolls it. How Argo CD treats them is in kustomization.yaml.
-if ! G="$generated" C="$CLAUDE" R="$RESEND" P="$db_password" H="$db_host" T="$db_port" CA="$db_ca" \
+G="$generated" C="$CLAUDE" R="$RESEND" P="$db_password" H="$db_host" T="$db_port" CA="$db_ca" \
   U="$owner" K="$GITHUB" jq -n '
   def secret(name; hash): {apiVersion: "v1", kind: "Secret", metadata: ({name: name}
     + if hash then {annotations: {"kustomize.config.k8s.io/needs-hash": "true"}} else {} end)};
@@ -125,10 +112,5 @@ if ! G="$generated" C="$CLAUDE" R="$RESEND" P="$db_password" H="$db_host" T="$db
     secret("chatbot-database-ca"; true) + {type: "Opaque", stringData: {"database-ca.crt": env.CA}},
     secret("ghcr"; false) + {type: "kubernetes.io/dockerconfigjson", stringData: {".dockerconfigjson":
       ({auths: {"ghcr.io": {username: env.U, password: env.K, auth: ("\(env.U):\(env.K)" | @base64)}}} | tojson)}}
-  ]}' | sops --encrypt --input-type json --output-type yaml --filename-override "$sealed" /dev/stdin >"$new"; then
-  rm -f "$new"
-  echo "not sealed: sops failed; the previous sealed file, if any, is untouched" >&2
-  exit 3
-fi
-mv "$new" "$sealed"
+  ]}' | seal_to "$sealed"
 echo "sealed: $sealed; once it is on main, Argo CD applies it and rolls the server"

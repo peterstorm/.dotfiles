@@ -49,9 +49,11 @@ spec:
               memory: 1280Mi
             limits:
               memory: 1536Mi
+          # -e: without it an error reply, such as LOADING while it reads its file back, still exits 0. Not for
+          # liveness, where a long load would get Redis killed.
           readinessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              command: ["redis-cli", "-e", "ping"]
             periodSeconds: 10
           livenessProbe:
             exec:

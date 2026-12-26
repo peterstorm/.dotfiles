@@ -33,6 +33,7 @@ set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 cd "$here/.."
+. scripts/lib/scaleway-seal.sh
 
 api=${SCW_API:-https://api.scaleway.com}
 curl_bin=${CURL:-curl}
@@ -64,9 +65,9 @@ status=$(printf 'header = "X-Auth-Token: %s"\n' "$SECRET" \
       "$api/instance/v1/zones/$zone/servers?project=$project&per_page=1" || echo 000)
 case $status in
   200) echo "ok: the key authenticates and can see project $project" ;;
-  401) echo "not sealed: the secret key was rejected (401); copy it again" >&2; exit 1 ;;
-  403) echo "not sealed: the key's policy does not cover project $project (403)" >&2; exit 1 ;;
-  *) echo "not sealed: the check answered $status, expected 200" >&2; exit 1 ;;
+  401) refuse "the secret key was rejected (401); copy it again" ;;
+  403) refuse "the key's policy does not cover project $project (403)" ;;
+  *) refuse "the check answered $status, expected 200" ;;
 esac
 
 # Informational and public: is the planned server type in stock in the planned zone?
@@ -81,14 +82,6 @@ case $availability in
   *) echo "info: could not determine $server_type availability in $zone" ;;
 esac
 
-mkdir -p "$(dirname "$sealed")"
-new="$sealed.new"
-if ! SCW_A="$ACCESS" SCW_S="$SECRET" SCW_P="$project" \
-  jq -n '{access_key: env.SCW_A, secret_key: env.SCW_S, project_id: env.SCW_P}' \
-  | sops --encrypt --input-type json --output-type yaml --filename-override "$sealed" /dev/stdin >"$new"; then
-  rm -f "$new"
-  echo "not sealed: sops failed; the previous sealed file, if any, is untouched" >&2
-  exit 3
-fi
-mv "$new" "$sealed"
+SCW_A="$ACCESS" SCW_S="$SECRET" SCW_P="$project" \
+  jq -n '{access_key: env.SCW_A, secret_key: env.SCW_S, project_id: env.SCW_P}' | seal_to "$sealed"
 echo "sealed: $sealed"

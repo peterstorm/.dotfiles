@@ -41,7 +41,7 @@ resource "scaleway_instance_ip" "chatbot" {
 }
 
 # The only firewall in front of the node: NixOS's is off because it breaks Cilium's datapath
-# (roles/k3s). So the k3s API (6443), the kubelet and Hubble stay unreachable from outside; reach
+# (roles/k3s). So the k3s API (6443) and the kubelet stay unreachable from outside; reach
 # the API through ssh (k8s/terraform-scaleway/README.md).
 resource "scaleway_instance_security_group" "chatbot" {
   name                    = "chatbot"

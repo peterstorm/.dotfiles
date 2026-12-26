@@ -14,7 +14,7 @@
 # not start again without them. README, "Changing it later", says how to clear them out.
 #
 # secrets.enc.yaml is written by scripts/seal-scaleway-chatbot.sh after `terraform apply`. Until it
-# exists this app cannot be built and Argo CD deploys nothing.
+# exists this app cannot be built and Argo CD deploys nothing of it.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

@@ -13,7 +13,6 @@
 let
   backup = builtins.fromJSON (builtins.readFile ./backup.json);
   file = "backup.yaml";
-  isSealed = builtins.pathExists (../../secrets/hosts/scaleway + "/${file}");
 
   # The operators, from the one place that names them.
   sopsYaml = builtins.readFile ../../.sops.yaml;
@@ -31,21 +30,28 @@ let
     db_password = { file = "postgres.yaml"; key = "chatbot_password"; };
   };
   secretName = name: "backup-${name}";
+  inherit (config.dotfiles.offsiteBackup) sealed;
 in
 {
   imports = [ inputs.sops-nix.nixosModules.sops ];
 
+  # An option, so that tests/scaleway-backup-wiring-contract.sh can check the job before the secret exists.
+  options.dotfiles.offsiteBackup.sealed = lib.mkOption {
+    type = lib.types.bool;
+    default = builtins.pathExists (../../secrets/hosts/scaleway + "/${file}");
+    internal = true;
+    description = "Whether the job's secret is in the tree.";
+  };
+
   config = lib.mkMerge [
     # Placed by scripts/install-scaleway-node.sh; roles/k3s hands the same identity to ksops.
-    { sops.age.keyFile = "/var/lib/sops-nix/keys.txt"; }
+    {
+      sops.age.keyFile = "/var/lib/sops-nix/keys.txt";
+      warnings = lib.optional (!sealed)
+        "pg-offsite-backup left out: secrets/hosts/scaleway/${file} is not sealed, so the database has no copy outside its region (scripts/seal-scaleway-backup.sh, after terraform apply).";
+    }
 
-    (lib.mkIf (!isSealed) {
-      warnings = [
-        "pg-offsite-backup left out: secrets/hosts/scaleway/${file} is not sealed, so the database has no copy outside its region (scripts/seal-scaleway-backup.sh, after terraform apply)."
-      ];
-    })
-
-    (lib.mkIf isSealed (lib.mkMerge [
+    (lib.mkIf sealed (lib.mkMerge [
       (util.sops.mkSecrets
         (lib.mapAttrsToList
           (name: s: util.sops.hostSecret (secretName name) s.file (s.key or name) { owner = null; group = null; })
@@ -62,10 +68,15 @@ in
             BACKUP_RECIPIENTS = "${recipient "peterstorm"} ${recipient "hansen142"}";
             PGUSER = "chatbot";
             PGDATABASE = "chatbot";
+            # Not verify-full: the CA is this instance's own and signs no other server, so the name adds
+            # nothing, and a certificate that does not carry the private address must not stop the dump.
             PGSSLMODE = "verify-ca";
           };
           serviceConfig = {
             Type = "oneshot";
+            # A oneshot has no limit of its own: a dump that hangs would never count as failed, and would
+            # hold up every later night. The upload alone may take 30 minutes.
+            TimeoutStartSec = "2h";
             ExecStart = lib.getExe (import ./backup-package.nix { inherit pkgs; });
             LoadCredential = lib.mapAttrsToList
               (name: _: "${name}:${config.sops.secrets.${secretName name}.path}")

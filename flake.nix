@@ -61,8 +61,8 @@
         checks.asus-fan-control = import ./tests/asus-fan-control-check.nix { inherit pkgs; };
         checks.warmind-duo-proxy = import ./tests/warmind-duo-proxy-check.nix { inherit pkgs; };
         checks.router-state = import ./tests/router-state-check.nix { inherit pkgs; };
-        # A NixOS VM test, so Linux only.
-        checks.scaleway-backup = lib.mkIf (system == "x86_64-linux") (import ./tests/scaleway-backup-check.nix { inherit pkgs; });
+        # A NixOS VM test, so Linux only: under a null name the check does not exist at all.
+        checks.${if system == "x86_64-linux" then "scaleway-backup" else null} = import ./tests/scaleway-backup-check.nix { inherit pkgs; };
 
         legacyPackages.homeManagerConfigurations = {
 

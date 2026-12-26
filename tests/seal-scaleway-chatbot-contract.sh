@@ -20,7 +20,8 @@ trap 'rm -rf "$tmp"' EXIT
 CLAUDE=sk-ant-fixture-claude-0001 RESEND=re_fixture_resend_0001 GITHUB=ghp_fixtureGithub0001 PASSWORD='p@ss/w:rd#1'
 good="$CLAUDE"$'\n'"$RESEND"$'\n'"$GITHUB"$'\n'
 mkdir "$tmp/bin"
-for t in curl terraform jq sops; do ln -s "$ROOT/tests/fixtures/fake-chatbot-tools.sh" "$tmp/bin/$t"; done
+for t in curl jq sops; do ln -s "$ROOT/tests/fixtures/fake-chatbot-tools.sh" "$tmp/bin/$t"; done
+ln -s "$ROOT/tests/fixtures/fake-scaleway-terraform.sh" "$tmp/bin/terraform"
 age-keygen -o "$tmp/key.txt" 2>/dev/null
 pub=$(age-keygen -y "$tmp/key.txt")
 export SOPS_AGE_KEY_FILE="$tmp/key.txt"
@@ -30,13 +31,13 @@ fresh() { # a repo in which nothing is sealed yet
   rm -rf "$repo" "$tmp/origin.git"
   mkdir -p "$repo/scripts" "$repo/$APP" "$repo/secrets/hosts/scaleway"
   cp "$SEAL" "$repo/scripts/seal-scaleway-chatbot.sh"
+  cp -R "$ROOT/scripts/lib" "$repo/scripts/"
   cp "$ROOT/$APP"/*.yaml "$ROOT/$APP"/*.env "$repo/$APP/"
   rm -f "$sealed"
   git init -q --bare "$tmp/origin.git" 2>/dev/null; git -C "$repo" init -q -b main; git -C "$repo" remote add origin "$tmp/origin.git"
   printf 'creation_rules:\n  - path_regex: .*\\.yaml$\n    key_groups:\n    - age:\n      - %s\n' "$pub" >"$repo/.sops.yaml"
   jq -n --arg p "$PASSWORD" '{chatbot_password: $p}' | (cd "$repo" && sops --encrypt --input-type json --output-type yaml \
-    --filename-override secrets/hosts/scaleway/postgres.yaml /dev/stdin) >"$tmp/postgres.yaml"
-  cp "$tmp/postgres.yaml" "$repo/secrets/hosts/scaleway/postgres.yaml"
+    --filename-override secrets/hosts/scaleway/postgres.yaml /dev/stdin) >"$repo/secrets/hosts/scaleway/postgres.yaml"
 }
 seal() { # seal STDIN [ENV=value ...]
   stdin=$1
@@ -192,9 +193,9 @@ seal "$good"; refused "a first run that cannot ask origin"
 fresh; seal "$good"; sealed_ok "a first run again"
 git -C "$repo" add "$APP/secrets.enc.yaml"; git -C "$repo" -c user.name=t -c user.email=t@t commit -qm sealed; git -C "$repo" push -q origin main:elsewhere
 git -C "$repo" checkout -q --orphan old; rm -rf "$sealed"; git -C "$repo" branch -q -D main
-seal "$good"; [ "$RC" -eq 1 ] && [ ! -e "$sealed" ] || fail "a first run although the secrets are in git: exit $RC"
+seal "$good"; refused "a first run although the secrets are in git"
 git -C "$repo" remote set-url origin "$tmp/nowhere"
-seal "$good"; [ "$RC" -eq 1 ] && [ ! -e "$sealed" ] || fail "a first run that cannot ask origin: exit $RC"
+seal "$good"; refused "a first run with the secrets in git that cannot ask origin"
 
 fresh; seal "$good"; sealed_ok "a first run again"
 sops -d --output-type json "$sealed" | jq 'del(.items[0].stringData.APP_ENCRYPTION_KEY)' \
