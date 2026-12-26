@@ -59,7 +59,8 @@ downloading and rebuilding per its runbook.
 builds (exl3, nvfp4, spark, qad2) were deleted with their weights, cores, images, launchers, contracts and
 Pi entries (operator: "we dont need it anymore"). GLM-5.3 full went on 2026-12-08. The scripts are in git
 history before that date; the runbooks are in `archive/`. What the Flare profiles shared with them moved to
-`shared/` (`hyperflare-switch.sh`, `hyperflare-workstation.sh`).
+`shared/` (`hyperflare-switch.sh`, `hyperflare-workstation.sh`; `comfyui-gpu.sh`, split out of the latter,
+says which card ComfyUI holds, for the launchers of both engines).
 
 ## Runbook map (live)
 

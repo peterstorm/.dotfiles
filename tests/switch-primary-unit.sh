@@ -207,14 +207,13 @@ check "report duo-warmind, exactly" \
 check "report refuses an unknown primary" '! report qwen >/dev/null 2>&1'
 check "report refuses a retired primary" '! report trellis >/dev/null 2>&1'
 
-# The served-id mapping round-trips for every primary and rejects strangers.
-for primary in "${PRIMARIES[@]}"; do
-  check "round-trip $primary" '[ "$(primary_of_served "$(served_of_primary "$primary")")" = "$primary" ]'
-done
-check "unknown served id" '[ -z "$(primary_of_served qwen3.8-27b)" ]'
+# Every primary serves an id of its own, and a stranger has none.
+served_ids="$(for primary in "${PRIMARIES[@]}"; do served_of_primary "$primary"; done)"
+check "each primary serves its own id" '[ "$(sort -u <<<"$served_ids" | grep -c .)" = "${#PRIMARIES[@]}" ]'
+check "an unknown primary serves nothing" '[ -z "$(served_of_primary qwen)" ]'
 for retired_id in glm-5.3-flash-hyperflare-tp2-v18 glm-5.3-flash-hyperflare-tp2-v18-uncensored glm-5.3-native glm-5.3-uncensored-native glm-5.3-cyber-native \
   warmind-1017-native deepseek-v4.1-flash-native deepseek-v4.1-flash-trellismx-tp2; do
-  check "retired served id $retired_id maps to no primary" '[ -z "$(primary_of_served "$retired_id")" ]'
+  check "no primary serves the retired id $retired_id" '! grep -Fxq "$retired_id" <<<"$served_ids"'
 done
 check "the deepseek primary's container and id are the 1214 TrellisMX pins'" \
   '( source "$ROOT/scripts/inference/deepseek/ds41-1214-trellismx/pins.sh"
@@ -269,7 +268,7 @@ check "the retired 1017 containers are catalog profiles, never primaries" \
      done; exit 0 )'
 check "no GLM-5.3 container is a primary or a catalog profile" \
   '( source "$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
-     ! printf "%s\n" "${PRIMARY_CONTAINERS[@]}" "${INFERENCE_PROFILE_CONTAINERS[@]}" | grep -q "^glm53" )'
+     [[ " ${PRIMARY_CONTAINERS[*]} ${INFERENCE_PROFILE_CONTAINERS[*]}" != *" glm53"* ]] )'
 
 # --- dispatch: the real start/stop reach the right launcher with the right weights ---
 # Stub launchers print what they were given; the stubs further down replace these functions.
@@ -351,16 +350,15 @@ unset -f nvidia-smi
 DS41_1017_CONTAINER=ds41-1017-native
 TRELLISMX_1017_CONTAINER=ds41-flash-trellismx-tp2
 INFERENCE_PROFILE_CONTAINERS=(qwen38-27b-bf16 "$DS41_1017_CONTAINER" "$TRELLISMX_1017_CONTAINER" "${PRIMARY_CONTAINERS[@]}")
-declare -A running=() label=() finished=()
+declare -A running=() finished=()
 inference_container_running() { [ "${running[$1]:-1}" = 0 ]; }
-container_label() { printf '%s' "${label[$1]:-}"; }
 finished_at() { printf '%s' "${finished[$1]:-0001-01-01T00:00:00Z}"; }
-state() { running=(); label=(); finished=(); }
+state() { running=(); finished=(); }
 
 state; running[$DEEPSEEK_CONTAINER]=0
-check "active deepseek (the 1214 TrellisMX container), whatever its label says" '[ "$(read_active)" = deepseek ]'
-state; running[$DS41_1214_CONTAINER]=0; label[$DS41_1214_CONTAINER]=warmind-1017-native
-check "the 1214 native container is deepseek-1214 even labelled as WARMIND" '[ "$(read_active)" = deepseek-1214 ]'
+check "active deepseek (the 1214 TrellisMX container)" '[ "$(read_active)" = deepseek ]'
+state; running[$DS41_1214_CONTAINER]=0
+check "active deepseek-1214 (the 1214 native container)" '[ "$(read_active)" = deepseek-1214 ]'
 state; running[$WARMIND_CONTAINER]=0
 check "active warmind (the 1214 WARMIND container)" '[ "$(read_active)" = warmind ]'
 state; running[$DS41_1214_CONTAINER]=0; running[$WARMIND_CONTAINER]=0
@@ -379,7 +377,7 @@ state; running[$GLIMMER_CONTAINER]=0; running[$NANO_CONTAINER]=0
 check "both one-card containers up" '[ "$(read_active)" = multiple ]'
 state; running[qwen38-27b-bf16]=0
 check "foreign profile on the GPUs" '[ "$(read_active)" = "other:qwen38-27b-bf16" ]'
-state; running[$DS41_1017_CONTAINER]=0; label[$DS41_1017_CONTAINER]=deepseek-v4.1-flash-native
+state; running[$DS41_1017_CONTAINER]=0
 check "a retired 1017 native container on the GPUs is foreign" '[ "$(read_active)" = "other:$DS41_1017_CONTAINER" ]'
 state; running[$TRELLISMX_1017_CONTAINER]=0
 check "the retired 1017 TrellisMX container on the GPUs is foreign" '[ "$(read_active)" = "other:$TRELLISMX_1017_CONTAINER" ]'
@@ -567,7 +565,7 @@ for retired in "${RETIRED[@]}"; do
   check "a retired primary ($retired) cannot be requested: refused, nothing touched" \
     '[ "$request_rc" = 1 ] && [ -z "$calls" ] && [[ "$request_out" == *"unknown request"* ]]'
 done
-state; running[$DS41_1017_CONTAINER]=0; label[$DS41_1017_CONTAINER]=warmind-1017-native
+state; running[$DS41_1017_CONTAINER]=0
 run deepseek
 check "a retired 1017 container holding the GPUs refuses every switch" \
   '[ "$request_rc" = 1 ] && [ -z "$calls" ] && [[ "$request_out" == *"$DS41_1017_CONTAINER holds the GPUs"* ]]'

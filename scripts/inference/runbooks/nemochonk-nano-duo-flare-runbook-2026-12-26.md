@@ -25,6 +25,7 @@ choice, 2026-12-26: "for one card please"): 48 files, 56.89 GiB, under `/models/
 
 - **GPU 0 only.** GPU 1 stays free, so ComfyUI (pinned to GPU 1) can run beside it: the workstation gate
   checks only the card a profile names, and `comfyui-qwen21`'s own guard lets this container be.
+  A switch from here to a two-card primary is refused, with Nano still serving, until ComfyUI is stopped.
   `CUDA_DEVICE_ORDER=PCI_BUS_ID` makes flare's GPU 0 the same card as nvidia-smi's.
 - **Not beside another primary.** All of them take :8000, and the others fill both cards.
 - **16 of 16 slots.** The card reports 6,905,856 KV tokens at C=16, and sixteen conversations at Pi's 400K

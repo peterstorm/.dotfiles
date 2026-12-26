@@ -39,7 +39,7 @@ pkgs.writeShellApplication {
     trap 'exit 143' TERM
 
     echo "primary -> http://localhost:$port/v1   (ctrl-c to stop)" >&2
-    echo "WARMIND -> http://localhost:$warmind_port/v1   (duo-warmind; answers only while the DUO serves)" >&2
+    echo "WARMIND -> http://localhost:$warmind_port/v1   (duo-, nano- or glimmer-warmind; answers only while that DUO serves)" >&2
     while kill -0 "$primary" 2>/dev/null; do
       env -u CF_ACCESS_CLIENT_ID -u CF_ACCESS_CLIENT_SECRET \
         ssh -N -o BatchMode=yes -o ConnectTimeout=15 -o ExitOnForwardFailure=yes \

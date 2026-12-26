@@ -66,21 +66,7 @@ SERVING_HOST="desktop"
 
 # --- functional core -------------------------------------------------------
 
-# served model id -> primary name, and back. Unknown ids map to nothing.
-primary_of_served() {
-  case "$1" in
-    deepseek-v4.1-flash-1214-trellismx-tp2) echo deepseek ;;
-    deepseek-v4.1-flash-1214-native) echo deepseek-1214 ;;
-    warmind-1214-native) echo warmind ;;
-    deepseek-v4.1-flash-1214-duo-tp2) echo duo ;;
-    warmind-1214-duo-tp2) echo duo-warmind ;;
-    nemochonk-nano-95b-duo-tp1) echo nano ;;
-    warmind-nano-95b-duo-tp1) echo nano-warmind ;;
-    muse-glimmer-1.5-30b-duo-tp1) echo glimmer ;;
-    warmind-glimmer-30b-duo-tp1) echo glimmer-warmind ;;
-    *) echo "" ;;
-  esac
-}
+# primary name -> served model id. Unknown names map to nothing.
 served_of_primary() {
   case "$1" in
     deepseek) echo deepseek-v4.1-flash-1214-trellismx-tp2 ;;
@@ -206,10 +192,6 @@ primary_decide() {
 
 die() { echo "error: $*" >&2; exit 1; }
 
-container_label() {
-  docker inspect --format "{{ index .Config.Labels \"$2\" }}" "$1" 2>/dev/null || true
-}
-
 finished_at() {
   docker inspect --format '{{.State.FinishedAt}}' "$1" 2>/dev/null || echo "0001-01-01T00:00:00Z"
 }
@@ -330,8 +312,8 @@ start_primary() {
 
 # A target's own preflight, run by switch_to before anything stops, so a target that cannot start
 # is refused while the current primary keeps serving, rather than stopped and then restored. For
-# ds4-native: every pin and build mark (no GPU). For a DUO pair: that its switcher exists; past
-# that, the Flare transaction runs its own preflight before it stops anything.
+# ds4-native: every pin and build mark, and ComfyUI off GPU 1. For a DUO pair: that its switcher
+# exists; past that, the Flare transaction runs its own preflight before it stops anything.
 preflight_primary() {
   case "$1" in
     deepseek-1214) WEIGHTS=deepseek "$DS41_1214_RUN" --preflight ;;

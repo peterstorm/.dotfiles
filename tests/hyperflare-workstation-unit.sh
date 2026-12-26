@@ -23,9 +23,9 @@ expect() {
 WATTS="$(sed -nE 's/^[[:space:]]*gpuPowerLimitWatts = ([0-9]+);$/\1/p' "$ROOT/machines/desktop/default.nix")"
 CARD="NVIDIA RTX PRO 6000 Blackwell Workstation Edition"
 smi_output=""
-comfyui=inactive
+comfyui=none # the ComfyUI unit that runs
 nvidia-smi() { printf '%s\n' "$smi_output"; }
-systemctl() { [ "$comfyui" = active ]; }
+systemctl() { [ "${*: -1}" = "$comfyui" ]; }
 # card INDEX USED_MIB [WATTS] [NAME] [TOTAL_MIB]: one nvidia-smi row.
 card() { printf '%s, %s, %s, %s, %s.00' "$1" "${4:-$CARD}" "${5:-97887}" "$2" "${3:-$WATTS}"; }
 cards() { smi_output="$1"$'\n'"$2"; }
@@ -37,25 +37,32 @@ verdict() { if [ "$(gate "$1")" = ok ]; then echo ok; else echo refused; fi; }
 for gpus in 0 1 0,1 1,0; do
   for used0 in 3 97000; do
     for used1 in 3 97000; do
-      for comfyui in inactive active; do
+      for comfyui in none "${INFERENCE_COMFYUI_UNITS[@]}"; do
         cards "$(card 0 "$used0")" "$(card 1 "$used1")"
         want=ok
         [[ "$gpus" == *0* && "$used0" != 3 ]] && want=refused
-        [[ "$gpus" == *1* && ("$used1" != 3 || "$comfyui" == active) ]] && want=refused
+        [[ "$gpus" == *1* && ("$used1" != 3 || "$comfyui" != none) ]] && want=refused
         expect "GPUs $gpus with $used0/$used1 MiB in use, comfyui $comfyui" "$(verdict "$gpus")" "$want"
       done
     done
   done
 done
-comfyui=inactive
+comfyui=none
 
 # --- a refusal names its cause -----------------------------------------------------
 cards "$(card 0 97000)" "$(card 1 3)"
 expect "a busy card is named" "$(gate 0,1)" "error: GPU 0 has 97000 MiB in use; stop every GPU workload"
-comfyui=active
 cards "$(card 0 3)" "$(card 1 3)"
-expect "ComfyUI is named with its card" "$(gate 0,1)" "error: comfyui.service is active; stop it before reserving GPU 1"
-comfyui=inactive
+for comfyui in "${INFERENCE_COMFYUI_UNITS[@]}"; do
+  expect "$comfyui is named with its card" "$(gate 0,1)" "error: $comfyui is active; stop it before reserving GPU 1"
+done
+comfyui=none
+
+# --- ComfyUI's units and card are comfyui.nix's -----------------------------------
+expect "every unit comfyui.nix gives a card, and no other, is one the gate asks about" \
+  "$(awk '$1 ~ /^systemd\.services\./ { unit = substr($1, 18) } $1 == "CUDA_VISIBLE_DEVICES" { gsub(/[";]/, "", $3); print unit ".service", $3 }' \
+    "$ROOT/machines/desktop/comfyui.nix" | sort)" \
+  "$(printf "%s $INFERENCE_COMFYUI_GPU\n" "${INFERENCE_COMFYUI_UNITS[@]}" | sort)"
 
 # --- a defect counts on a named card only ------------------------------------------
 declare -A defect=([power]="3 $((WATTS + 50))" [model]="3 $WATTS|NVIDIA RTX 5090" [memory]="3 $WATTS||32000")

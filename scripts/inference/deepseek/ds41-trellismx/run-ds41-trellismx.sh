@@ -7,7 +7,8 @@
 # (`glimmer`/`glimmer-warmind`). switch-primary.sh starts them through
 # switch-ds41-trellismx.sh at these defaults (every knob below cleared) with PCIE_PERF_CHECK=bypass.
 #
-#   run-ds41-trellismx.sh --preflight   everything but the GPUs; prints the launch
+#   run-ds41-trellismx.sh --preflight   all that can be known while another profile serves: the image,
+#                                       the package, ComfyUI off the cards; prints the launch
 #   run-ds41-trellismx.sh --identity    the labels a launch would set now
 #   run-ds41-trellismx.sh [--launch]    start it at restart=no (the switch promotes it)
 #
@@ -91,7 +92,7 @@ labels="$(docker image inspect "$TRELLISMX_IMAGE" --format "$(trellismx_image_la
 mismatch="$(trellismx_image_matches_pins "$labels")" || { echo "error: image $TRELLISMX_IMAGE: $mismatch" >&2; exit 1; }
 
 # The package: verified once by the downloader (the marker), and still all there at
-# its pinned sizes now (145 stats, not a re-hash: --verify re-hashes).
+# its pinned sizes now (one stat a file, not a re-hash: --verify re-hashes).
 [ ! -L "$ROOT" ] && [ ! -L "$PKG" ] || { echo "error: $ROOT and $PKG must not be symbolic links" >&2; exit 1; }
 grep -Fxq "$TRELLISMX_REPO@$TRELLISMX_REVISION" "$PKG/.download-complete" 2>/dev/null || {
   echo "error: no verified $TRELLISMX_REPO@$TRELLISMX_REVISION at $PKG; run the downloader in $TRELLISMX_PINS_DIR with --wait" >&2
@@ -148,6 +149,7 @@ FLARE_ARGS=(
 )
 
 if [ "$MODE" = --preflight ]; then
+  inference_require_comfyui_off "$TRELLISMX_GPUS" || exit 1
   echo "$TRELLISMX_MODEL_NAME Flare TP$TP_WIDTH preflight: PASS (image $TRELLISMX_IMAGE, package $PKG, container $TRELLISMX_CONTAINER)"
   echo "Launch: flare ${FLARE_ARGS[*]}"
   exit 0

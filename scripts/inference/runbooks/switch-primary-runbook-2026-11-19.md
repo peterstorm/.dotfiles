@@ -51,10 +51,12 @@ GLM-5.3 full three, `trellis`) are refused as unknown requests.
 
 ## The sequence
 
-1. **Read active** from the containers themselves (labels, not memory).
+1. **Read active** from the containers themselves (which one runs, not its labels).
 2. Flare targets (deepseek, duo, nano, glimmer and the WARMIND sides): their switcher does everything itself
    (its own idle gate, quiesce, acceptance, rollback), through `shared/hyperflare-switch.sh`. A DUO
    whose switcher is missing is refused before anything stops.
+   A two-card target, Flare or ds4-native, fails its preflight while either ComfyUI unit runs on GPU 1,
+   so nano or glimmer keeps serving beside it: stop the unit first.
 3. ds4-native targets (deepseek-1214, warmind): preflight, then the **idle endpoint** (only when
    something is running), stop the active primary with its own launcher, wait for both GPUs ≤1024 MiB
    (`GPU_FREE_TIMEOUT_SECONDS`, 90 s default, numeric `nvidia-smi` readings only — a failed reading keeps

@@ -66,7 +66,8 @@ source "$PINS"
 [ "$(sha256sum "$MANIFEST" | cut -d' ' -f1)" = "$TRELLISMX_MANIFEST_SHA256" ] || fail "package.manifest does not match TRELLISMX_MANIFEST_SHA256"
 [ "$(trellismx_manifest_census <"$MANIFEST")" = "$TRELLISMX_FILES $TRELLISMX_BYTES" ] || fail "package.manifest census differs from pins.sh"
 [ "$(cut -d' ' -f3 "$MANIFEST" | sort -u | wc -l)" = "$TRELLISMX_FILES" ] || fail "package.manifest names a path twice"
-! cut -d' ' -f3 "$MANIFEST" | grep -Eq '^/|(^|/)\.\.(/|$)' || fail "package.manifest has an absolute or escaping path"
+# No -q in a negated pipe: grep would stop at the first match, and cut's SIGPIPE would pass the check.
+! cut -d' ' -f3 "$MANIFEST" | grep -E '^/|(^|/)\.\.(/|$)' || fail "package.manifest has an absolute or escaping path"
 while read -r _sha _size path; do
   trellismx_in_closure "$path" || fail "package.manifest's $path is outside TRELLISMX_CLOSURE_PATTERNS"
 done <"$MANIFEST"
@@ -126,13 +127,25 @@ contains "$DOWNLOAD" 'hf download "$TRELLISMX_REPO" --revision "$TRELLISMX_REVIS
 contains "$DOWNLOAD" 'for pattern in "${TRELLISMX_CLOSURE_PATTERNS[@]}"; do INCLUDES+=" --include '"'"'$pattern'"'"'"; done'
 contains "$DOWNLOAD" 'HF_HUB_DISABLE_XET=1'
 contains "$DOWNLOAD" '--memory "$MEMORY_CAP" --memory-swap "$MEMORY_CAP"'
-contains "$DOWNLOAD" 'inference_verify_checkpoint_manifest "$PKG" "$MANIFEST" || return 1'
+contains "$DOWNLOAD" 'inference_verify_checkpoint_manifest "$PKG" "$MANIFEST" || {'
 contains "$DOWNLOAD" 'trellismx_space_shortfall "$free" "$present"'
 contains "$DOWNLOAD" 'rm -f "${PKG:?}/.download-complete"'
 before "$DOWNLOAD" 'TRELLISMX_MANIFEST_SHA256' 'docker run'
 before "$DOWNLOAD" 'require_space' 'docker run'
 before "$DOWNLOAD" 'inference_verify_checkpoint_manifest' '"$PKG/.download-complete.tmp"'
 [ "$(grep -c '>"$PKG/\.download-complete' "$DOWNLOAD")" = 1 ] || fail "only verify_package may write the completion marker"
+# Run for real on a package that fails its hashes: --verify takes an earlier run's marker away, since
+# the run script trusts the marker and checks sizes only.
+sandbox="$(mktemp -d)"
+trap 'rm -rf "$sandbox"' EXIT
+mkdir -p "$sandbox/root/package"
+printf '%s\n' "$REPO@$REVISION" >"$sandbox/root/package/.download-complete"
+if verify_out="$(env -u TRELLISMX_PROFILE HOME="$sandbox" TRELLISMX_ROOT="$sandbox/root" RECEIPT="$sandbox/receipt" "$DOWNLOAD" --verify 2>&1)"; then
+  fail "--verify accepted an empty package"
+fi
+[[ "$verify_out" == *"is not marked as verified"* ]] || fail "--verify does not say the package lost its mark: $verify_out"
+[ ! -e "$sandbox/root/package/.download-complete" ] || fail "a package that failed --verify kept its verified marker"
+[ ! -e "$sandbox/receipt" ] || fail "a package that failed --verify got a receipt"
 
 # --- the run script --------------------------------------------------------------
 contains "$RUN" 'source "$SCRIPT_DIR/../../shared/hyperflare-workstation.sh"'
@@ -181,6 +194,10 @@ before "$RUN" 'hyperflare_require_workstation' 'docker run -d'
 before "$RUN" 'hyperflare_require_free_endpoint' 'docker run -d'
 before "$RUN" 'trellismx_host_memory_shortfall' 'docker run -d'
 before "$RUN" 'if [ "$MODE" = --preflight ]' 'hyperflare_require_workstation'
+# ComfyUI on a card it needs refuses the preflight, which the switch runs before it stops anything.
+before "$RUN" 'if [ "$MODE" = --preflight ]' 'inference_require_comfyui_off "$TRELLISMX_GPUS" || exit 1'
+before "$RUN" 'inference_require_comfyui_off "$TRELLISMX_GPUS" || exit 1' 'preflight: PASS'
+before "$SWITCH_LIB" '"$RUN" --preflight' 'inference_stop_container_if_present "$container"'
 
 # --- the switch ------------------------------------------------------------------
 contains "$SWITCH" 'source "$SCRIPT_DIR/../../shared/hyperflare-switch.sh"'

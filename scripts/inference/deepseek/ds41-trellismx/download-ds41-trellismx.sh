@@ -6,7 +6,7 @@
 #   download-ds41-trellismx.sh --plan     the space check alone: what is there, what is missing
 #   download-ds41-trellismx.sh [--detach] start (or attach to) the download and return
 #   download-ds41-trellismx.sh --wait     start or attach, wait, then --verify
-#   download-ds41-trellismx.sh --verify   re-hash every file; on success write the marker
+#   download-ds41-trellismx.sh --verify   re-hash every file: write the marker, or take it away
 #
 # 359.84 GiB into $TRELLISMX_ROOT/package (default /models/nvme2/ds41-trellismx/package):
 # only the files TRELLISMX_CLOSURE_PATTERNS select (pins.sh), not the TP1 and pooled
@@ -101,7 +101,12 @@ require_space() {
 verify_package() {
   local receipt_tmp
   echo "Hashing $TRELLISMX_FILES files ($(trellismx_gib "$TRELLISMX_BYTES") GiB) in $PKG ..."
-  inference_verify_checkpoint_manifest "$PKG" "$MANIFEST" || return 1
+  inference_verify_checkpoint_manifest "$PKG" "$MANIFEST" || {
+    # The run script trusts the marker and checks sizes only: left behind, it would serve these files.
+    rm -f "${PKG:?}/.download-complete"
+    echo "error: $PKG is not $EXPECTED, and is not marked as verified; delete the file named above and re-run --wait" >&2
+    return 1
+  }
   printf '%s\n' "$EXPECTED" >"$PKG/.download-complete.tmp"
   mv -f "$PKG/.download-complete.tmp" "$PKG/.download-complete"
   install -d -m 700 "$(dirname "$RECEIPT")"
@@ -138,7 +143,7 @@ else
     echo "note: no HF token at $TOKEN_FILE - downloading unauthenticated (public repo)" >&2
   fi
   # The pinned hf CLI takes one --include per pattern (checked with --dry-run on
-  # 2026-12-13: these select exactly the manifest's 145 files).
+  # 2026-12-13: 1017's select exactly its manifest's 145 files).
   INCLUDES=""
   for pattern in "${TRELLISMX_CLOSURE_PATTERNS[@]}"; do INCLUDES+=" --include '$pattern'"; done
   # The body lives beside the package (not in /tmp) so --restart on-failure can

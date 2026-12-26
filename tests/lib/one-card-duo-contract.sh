@@ -2,9 +2,9 @@
 # The static contract of a one-card DUO Flare profile (nano, glimmer), sourced by its
 # tests/<label>-contract.sh. Without Docker, a GPU or the network it proves that the pins agree with
 # their checked-in manifest (digest, census, closure: the one-card deployment and its weights only);
-# that trust and runtime are the WARMIND-1214 DUO's (jcartu's key, Flare 0.7.9); that it serves on
-# GPU 0 alone, counted in PCI order, without tables or server-wide steering, with KV for every slot
-# at Pi's context cap; that the names agree with switch-primary.sh, warmind-duo-proxy and Pi's
+# that trust and runtime are the WARMIND-1214 DUO's (jcartu-duo-pins.sh, not overridden); that it
+# serves on GPU 0 alone, counted in PCI order, without tables or server-wide steering, with KV for
+# every slot at Pi's context cap; that the names agree with switch-primary.sh, warmind-duo-proxy and Pi's
 # catalog; that the wrappers select these pins through the shared scripts; that ComfyUI may start
 # beside it and beside no two-card profile; and that it is catalogued and documented.
 #
@@ -62,12 +62,13 @@ source "$PINS"
 [ "$(sha256sum "$MANIFEST" | cut -d' ' -f1)" = "$TRELLISMX_MANIFEST_SHA256" ] || fail "package.manifest does not match TRELLISMX_MANIFEST_SHA256"
 [ "$(trellismx_manifest_census <"$MANIFEST")" = "$TRELLISMX_FILES $TRELLISMX_BYTES" ] || fail "package.manifest census differs from pins.sh"
 [ "$(cut -d' ' -f3 "$MANIFEST" | sort -u | wc -l)" = "$TRELLISMX_FILES" ] || fail "package.manifest names a path twice"
-! cut -d' ' -f3 "$MANIFEST" | grep -Eq '^/|(^|/)\.\.(/|$)' || fail "package.manifest has an absolute or escaping path"
+# No -q in a negated pipe: grep would stop at the first match, and cut's SIGPIPE would pass the check.
+! cut -d' ' -f3 "$MANIFEST" | grep -E '^/|(^|/)\.\.(/|$)' || fail "package.manifest has an absolute or escaping path"
 while read -r _sha _size path; do
   trellismx_in_closure "$path" || fail "package.manifest's $path is outside TRELLISMX_CLOSURE_PATTERNS"
 done <"$MANIFEST"
 grep -Eq " deployments/$TRELLISMX_DEPLOYMENT/" "$MANIFEST" || fail "manifest lacks the served deployment"
-! grep -E ' (deployments|weights)/' "$MANIFEST" | grep -Eq "deployments/gb202-tp2|weights/tp2" || fail "package.manifest holds the two-card deployment's files"
+! grep -E ' (deployments/gb202-tp2|weights/tp2)' "$MANIFEST" || fail "package.manifest holds the two-card deployment's files"
 grep -Eq "^$TRELLISMX_CORE_SHA256 [1-9][0-9]* model\.safetensors$" "$MANIFEST" || fail "the core is not the manifest's model.safetensors"
 grep -Eq "^$TRELLISMX_PUBLISHER_KEYS_SHA256 [1-9][0-9]* publisher\.json$" "$MANIFEST" || fail "the publisher profile is not the manifest's publisher.json"
 
