@@ -53,8 +53,6 @@ Still open from the review:
 - **Protect `main`** (require a pull request). Argo CD deploys whatever is pushed there, so a push from
   the homelab still reaches this cluster.
 - Nothing alerts when the nightly dump fails (`k8s/terraform-scaleway/README.md`, Backups).
-- Chatbot PR #70 says the data is in `fr-par` (Paris). It is in `nl-ams`, with encrypted dumps in
-  `fr-par`: correct it before merging.
 
 ## Done (on this branch, verified)
 
@@ -87,7 +85,7 @@ Still open from the review:
 
 ## The chatbot side (written and tried 2026-12-25, nothing live)
 
-The image is PR #144 in `peterstorm/chatbot` (not published: GitHub Actions starts no job in that
+The image is built from `main` of `peterstorm/chatbot` (not published: GitHub Actions starts no job in that
 repo, failed payment or spending limit; its `docs/runbooks/deploy.md` says how to publish by hand). The
 manifests are `k8s/argocd-scaleway/chatbot`, the secrets come from `scripts/seal-scaleway-chatbot.sh`,
 the ingress controller and cert-manager are in `machines/scaleway/k3s.nix`. How to bring it up is in
@@ -126,7 +124,7 @@ Confirmed by Peter on 2026-12-25 (each a line or two in `settings.env` and `ingr
 4. at most 1 US dollar per day, for now. The rest of the limits in `settings.env` follow from it;
 5. the chatbot's server serves the widget script itself, at `/widget/chatbot.js`.
 
-What the first image must contain for this is in the README, "The chatbot", step 1.
+Everything the image must contain for this is on the chatbot's `main` since 2026-12-26.
 
 The server's limits work on its own count of the cost. Set a monthly spend limit in the Claude Console too:
 it also holds if that count is wrong or the key leaks.

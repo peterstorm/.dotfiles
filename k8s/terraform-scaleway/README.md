@@ -54,18 +54,29 @@ read it back; its bucket key can only write. `terraform destroy` refuses to dele
 bucket (`prevent_destroy`).
 
 A failed run shows in `systemctl --failed` and `journalctl -u pg-offsite-backup`. **Nothing alerts on it
-yet**: the homelab's Telegram alert uses reclaw's token, which does not belong on this node.
+yet**: the homelab's Telegram alert uses reclaw's token, which does not belong on this node. The bucket
+goes on deleting meanwhile: 28 days after the last good run no copy is left outside Amsterdam. So look
+every week; this prints the last upload, which should be from last night:
 
-Restore into a **new, empty database**, never over the old one, and repeat every erasure completed since
-the dump: it brings erased people back (`docs/runbooks/deploy.md` in `peterstorm/chatbot`, "Rollback").
-On a machine with an operator's age key and a bucket key that can read (the Terraform key can), download
-the dump and reach the database through an ssh tunnel to the node:
+```zsh
+ssh peterstorm@<ip> journalctl -u pg-offsite-backup --grep uploaded -n 1 -o short-iso
+```
+
+Restore into a **new, empty database** with the rights and the extension of a first setup ("The
+chatbot" below, step 2), never over the old one. Then repeat every erasure completed since
+the dump, because it brings erased people back: `docs/runbooks/deploy.md` in `peterstorm/chatbot`,
+"Rollback", lists them. On a machine with an operator's age key and a bucket key that can read (the
+Terraform key can), download the dump and reach the database through an ssh tunnel to the node:
 
 ```zsh
 ssh -N -L 5433:<database_host>:<database_port> peterstorm@<ip> &
 age -d -i ~/.config/sops/age/keys.txt chatbot-<time>.dump.age > chatbot.dump
-pg_restore --no-owner -d "host=localhost port=5433 user=chatbot dbname=<the new database>" chatbot.dump
+pg_restore --exit-on-error --no-owner --no-acl --no-comments \
+  -d "host=localhost port=5433 user=chatbot dbname=<the new database>" chatbot.dump
 ```
+
+`--no-comments`, because `chatbot` may not comment on an extension that `admin` created. `chatbot.dump` is
+everyone's data in plaintext: keep it out of this public repository's checkout, and delete it afterwards.
 
 `tests/scaleway-backup-check.nix` (`nix build .#checks.x86_64-linux.scaleway-backup`) runs the dump
 against a real PostgreSQL and S3 server and restores it.
@@ -179,12 +190,16 @@ kubectl get nodes -o wide                       # Ready, INTERNAL-IP 172.16.32.1
 kubectl -n kube-system get pods -l k8s-app=cilium
 kubectl -n argocd get applications              # redis: Synced, Healthy
 kubectl -n redis exec redis-0 -- redis-cli config get maxmemory-policy   # noeviction
-PGPASSWORD=$(sops -d --extract '["chatbot_password"]' secrets/hosts/scaleway/postgres.yaml) \
-  psql "host=<database_host> port=<database_port> user=chatbot dbname=chatbot sslmode=require" -c 'select 1'
 ```
 
-Run the `psql` line on the node with the password pasted, or from your machine through the ssh tunnel
-above, with `host=localhost port=5433`.
+The database, from your machine through the ssh tunnel above (psql 15 or later). `verify-full` is what the
+server does too; `sslmode=require` would also accept a certificate for another host:
+
+```zsh
+terraform -chdir=k8s/terraform-scaleway output -raw database_ca > database-ca.crt
+PGPASSWORD=$(sops -d --extract '["chatbot_password"]' secrets/hosts/scaleway/postgres.yaml) \
+  psql "host=<database_host> hostaddr=127.0.0.1 port=5433 user=chatbot dbname=chatbot sslmode=verify-full sslrootcert=database-ca.crt" -c 'select 1'
+```
 
 Run the backup once and see the object arrive: `sudo systemctl start pg-offsite-backup`, then
 `journalctl -u pg-offsite-backup -n 3` ends in `uploaded chatbot-...dump.age`.
@@ -202,8 +217,8 @@ ssh peterstorm@<ip> kubectl -n argocd get secret argocd-initial-admin-secret -o 
 Before this, Argo CD shows `chatbot` with a comparison error and deploys nothing of it.
 
 1. **Publish the image** and note its digest: `docs/runbooks/deploy.md` in `peterstorm/chatbot`, step 3.
-   It must contain that repo's #144 (the image), #145 (serves the widget script), #146 (without it the server
-   ignores the limit per visitor) and #147 (without it a customer's admin can stop the next restart).
+   Build it from that repo's `main` as of 2026-12-26 or later: the settings here need #144 to #147 (without
+   #146 the server ignores the limit per visitor).
 2. **Give the database user its rights.** `ALL` on a database does not include creating tables. Through the
    ssh tunnel, as `chatbot`: `SELECT has_schema_privilege('public', 'CREATE')`. If that is false, as
    `admin` on the `chatbot` database: `GRANT USAGE, CREATE ON SCHEMA public TO chatbot`. If `chatbot`
@@ -264,8 +279,3 @@ Redis's volume survives a mistaken `terraform destroy`; delete the volume by han
 
 - The chatbot's image: `kustomization.yaml` names a digest of zeros until the first one is published.
 - The DNS record, made by hand.
-- The chatbot repo's compliance drafts (ROPA, DPIA, DPA) name Hetzner as the hosting subprocessor;
-  they change to Scaleway with this move: the database, its snapshots and Redis in **Amsterdam
-  (`nl-ams`)**, encrypted dumps in Paris (`fr-par`). Its PR #70 says everything is in `fr-par`; correct
-  it before merging. Its ADR-0012
-  (K3s on one VPS) now has its production target.

@@ -1,6 +1,7 @@
 # The node's off-region database dump, end to end: scripts/pg-offsite-backup.sh (the package the node
 # runs) against a TLS-only PostgreSQL and an S3 server with signed requests. The uploaded object must be
-# age ciphertext that decrypts with the operator's key and restores the rows; a wrong CA, a dump that
+# age ciphertext that decrypts with the operator's key, and restores the rows with the README's command: as
+# `chatbot`, no admin, into a database whose extension `admin` made. A wrong CA, a dump that
 # fails half-way or a rejected upload must fail the run, and the first two must upload nothing.
 # Build: nix build .#checks.x86_64-linux.scaleway-backup
 { pkgs }:
@@ -39,7 +40,7 @@ pkgs.testers.runNixOSTest {
       };
       authentication = pkgs.lib.mkForce ''
         local all all peer
-        hostssl chatbot chatbot 127.0.0.1/32 scram-sha-256
+        hostssl all chatbot 127.0.0.1/32 scram-sha-256
       '';
     };
     systemd.services.postgresql.serviceConfig.ExecStartPre = pkgs.lib.mkBefore [
@@ -61,7 +62,7 @@ pkgs.testers.runNixOSTest {
     psql = "sudo -u postgres psql -v ON_ERROR_STOP=1 "
     machine.succeed(
         psql + "-c \"create role chatbot login password 'fixture-password'\" -c 'create database chatbot owner chatbot'",
-        psql + "chatbot -c 'set role chatbot' -c 'create table leads(id int, note text)' -c \"insert into leads values (1, 'plaintext-marker')\"",
+        psql + "chatbot -c 'create extension pg_trgm' -c 'set role chatbot' -c 'create table leads(id int, note text)' -c \"insert into leads values (1, 'plaintext-marker')\"",
         "cp -r ${fixtures}/cred /root/cred",
     )
     run = (
@@ -77,8 +78,10 @@ pkgs.testers.runNixOSTest {
         machine.fail("grep -q plaintext-marker /srv/s3/bucket/*.dump.age")
         machine.succeed(
             "age -d -i ${fixtures}/operator.txt /srv/s3/bucket/*.dump.age > /tmp/dump",
-            psql + "-c 'create database restored owner chatbot'",
-            "sudo -u postgres pg_restore -d restored < /tmp/dump",
+            psql + "-c 'create database restored' -c 'grant all on database restored to chatbot'",
+            psql + "restored -c 'create extension pg_trgm' -c 'grant usage, create on schema public to chatbot'",
+            "PGPASSWORD=fixture-password pg_restore --exit-on-error --no-owner --no-acl --no-comments "
+            "-d 'host=127.0.0.1 user=chatbot dbname=restored' /tmp/dump",
         )
         assert machine.succeed(psql + "-tA restored -c 'select note from leads'").strip() == "plaintext-marker"
         machine.succeed("rm /srv/s3/bucket/*; ! ls -d /tmp/tmp.*")
