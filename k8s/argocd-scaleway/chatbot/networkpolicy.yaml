@@ -1,0 +1,108 @@
+# What this namespace may connect to: nothing, except what each workload below needs. The server checks
+# every address an admin can configure before it connects (chatbot repo, ADR-0069); this is the second lock,
+# for a request that gets past that check, or code that never asks it. Out of reach stay the cloud's metadata
+# service (169.254.42.42), Argo CD, the Kubernetes API, and every other pod and private address.
+#
+# Cilium enforces it, and matches an ipBlock against addresses outside the cluster only: neither a pod nor
+# this node is ever reached through one. Not even the node's public address, so the server cannot open
+# its own site. The pods have no IPv6, and no rule here allows it.
+#
+# In the first wave, before anything in this namespace runs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: no-egress
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  podSelector: {} # cert-manager's solver pods too: they only answer
+  policyTypes:
+    - Egress
+---
+# The server and the migrations: names, and the managed database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-to-dns-and-database
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [chatbot, chatbot-migrate]
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The private network (machines/scaleway/network.json): Scaleway picks the database's address in it.
+    # The port is `terraform output database_port`.
+    - to:
+        - ipBlock:
+            cidr: 172.16.32.0/24
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+# The server alone: Redis, and the public web for Claude, Resend, a customer's calendar or Azure endpoint,
+# and pages imported as knowledge. An address there on a port other than 80 and 443 does not work.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-to-redis-and-web
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      app: chatbot
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: redis
+          podSelector:
+            matchLabels:
+              app: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+    # Everything but the ranges that ADR-0069 calls not public.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.0.2.0/24
+              - 192.88.99.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 198.51.100.0/24
+              - 203.0.113.0/24
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443

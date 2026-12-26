@@ -138,9 +138,9 @@ yq -o json -I0 . "$tmp/first.yaml" | jq -se '(map({key: .kind, value: .}) | from
 # The node must be able to decrypt the file: the repository's own rule for this path.
 yq -o json . "$ROOT/.sops.yaml" | jq -e --arg f "$APP/secrets.enc.yaml" --arg node "$(sed -n 's/^ *- &scaleway \(age1[0-9a-z]*\).*/\1/p' "$ROOT/.sops.yaml")" \
   'first(.creation_rules[] | select(.path_regex as $r | $f | test($r))) | [.. | strings] | index($node) and ($node | length > 0)' >/dev/null || fail ".sops.yaml does not seal $APP to the node"
-# Settings and secrets, then the migrations, then the rest; nothing may come later (kustomization.yaml).
+# Settings, secrets and network policies, then the migrations, then the rest; nothing may come later (kustomization.yaml).
 waves=$(yq -o json -I0 . "$tmp/first.yaml" | jq -r '"\(.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0") \(.kind)"' | sort -u)
-[ "$waves" = "$(printf '%s\n' '-1 Job' '-2 ConfigMap' '-2 Secret' '0 Deployment' '0 Ingress' '0 Issuer' '0 Service' | sort)" ] || fail "the order of a sync:"$'\n'"$waves"
+[ "$waves" = "$(printf '%s\n' '-1 Job' '-2 ConfigMap' '-2 NetworkPolicy' '-2 Secret' '0 Deployment' '0 Ingress' '0 Issuer' '0 Service' | sort)" ] || fail "the order of a sync:"$'\n'"$waves"
 # The old server needs its settings until the new one is up.
 yq -o json -I0 . "$tmp/first.yaml" | jq -se '[.[] | select(.metadata.name | test("^chatbot-(env|settings|database-ca)-"))
   | .metadata.annotations["argocd.argoproj.io/sync-options"] == "Prune=false"] | length == 3 and all' >/dev/null || fail "hashed settings and secrets must not be pruned"

@@ -25,7 +25,8 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      # A shutdown drains chats and jobs for up to 28 seconds, then closes its connections.
+      # The pause before the stop (below), then a shutdown that drains chats and jobs for up to 28 seconds
+      # and closes its connections.
       terminationGracePeriodSeconds: 45
       imagePullSecrets:
         - name: ghcr
@@ -57,6 +58,12 @@ spec:
                   value: https
             periodSeconds: 5
             timeoutSeconds: 3
+          # The server stops accepting requests as soon as it is told to stop, and the ingress hears a moment
+          # later that this pod is going. Without the pause about 2% of the requests during a rollout got a 503.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           resources:
             requests:
               cpu: 100m
