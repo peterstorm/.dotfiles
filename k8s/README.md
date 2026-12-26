@@ -106,8 +106,11 @@ result is persisted whole. So no secret may be read non-ephemerally or declared 
   key, which the NixOS unit creates.
 - The one residual: Cloudflare generates the Access `client_secret`s, so Terraform has to record them.
   The contract's allow-list names them, and a new one fails it.
+- A password goes to a resource only through a write-only `password_wo` (Terraform >= 1.11), never
+  `password =` (check 7). The Scaleway stack (`terraform-scaleway/README.md`) is the user.
 
-`tests/terraform-secrets-contract.sh` enforces this, and `tests/terraform-secrets-mutation.sh` proves
+`tests/terraform-secrets-contract.sh` enforces this, for the homelab stack by default and for the
+Scaleway one with `TF_DIR=k8s/terraform-scaleway`, and `tests/terraform-secrets-mutation.sh` proves
 it can fail. State is untracked and lives only where Terraform runs, so from anywhere else point the
 contract at it: `TF_STATE_DIR=<dir holding terraform.tfstate> STRICT=1 sh tests/terraform-secrets-contract.sh`
 (`STRICT=1` makes a check that had to be skipped, say for want of the age key, fail instead of

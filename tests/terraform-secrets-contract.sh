@@ -13,7 +13,9 @@
 #      lock file, so "ephemeral is available" is a constraint and not a hope.
 #   6. (static) The Secret the ClusterIssuer names is the one the seal script produces and ksops
 #      delivers: name, key and namespace. Terraform no longer declares it, so this is the only thing
-#      tying the two tools together.
+#      tying the two tools together. Only for a stack that declares the issuer (homelab).
+#   7. (static) No `password` attribute is set: a password reaches a resource only through a
+#      write-only `password_wo`, which Terraform sends to the API and never records.
 # State checks (skipped, visibly, when there is no state: it is untracked and lives only on the host
 # that runs terraform; point TF_STATE_DIR at it from anywhere else):
 #   4. In the live state, secret-looking attributes, outputs and resource types are a closed, reviewed
@@ -27,13 +29,15 @@
 #
 # Every violation is reported (not just the first), as names and paths: never a value.
 #
-# Environment: ROOT (the repository), TF_STATE_DIR (default k8s/terraform-homelab), STRICT=1 (a
+# Environment: ROOT (the repository), TF_DIR (the stack, relative to ROOT; default
+# k8s/terraform-homelab, also k8s/terraform-scaleway), TF_STATE_DIR (default TF_DIR), STRICT=1 (a
 # skipped check fails: use it when you mean "verified"). Needs jq; sops for check 5.
 # shellcheck disable=SC2016 # literal HCL and jq text, not expansions
 set -eu
 
 ROOT="${ROOT:-$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)}"
-TF_DIR="$ROOT/k8s/terraform-homelab"
+STACK="${TF_DIR:-k8s/terraform-homelab}"
+TF_DIR="$ROOT/$STACK"
 STATE_DIR="${TF_STATE_DIR:-$TF_DIR}"
 STRICT="${STRICT:-0}"
 
@@ -181,7 +185,7 @@ STATE_FACTS='
 # --- static checks 1-3 --------------------------------------------------------------------------
 
 tf_files="$(find "$TF_DIR" -name '*.tf' -not -path '*/.terraform/*' 2>/dev/null | sort)"
-[ -n "$tf_files" ] || bad "no .tf files under k8s/terraform-homelab (is ROOT right?)"
+[ -n "$tf_files" ] || bad "no .tf files under $STACK (are ROOT and TF_DIR right?)"
 
 blocks=0
 ephemeral_files=""
@@ -229,7 +233,7 @@ fi
 
 main_tf="$TF_DIR/main.tf"
 if [ ! -f "$main_tf" ]; then
-  bad "k8s/terraform-homelab/main.tf is missing"
+  bad "$STACK/main.tf is missing"
 else
   tfc="$(tf_constraint "$main_tf")"
   lb="$(lower_bound "$tfc")"
@@ -258,6 +262,9 @@ CHART_TF="$TF_DIR/helm-cert-manager/main.tf"
 SEAL_SCRIPT="$ROOT/scripts/seal-cloudflare-dns01-token.sh"
 KSOPS_SECRET="$ROOT/k8s/argocd-homelab/cert-manager/secrets.enc.yaml"
 
+# The homelab stack declares the issuer; a stack with no cert-manager-issuer module has no Secret to
+# tie (the module directory is the switch, so deleting the issuer's main.tf still fails below).
+check_issuer() {
 issuer_ref() { # FIELD: `name` or `key` inside the issuer's apiTokenSecretRef block
   awk -v f="$1" '
     /apiTokenSecretRef[[:space:]]*=[[:space:]]*\{/ { inb = 1; next }
@@ -288,6 +295,19 @@ else
 fi
 [ -f "$KSOPS_SECRET" ] \
   || bad "k8s/argocd-homelab/cert-manager has no secrets.enc.yaml, so nothing delivers the Secret the ClusterIssuer names"
+}
+[ ! -d "$TF_DIR/cert-manager-issuer" ] || check_issuer
+
+# --- static check 7: passwords only through write-only attributes ----------------------------------
+
+# `password = ...` lands in state as plaintext; `password_wo` (Terraform 1.11+) never does. The
+# provider's own config (a secret_key from an ephemeral sops_file) is not a resource attribute and is
+# fine; a `password` argument is always a resource's.
+hits="$(grep -rnE '^[[:space:]]*password[[:space:]]*=' --include='*.tf' "$TF_DIR" 2>/dev/null \
+          | grep -v '/\.terraform/' | cut -d: -f1,2 | sed "s#^$ROOT/##" | paste -sd' ' - || true)"
+if [ -n "$hits" ]; then
+  bad "a password is set as a plain attribute (${hits}): use password_wo with password_wo_version, so it never reaches state"
+fi
 
 # --- state checks 4-5 ---------------------------------------------------------------------------
 

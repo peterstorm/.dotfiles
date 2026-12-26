@@ -303,7 +303,14 @@ mutant seal-template-changed-shape m_seal_template_unreadable 'cannot read the S
 m_issuer_ref_unreadable() { sed_edit "$(issuer_tf "$1")" 's/apiTokenSecretRef/apiTokenRef/'; }
 mutant issuer-reference-changed-shape m_issuer_ref_unreadable 'cannot read apiTokenSecretRef'
 
+# 7. A password only through a write-only attribute.
+m_plain_password() { printf '\nresource "some_user" "x" {\n  password = var.password\n}\n' >> "$(tf "$1")/main.tf"; }
+mutant password-as-a-plain-attribute m_plain_password 'a password is set as a plain attribute (k8s/terraform-homelab/main.tf:'
+
 # Controls: these must stay green.
+c_write_only_password() { printf '\nresource "some_user" "x" {\n  password_wo         = ephemeral.x.y\n  password_wo_version = 1\n}\n' >> "$(tf "$1")/main.tf"; }
+control password-through-a-write-only-attribute c_write_only_password
+
 c_second_access_token() { state_edit "$1" '.resources += [{"module":"module.cloudflare","mode":"managed","type":"cloudflare_zero_trust_access_service_token","name":"ssh","provider":"p","instances":[{"attributes":{"id":"t2","client_id":"c2","client_secret":"client-secret-ssh-0001"}}]}]'; }
 control another-access-client-secret c_second_access_token
 

@@ -1,0 +1,10 @@
+# The chatbot's Redis (chatbot repo, docs/runbooks/deploy.md, "Standing production requirements").
+# Its compliance dead-letter queues hold GDPR accountability data, so: every write goes to an
+# append-only file on a persistent volume, and when memory is full Redis refuses writes instead of
+# evicting keys. Reached as redis.redis.svc:6379, and only from the chatbot namespace.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - statefulset.yaml
+  - service.yaml
+  - networkpolicy.yaml

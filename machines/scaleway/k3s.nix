@@ -1,0 +1,176 @@
+{ config, lib, ... }:
+# The cluster's bootstrap, declared in the system instead of a Terraform stack: k3s's own Helm
+# controller installs Cilium and Argo CD from charts nix fetched at build time (pinned by hash and
+# served by the API server), and Argo CD's root ApplicationSet takes everything else from
+# k8s/argocd-scaleway. A reinstall comes back with the same versions and no state to carry.
+#
+# Deviation from the homelab, which bootstraps the same pieces with Terraform
+# (k8s/terraform-homelab/helm-cilium, argocd, applicationset) run on the node: here there is no
+# Terraform state to keep, nothing needs the API server from outside (port 6443 stays closed), and
+# a reinstall brings it all back. Versions and the ksops wiring match the homelab's.
+let
+  nodeAddress = config.dotfiles.k3s.nodeAddress;
+in
+{
+  services.k3s.autoDeployCharts = {
+    # Same chart as the homelab (k8s/terraform-homelab/helm-cilium: 1.19.8 is pinned there for the
+    # CGroupSock feature-probe crash on 7.x kernels).
+    cilium = {
+      repo = "https://helm.cilium.io";
+      name = "cilium";
+      version = "1.19.8";
+      hash = "sha256-aXTnTcwB6rOThbi4hA30g64xQGLGCp4bKQ30zTgoH+A=";
+      targetNamespace = "kube-system";
+      # There is no pod network until Cilium runs, so its install job has to use the host's.
+      extraFieldDefinitions.spec.bootstrap = true;
+      values = {
+        kubeProxyReplacement = true;
+        # The node address, not localhost: with kube-proxy replacement Cilium itself is how pods
+        # reach the API server (the homelab's values carry the history: cilium/cilium#37537).
+        k8sServiceHost = nodeAddress;
+        k8sServicePort = "6443";
+        bpf.masquerade = true;
+        ipam.mode = "kubernetes";
+        # Slim, for one node sharing 8 GB with Redis's 1 GB: no Hubble (flow observability is a
+        # debugging tool; `cilium monitor` on the node covers that), one operator. Requests so the
+        # scheduler accounts for them; no limit on the agent, whose OOM kill would take pod
+        # networking down with it.
+        hubble.enabled = false;
+        resources.requests = { cpu = "100m"; memory = "160Mi"; };
+        operator = {
+          replicas = 1;
+          resources = {
+            requests = { cpu = "25m"; memory = "64Mi"; };
+            limits.memory = "256Mi";
+          };
+        };
+        # Kept as its own DaemonSet (Cilium's default and recommendation; the TLS ingress to come
+        # runs on it) rather than embedded in the agent, which would save ~60 MB.
+        envoy.resources = {
+          requests = { cpu = "25m"; memory = "64Mi"; };
+          limits.memory = "256Mi";
+        };
+      };
+    };
+
+    # Same chart as the homelab (k8s/terraform-homelab/argocd: 10.10.5 ships Argo CD v3.5.5, past
+    # the 3.5.4 repo-server CVE fixes). The repoServer block is the homelab's ksops wiring
+    # (k8s/terraform-homelab/argocd/values.yaml): keep the two in step.
+    argo-cd = {
+      repo = "https://argoproj.github.io/argo-helm";
+      name = "argo-cd";
+      version = "10.10.5";
+      hash = "sha256-umRH7u1CvEHR8FJ3IQR7I2ME6XZpp7YobQK+ShZEuno=";
+      targetNamespace = "argocd";
+      createNamespace = true;
+      values = {
+        # No ingress: the UI is reached with `kubectl port-forward` over ssh
+        # (k8s/terraform-scaleway/README.md). No SSO and no notifications on one operator's node.
+        dex.enabled = false;
+        notifications.enabled = false;
+
+        # Slim: one replica each (the chart's default) and bounded memory, so a large sync cannot
+        # crowd Redis. What remains is all needed: the application controller and repo server do
+        # the syncing, the ApplicationSet controller runs the root appset, the server is the UI.
+        controller.resources = {
+          requests = { cpu = "100m"; memory = "256Mi"; };
+          limits.memory = "768Mi";
+        };
+        server = {
+          extraArgs = [ "--insecure" ];
+          resources = {
+            requests = { cpu = "25m"; memory = "64Mi"; };
+            limits.memory = "256Mi";
+          };
+        };
+        applicationSet.resources = {
+          requests = { cpu = "10m"; memory = "32Mi"; };
+          limits.memory = "128Mi";
+        };
+        redis.resources = {
+          requests = { cpu = "10m"; memory = "32Mi"; };
+          limits.memory = "128Mi";
+        };
+
+        configs.cm."kustomize.buildOptions" = "--enable-alpha-plugins --enable-exec";
+
+        repoServer = {
+          # kustomize + ksops run here per sync: the limit leaves room for that peak.
+          resources = {
+            requests = { cpu = "50m"; memory = "128Mi"; };
+            limits.memory = "512Mi";
+          };
+          extraArgs = [ "--allow-oob-symlinks" ];
+          volumes = [
+            { name = "custom-tools"; emptyDir = { }; }
+            { name = "sops-age-key"; secret.secretName = "sops-age-key"; }
+          ];
+          initContainers = [{
+            name = "install-ksops";
+            image = "viaductoss/ksops:v4.3.2";
+            command = [ "/bin/sh" "-c" ];
+            args = [ ''
+              mv /usr/local/bin/ksops /custom-tools/ksops
+              mv /usr/local/bin/kustomize /custom-tools/kustomize
+            '' ];
+            volumeMounts = [{ mountPath = "/custom-tools"; name = "custom-tools"; }];
+          }];
+          volumeMounts = [
+            { mountPath = "/usr/local/bin/ksops"; name = "custom-tools"; subPath = "ksops"; }
+            { mountPath = "/usr/local/bin/kustomize"; name = "custom-tools"; subPath = "kustomize"; }
+            { mountPath = "/sops-age"; name = "sops-age-key"; }
+          ];
+          env = [
+            { name = "XDG_CONFIG_HOME"; value = "/.config"; }
+            { name = "SOPS_AGE_KEY_FILE"; value = "/sops-age/keys.txt"; }
+          ];
+        };
+      };
+    };
+  };
+
+  # The root ApplicationSet: one Argo CD app per directory of k8s/argocd-scaleway, deployed into
+  # the namespace named after it (the homelab's appset, pointed at this node's directory). The
+  # addon controller retries until the Argo CD chart has installed the ApplicationSet CRD.
+  services.k3s.manifests.argocd-root-appset.content = {
+    apiVersion = "argoproj.io/v1alpha1";
+    kind = "ApplicationSet";
+    metadata = {
+      name = "root";
+      namespace = "argocd";
+    };
+    spec = {
+      goTemplate = true;
+      goTemplateOptions = [ "missingkey=error" ];
+      generators = [{
+        git = {
+          repoURL = "https://github.com/peterstorm/.dotfiles.git";
+          revision = "HEAD";
+          directories = [{ path = "k8s/argocd-scaleway/*"; }];
+        };
+      }];
+      template = {
+        metadata.name = "{{.path.basename}}";
+        spec = {
+          project = "default";
+          source = {
+            repoURL = "https://github.com/peterstorm/.dotfiles.git";
+            targetRevision = "HEAD";
+            path = "{{.path.path}}";
+          };
+          destination = {
+            server = "https://kubernetes.default.svc";
+            namespace = "{{.path.basename}}";
+          };
+          syncPolicy = {
+            automated = {
+              prune = true;
+              selfHeal = true;
+            };
+            syncOptions = [ "CreateNamespace=true" "ServerSideApply=true" ];
+          };
+        };
+      };
+    };
+  };
+}
