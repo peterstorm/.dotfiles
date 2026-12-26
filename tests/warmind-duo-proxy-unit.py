@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the WARMIND DUO proxy (scripts/inference/deepseek/ds41-1214-duo/warmind_duo_proxy.py).
+"""Unit tests for the WARMIND DUO proxy (scripts/inference/shared/warmind_duo_proxy.py).
 
 The pure core (steering a request, rewriting a models listing, judging what :8000 serves) by
 table and by randomized properties; then the shell end to end against a mock Flare on
@@ -21,7 +21,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-MODULE = ROOT / "scripts" / "inference" / "deepseek" / "ds41-1214-duo" / "warmind_duo_proxy.py"
+MODULE = ROOT / "scripts" / "inference" / "shared" / "warmind_duo_proxy.py"
 spec = importlib.util.spec_from_file_location("warmind_duo_proxy", MODULE)
 proxy = importlib.util.module_from_spec(spec)
 sys.modules["warmind_duo_proxy"] = proxy  # dataclasses resolve their module by name
@@ -41,7 +41,11 @@ def check(name, condition):
 
 SERVED = "deepseek-v4.1-flash-1214-duo-tp2"
 ALIAS = "warmind-1214-duo-tp2"
-CFG = proxy.Config(SERVED, ALIAS, 1.0)
+CFG = proxy.DuoModel(SERVED, ALIAS, 1.0)
+NANO_SERVED = "nemochonk-nano-95b-duo-tp1"
+NANO_ALIAS = "warmind-nano-95b-duo-tp1"
+NANO = proxy.DuoModel(NANO_SERVED, NANO_ALIAS, 1.0)
+MODELS = (CFG, NANO)
 
 
 def steered(body, path="/v1/chat/completions", method="POST", cfg=CFG):
@@ -95,7 +99,7 @@ check("other paths pass through untouched", steered(b"not json", path="/v1/embed
 out = steered(b'{"model":"m","text":"\\ud83d"}')
 check("a lone surrogate escape stays steerable", isinstance(out, proxy.Forward) and payload_of(out)["text"] == "\ud83d")
 
-half = proxy.Config(SERVED, ALIAS, 0.5)
+half = proxy.DuoModel(SERVED, ALIAS, 0.5)
 check("uses the configured scale", payload_of(steered({}, cfg=half))["core_parameters"]["steering_scale"] == 0.5)
 
 # Properties over random JSON objects: a steered generation request always carries a
@@ -153,7 +157,7 @@ check("property: 500 random objects steered, caller's fields and explicit scale 
 listing = {"object": "list", "data": [{"id": SERVED, "object": "model", "max_model_len": 400000}]}
 rewritten = json.loads(proxy.rewrite_models(json.dumps(listing).encode(), CFG))
 check("listing: served id becomes the alias, other fields kept", rewritten["data"] == [{"id": ALIAS, "object": "model", "max_model_len": 400000}])
-other = json.dumps({"data": [{"id": "glm"}]}).encode()
+other = json.dumps({"data": [{"id": "other-model"}]}).encode()
 check("listing of another model unchanged", proxy.rewrite_models(other, CFG) == other)
 two = json.dumps({"data": [{"id": SERVED}, {"id": "x"}]}).encode()
 check("listing of two models unchanged", proxy.rewrite_models(two, CFG) == two)
@@ -162,7 +166,7 @@ check("non-JSON models body unchanged", proxy.rewrite_models(b"<html>", CFG) == 
 check("/v1/models/<alias> goes upstream as the served id", proxy.upstream_path(f"/v1/models/{ALIAS}", CFG) == f"/v1/models/{SERVED}")
 check("other paths unchanged", proxy.upstream_path("/v1/chat/completions", CFG) == "/v1/chat/completions")
 
-# --- Config ------------------------------------------------------------------------------
+# --- DuoModel ------------------------------------------------------------------------------
 
 for name, args in [
     ("a NaN scale", (SERVED, ALIAS, float("nan"))),
@@ -173,30 +177,53 @@ for name, args in [
     ("an alias equal to the served id", (SERVED, SERVED, 1.0)),
 ]:
     try:
-        proxy.Config(*args)
-        check(f"Config refuses {name}", False)
+        proxy.DuoModel(*args)
+        check(f"DuoModel refuses {name}", False)
     except ValueError:
-        check(f"Config refuses {name}", True)
-check("Config takes the scale bounds", proxy.Config(SERVED, ALIAS, 0.0).scale == 0.0 and proxy.Config(SERVED, ALIAS, 1).scale == 1)
+        check(f"DuoModel refuses {name}", True)
+check("DuoModel takes the scale bounds", proxy.DuoModel(SERVED, ALIAS, 0.0).scale == 0.0 and proxy.DuoModel(SERVED, ALIAS, 1).scale == 1)
+
+# --- parse_models --------------------------------------------------------------------------
+
+check("parse_models: SERVED=ALIAS specs, in order, at one scale", proxy.parse_models([f"{SERVED}={ALIAS}", f"{NANO_SERVED}={NANO_ALIAS}"], 1.0) == MODELS)
+for name, specs in [
+    ("no model at all", []),
+    ("a spec without =", [SERVED]),
+    ("a spec without an alias", [f"{SERVED}="]),
+    ("one served id twice", [f"{SERVED}={ALIAS}", f"{SERVED}={NANO_ALIAS}"]),
+    ("one alias for two cores", [f"{SERVED}={ALIAS}", f"{NANO_SERVED}={ALIAS}"]),
+    ("an alias that is another core's served id", [f"{SERVED}={NANO_SERVED}", f"{NANO_SERVED}={NANO_ALIAS}"]),
+]:
+    try:
+        proxy.parse_models(specs, 1.0)
+        check(f"parse_models refuses {name}", False)
+    except ValueError:
+        check(f"parse_models refuses {name}", True)
 
 # --- judge_upstream / admit ----------------------------------------------------------------
 
-check("DUO when it lists exactly the served id", isinstance(proxy.judge_upstream(200, json.dumps(listing).encode(), SERVED), proxy.Duo))
-verdict = proxy.judge_upstream(200, other, SERVED)
-check("another model is OtherModel", verdict == proxy.OtherModel(("glm",)))
-check("two models are not DUO", isinstance(proxy.judge_upstream(200, two, SERVED), proxy.OtherModel))
-check("401 is Denied", proxy.judge_upstream(401, b"no", SERVED) == proxy.Denied(401, b"no"))
-check("403 is Denied", isinstance(proxy.judge_upstream(403, b"", SERVED), proxy.Denied))
-check("500 is Broken", isinstance(proxy.judge_upstream(500, b"", SERVED), proxy.Broken))
-check("garbage is Broken", isinstance(proxy.judge_upstream(200, b"nope", SERVED), proxy.Broken))
-check("no data list is Broken", isinstance(proxy.judge_upstream(200, b"{}", SERVED), proxy.Broken))
-rejection = proxy.admit(verdict, SERVED)
-check("admit: OtherModel answers 503 naming what serves", isinstance(rejection, proxy.Reject) and rejection.status == 503 and "glm" in rejection.message)
-check("admit: an empty listing says no model", "no model" in proxy.admit(proxy.OtherModel(()), SERVED).message)
-check("admit: Broken answers 502", proxy.admit(proxy.Broken("x"), SERVED) == proxy.Reject(502, "cannot tell what :8000 serves: x"))
-check("admit: Duo proceeds", proxy.admit(proxy.Duo(), SERVED) == proxy.Proceed())
-check("admit: Denied passes :8000's own answer through", proxy.admit(proxy.Denied(401, b"no"), SERVED) == proxy.PassThrough(401, b"no"))
-check("admit: an empty Denied body gets one", json.loads(proxy.admit(proxy.Denied(403, b""), SERVED).body)["error"]["message"] == "unauthorized")
+for model in MODELS:
+    serving = json.dumps({"data": [{"id": model.served_id}]}).encode()
+    check(f"DUO, naming the core that serves: {model.served_id}", proxy.judge_upstream(200, serving, MODELS) == proxy.Duo(model))
+    check(f"a core that was not configured is not DUO: {model.served_id}", isinstance(proxy.judge_upstream(200, serving, tuple(m for m in MODELS if m != model)), proxy.OtherModel))
+    check(f"admit: {model.served_id} proceeds as itself", proxy.admit(proxy.Duo(model), MODELS) == proxy.Proceed(model))
+both = json.dumps({"data": [{"id": SERVED}, {"id": NANO_SERVED}]}).encode()
+check("two DUO ids at once are not DUO", isinstance(proxy.judge_upstream(200, both, MODELS), proxy.OtherModel))
+verdict = proxy.judge_upstream(200, other, MODELS)
+check("another model is OtherModel", verdict == proxy.OtherModel(("other-model",)))
+check("two models are not DUO", isinstance(proxy.judge_upstream(200, two, MODELS), proxy.OtherModel))
+check("401 is Denied", proxy.judge_upstream(401, b"no", MODELS) == proxy.Denied(401, b"no"))
+check("403 is Denied", isinstance(proxy.judge_upstream(403, b"", MODELS), proxy.Denied))
+check("500 is Broken", isinstance(proxy.judge_upstream(500, b"", MODELS), proxy.Broken))
+check("garbage is Broken", isinstance(proxy.judge_upstream(200, b"nope", MODELS), proxy.Broken))
+check("no data list is Broken", isinstance(proxy.judge_upstream(200, b"{}", MODELS), proxy.Broken))
+rejection = proxy.admit(verdict, MODELS)
+check("admit: OtherModel answers 503 naming what serves", isinstance(rejection, proxy.Reject) and rejection.status == 503 and "other-model" in rejection.message)
+check("admit: an empty listing says no model", "no model" in proxy.admit(proxy.OtherModel(()), MODELS).message)
+check("admit: Broken answers 502", proxy.admit(proxy.Broken("x"), MODELS) == proxy.Reject(502, "cannot tell what :8000 serves: x"))
+check("admit: the 503 names every DUO id that would serve", SERVED in rejection.message and NANO_SERVED in rejection.message)
+check("admit: Denied passes :8000's own answer through", proxy.admit(proxy.Denied(401, b"no"), MODELS) == proxy.PassThrough(401, b"no"))
+check("admit: an empty Denied body gets one", json.loads(proxy.admit(proxy.Denied(403, b""), MODELS).body)["error"]["message"] == "unauthorized")
 
 check("parse_listen ipv4", proxy.parse_listen("0.0.0.0:8002") == ("0.0.0.0", 8002))
 check("parse_listen ipv6", proxy.parse_listen("[::1]:8002") == ("::1", 8002))
@@ -280,7 +307,7 @@ class MockFlare(BaseHTTPRequestHandler):
 backend = proxy.serve("127.0.0.1", 0, MockFlare)
 server = proxy.serve(
     "127.0.0.1", 0,
-    proxy.make_handler(f"127.0.0.1:{backend.server_address[1]}", CFG, 30.0, max_body_bytes=4096, client_read_timeout=0.5),
+    proxy.make_handler(f"127.0.0.1:{backend.server_address[1]}", MODELS, 30.0, max_body_bytes=4096, client_read_timeout=0.5),
 )
 for srv in (backend, server):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -374,16 +401,26 @@ try:
     check("e2e: a cut stream keeps what arrived", status == 200 and b'"partial": true' in data)
     check("e2e: a cut stream ends with an error event", b"upstream failed mid-stream" in data and b"[DONE]" not in data)
 
+    # The other DUO core on :8000: the same endpoint is its WARMIND, under its own ids.
+    state["serving"] = NANO_SERVED
+    status, data = call("GET", "/v1/models")
+    check("e2e: Nano serving lists Nano's alias only", status == 200 and [m["id"] for m in json.loads(data)["data"]] == [NANO_ALIAS])
+    status, data = call("GET", "/health")
+    check("e2e: /health names the core that serves", status == 200 and json.loads(data)["serves"] == NANO_ALIAS and json.loads(data)["upstream"] == NANO_SERVED)
+    status, data = call("POST", "/v1/chat/completions", {"model": NANO_ALIAS, "messages": []})
+    check("e2e: Nano's alias rewritten and steered", status == 200 and json.loads(data)["model"] == NANO_SERVED and json.loads(data)["core_parameters"] == {"steering_scale": 1.0})
+    state["serving"] = SERVED
+
     # No verdict cache: every request asks :8000 what it serves, so a switch away from DUO is
     # refused on the very next request.
     gets = state["models_gets"]
     call("POST", "/v1/chat/completions", {"model": ALIAS})
     call("POST", "/v1/chat/completions", {"model": ALIAS})
     check("e2e: each request checks :8000 afresh", state["models_gets"] == gets + 2)
-    state["serving"] = "glm-5.3-flash-hyperflare-tp2-v18"
+    state["serving"] = "deepseek-v4.1-flash-1214-native"
     before = len(state["seen"])
     status, data = call("POST", "/v1/chat/completions", {"model": ALIAS})
-    check("e2e: 503 on the first request after :8000 switches away", status == 503 and b"glm-5.3-flash-hyperflare-tp2-v18" in data)
+    check("e2e: 503 on the first request after :8000 switches away", status == 503 and b"deepseek-v4.1-flash-1214-native" in data)
     check("e2e: nothing forwarded on 503", len(state["seen"]) == before)
     status, _ = call("GET", "/v1/models")
     check("e2e: /v1/models is a 503 too", status == 503)

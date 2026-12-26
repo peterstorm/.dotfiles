@@ -105,6 +105,32 @@ for _ in $(seq 200); do
   done
 done
 
+# A model without tables (Nano's pins set TRELLISMX_DEFAULT_TABLES=none) takes none and nothing
+# else, and none is refused for a model that has them: a launch cannot describe tables it lacks.
+no_tables() { local TRELLISMX_DEFAULT_TABLES=none TRELLISMX_MODEL_NAME=Tableless; "$@"; }
+check "a model without tables resolves none, on any host" '[ "$(no_tables trellismx_resolve_embedding_tables none "$GIB_KIB")" = none ]'
+for mode in disk ram "" None; do
+  err="$(no_tables trellismx_resolve_embedding_tables "$mode" $((512 * GIB_KIB)) 2>&1 >/dev/null)" && status=0 || status=$?
+  check "a model without tables refuses '$mode' by name" '[ "$status" = 2 ] && [[ "$err" == *"Tableless has no Engram tables"* ]]'
+done
+check "a model with tables refuses none" '! trellismx_resolve_embedding_tables none $((512 * GIB_KIB)) 2>/dev/null'
+check "the row cache defaults to 32G for tables, 0G without" \
+  '[ "$(trellismx_default_row_cache disk) $(trellismx_default_row_cache ram) $(trellismx_default_row_cache none)" = "32G 32G 0G" ]'
+check "tables reach flare as their storage and row cache" \
+  '[ "$(trellismx_embedding_table_args disk 32G | paste -sd" ")" = "--embedding-table-storage disk --embedding-table-cache-size 32G" ]'
+check "no tables, no table argument" '[ -z "$(trellismx_embedding_table_args none 0G)" ]'
+check "a row cache without tables is refused" 'trellismx_embedding_table_args none 4G >/dev/null 2>&1; [ $? = 2 ]'
+for tables in disk ram none; do
+  check "the default row cache always fits its tables ($tables)" \
+    'trellismx_embedding_table_args "$tables" "$(trellismx_default_row_cache "$tables")" >/dev/null'
+done
+
+# --- cards -----------------------------------------------------------------------
+check "one card is TP1, two are TP2" '[ "$(trellismx_tp_width 0) $(trellismx_tp_width 1) $(trellismx_tp_width 0,1)" = "1 1 2" ]'
+for gpus in "" , 0, ,1 0,,1 all "0 1" 0,0 1,0,1 -1; do
+  check "GPU list '$gpus' is refused" 'trellismx_tp_width "$gpus" >/dev/null 2>&1; [ $? = 2 ]'
+done
+
 # --- cache sizes (ROW_CACHE, PREFIX_CACHE) ---------------------------------------
 for knob in ROW_CACHE PREFIX_CACHE; do
   for size in 0G 1G 16G 32G 48G 128G; do

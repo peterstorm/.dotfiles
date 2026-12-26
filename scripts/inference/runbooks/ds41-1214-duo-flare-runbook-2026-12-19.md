@@ -134,8 +134,8 @@ GPU 0 drives the display (Xorg): the card notes Flare then trims resident KV, an
 
 ## Steering: :8000 and :8002
 
-`machines/desktop/warmind-duo-proxy.nix` runs `deepseek/ds41-1214-duo/warmind_duo_proxy.py` on
-0.0.0.0:8002: it adds `core_parameters.steering_scale = 1.0` unless the caller set one, lists the id
+`machines/desktop/warmind-duo-proxy.nix` runs `shared/warmind_duo_proxy.py` on 0.0.0.0:8002
+(since 2026-12-26 for the Nano DUO too, by the id :8000 serves): it adds `core_parameters.steering_scale = 1.0` unless the caller set one, lists the id
 `warmind-1214-duo-tp2`, and answers 503 unless :8000 serves `deepseek-v4.1-flash-1214-duo-tp2`
 (checked on every request). Pi: provider `desktop-vllm` (stock) and `desktop-warmind` (WARMIND);
 `/switch duo` ↔ `/switch duo-warmind` (or toggle from a DUO session) reloads nothing. ARTEX: its

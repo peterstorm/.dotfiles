@@ -124,12 +124,12 @@ done
 bash -c "source '$SWITCH_PRIMARY'; [ \"\$DUO_CONTAINER\" = '$CONTAINER' ] && [ \"\$(served_of_primary duo)\" = '$SERVED' ] \
   && [ \"\$(served_of_primary duo-warmind)\" = '$ALIAS' ] && [ \"\$DUO_SWITCH\" = '$SWITCH' ]" \
   || fail "switch-primary.sh's DUO container, ids or switch differ from the pins"
-contains "$PROXY_NIX" "\"--served-id $SERVED\""
-contains "$PROXY_NIX" "\"--alias $ALIAS\""
+contains "$PROXY_NIX" "\"--model $SERVED=$ALIAS\""
 jq -e --arg served "$SERVED" --arg alias "$ALIAS" '
   ([.providers["desktop-vllm"].models[].id] | index($served)) != null
-  and [.providers["desktop-warmind"].models[].id] == [$alias]
-' "$PI_MODELS" >/dev/null || fail "pi/models.json must offer $SERVED (desktop-vllm) and only $ALIAS (desktop-warmind)"
+  and ([.providers["desktop-warmind"].models[].id] | index($alias)) != null
+  and ([.providers["desktop-vllm"].models[].id] | index($alias)) == null
+' "$PI_MODELS" >/dev/null || fail "pi/models.json must offer $SERVED on desktop-vllm and $ALIAS on desktop-warmind only"
 
 # --- the wrappers select the DUO pins through the shared scripts ----------------------------
 contains "$RUN" 'export TRELLISMX_PROFILE=duo'

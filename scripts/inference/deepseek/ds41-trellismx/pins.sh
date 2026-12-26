@@ -69,6 +69,8 @@ TRELLISMX_FLARE_BINARY_URL=""
 TRELLISMX_FLARE_BINARY_SHA256=""
 
 # --- the profile -----------------------------------------------------------------
+# The model as the run script's messages name it.
+TRELLISMX_MODEL_NAME="DeepSeek-V4.1-Flash-1017 TrellisMX"
 TRELLISMX_CONTAINER="ds41-flash-trellismx-tp2"
 TRELLISMX_SERVED="deepseek-v4.1-flash-trellismx-tp2"
 # The switch's name for it in messages, and its accepted-boot receipt (~/.local/state/ds41/).
@@ -85,6 +87,14 @@ TRELLISMX_DEFAULT_ROOT="/models/nvme2/ds41-trellismx"
 # TRELLISMX_DEFAULT_CONCURRENCY (what switch-primary.sh serves, and what Pi sizes ARTEX for).
 TRELLISMX_CORE_SLOTS=16
 TRELLISMX_DEFAULT_CONCURRENCY=8
+# The cards the deployment runs on, as flare's --gpus takes them (nvidia-smi's indexes): one
+# rank per card, so the count is the TP width. The workstation gate checks these and no others.
+TRELLISMX_GPUS="0,1"
+# Where the Engram tables are read from by default (EMBEDDING_TABLES overrides it), or `none` for
+# a model that has none: then no table argument is passed and no other mode is accepted.
+TRELLISMX_DEFAULT_TABLES="disk"
+# How the deployment drafts tokens: a container label, nothing reads it to serve.
+TRELLISMX_SPECULATION="dspark-mtp7"
 # The card's serving settings for gb202-tp2, fixed here rather than offered as knobs:
 # DSpark MTP drafting 7 with adaptive verification inside 64 rows, and a KV cache
 # sized from the GPU memory left once the weights and the serving slots' graphs and
@@ -157,11 +167,19 @@ trellismx_in_closure() {
 # trellismx_resolve_embedding_tables MODE MEM_TOTAL_KIB: MODE when this host can
 # hold the Engram tables that way, else status 2 with the reason on stderr. `ram`
 # needs the card's 320 GiB; `disk` serves anywhere the package is on local NVMe.
+# A model without tables (TRELLISMX_DEFAULT_TABLES=none) takes `none` and nothing else.
 trellismx_resolve_embedding_tables() {
   local mode="$1" mem_total_kib="$2"
   [[ "$mem_total_kib" =~ ^[0-9]+$ ]] || {
     echo "error: host memory '$mem_total_kib' is not a whole number of KiB" >&2; return 2
   }
+  if [ "$TRELLISMX_DEFAULT_TABLES" = none ]; then
+    [ "$mode" = none ] || {
+      echo "error: $TRELLISMX_MODEL_NAME has no Engram tables; EMBEDDING_TABLES must be none, not '$mode'" >&2; return 2
+    }
+    echo none
+    return
+  fi
   case "$mode" in
     disk) ;;
     ram)
@@ -173,6 +191,33 @@ trellismx_resolve_embedding_tables() {
     *) echo "error: unknown EMBEDDING_TABLES '$mode' (known: disk ram)" >&2; return 2 ;;
   esac
   echo "$mode"
+}
+
+# trellismx_default_row_cache TABLES: the ROW_CACHE a launch with these tables gets by default.
+trellismx_default_row_cache() {
+  if [ "$1" = none ]; then echo 0G; else echo 32G; fi
+}
+
+# trellismx_embedding_table_args TABLES ROW_CACHE: flare's table arguments, one per line: none for
+# a model without tables. Status 2 for a row cache with no tables to cache.
+trellismx_embedding_table_args() {
+  if [ "$1" != none ]; then
+    printf '%s\n' --embedding-table-storage "$1" --embedding-table-cache-size "$2"
+  elif [ "$2" != 0G ]; then
+    echo "error: ROW_CACHE=$2 caches Engram rows, and $TRELLISMX_MODEL_NAME has none (use 0G)" >&2; return 2
+  fi
+}
+
+# trellismx_tp_width GPUS: how many cards a --gpus list names, or status 2 on stderr when it is
+# not a list of distinct card indexes.
+trellismx_tp_width() {
+  local -a indexes
+  [[ "$1" =~ ^[0-9]+(,[0-9]+)*$ ]] || { echo "error: TRELLISMX_GPUS '$1' is not a list of card indexes" >&2; return 2; }
+  IFS=, read -ra indexes <<<"$1"
+  [ "$(printf '%s\n' "${indexes[@]}" | sort -u | wc -l)" = "${#indexes[@]}" ] || {
+    echo "error: TRELLISMX_GPUS '$1' names a card twice" >&2; return 2
+  }
+  echo "${#indexes[@]}"
 }
 
 # trellismx_resolve_gib KNOB SIZE: SIZE when it is whole gibibytes (16G, or 0G for
