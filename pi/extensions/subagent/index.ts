@@ -36,6 +36,7 @@ import { servedModelSourceFromRegistry } from "../model-routing/served.js";
 import {
 	hasChoice,
 	isChoosableModel,
+	NO_SESSION_BACKENDS,
 	parseSessionBackends,
 	serializeSessionBackends,
 	SESSION_BACKENDS_VARIABLE,
@@ -64,12 +65,13 @@ import {
 	type SubagentLaunchResolveRequest,
 	type SubagentLaunchSlot,
 } from "./loom-launch-port.js";
-import { readPresets, startingBackends, withPreset, writePresets } from "./backend-presets.js";
+import { DEFAULT_PRESET, readPresets, startingBackends, withPreset, writePresets } from "./backend-presets.js";
 import {
 	applyChoiceRequest,
 	backendsCompletions,
 	isPresetRequest,
 	namedBackends,
+	noSuchPreset,
 	parseBackendName,
 	parseBackendsRequest,
 	type BackendsRequest,
@@ -1379,6 +1381,7 @@ const SubagentParams = Type.Object({
 		Type.Boolean({ description: "Prompt before running project-local agents. Default: true.", default: true }),
 	),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process (single mode)" })),
+	// In parallel and chain mode it stands for every task that names none of its own.
 	backend: BackendParam,
 	pool: Type.Optional(
 		Type.Union([
@@ -1421,9 +1424,9 @@ function sessionAgents(cwd: string): readonly AgentConfig[] {
 /** The session entry a choice is kept in. */
 const CHOICE_ENTRY = "backends";
 
-/** The last choice made in this session, on the branch it is on. */
+/** The last choice made in this session, on whichever branch: going back to an earlier message changes no choice. */
 function lastChoice(ctx: ExtensionContext): string | undefined {
-	const entry = ctx.sessionManager.getBranch().findLast((candidate) => candidate.type === "custom" && candidate.customType === CHOICE_ENTRY);
+	const entry = ctx.sessionManager.getEntries().findLast((candidate) => candidate.type === "custom" && candidate.customType === CHOICE_ENTRY);
 	const data: unknown = entry?.type === "custom" ? entry.data : undefined;
 	return typeof data === "object" && data !== null && "session" in data && typeof data.session === "string" ? data.session : undefined;
 }
@@ -1442,17 +1445,18 @@ function givenChoice(): string | undefined {
 
 type AskedTask = Readonly<{ task: string; backend?: string }>;
 
-/** The backend each task names, or why one cannot be used. Loom has already routed a task it issued with a descriptor. */
-function askedBackends(tasks: readonly AskedTask[], vocabulary: () => BackendsVocabulary): Result<readonly (ChosenBackend | undefined)[], string> {
+/** The backend each task names, its own or else the call's, or why one cannot be used. Loom has already routed a task it issued with a descriptor. */
+function askedBackends(tasks: readonly AskedTask[], ofCall: string | undefined, vocabulary: () => BackendsVocabulary): Result<readonly (ChosenBackend | undefined)[], string> {
 	const asked: (ChosenBackend | undefined)[] = [];
-	for (const { task, backend = "" } of tasks) {
-		if (backend.trim() === "") {
+	for (const { task, backend: own } of tasks) {
+		const backend = own?.trim() || ofCall?.trim();
+		if (!backend) {
 			asked.push(undefined);
 			continue;
 		}
 		const descriptor = parseEmissionDescriptor(task);
 		if (!descriptor.ok || descriptor.value !== null) return { ok: false, error: "Loom chose the route of a task it issued, so 'backend' cannot be set for it. The user can change the route with /backends." };
-		const parsed = parseBackendName(backend.trim(), vocabulary());
+		const parsed = parseBackendName(backend, vocabulary());
 		if (!parsed.ok) return parsed;
 		asked.push(parsed.value);
 	}
@@ -1592,18 +1596,29 @@ export default function (pi: ExtensionAPI) {
 		const presets = readPresets(defaultAgentDir());
 		return {
 			policy,
-			agents: sessionAgents(ctx.cwd).map(({ name }) => name),
+			// With those a loaded preset has a row for, so that such a row can be undone.
+			agents: [...new Set([...sessionAgents(ctx.cwd).map(({ name }) => name), ...Object.keys(sessionBackends().agents)])],
 			models: ctx.modelRegistry.getAvailable().filter(isChoosableModel),
-			presets: presets.ok ? Object.keys(presets.value) : [],
+			presets: presets.ok ? { ok: true, value: Object.keys(presets.value) } : presets,
 		};
 	};
 
-	/** Carries out one `/backends` request, or tells why it cannot. */
+	/** Carries out one `/backends` request, or tells why it cannot. It writes files, whose errors are the user's to know. */
 	const carryOut = (request: BackendsRequest): Result<undefined, string> => {
+		try {
+			return change(request);
+		} catch (cause) {
+			return { ok: false, error: `/backends ${request.kind} failed: ${cause instanceof Error ? cause.message : String(cause)}` };
+		}
+	};
+
+	const change = (request: BackendsRequest): Result<undefined, string> => {
 		if (request.kind === "status") return { ok: true, value: undefined };
 		if (isPresetRequest(request)) {
 			const presets = readPresets(defaultAgentDir());
 			if (!presets.ok) return presets;
+			// Another session may have deleted it since it was offered.
+			if (request.kind !== "save" && !Object.hasOwn(presets.value, request.preset)) return { ok: false, error: noSuchPreset(request.preset, Object.keys(presets.value)) };
 			if (request.kind === "load") storeChoice(presets.value[request.preset]);
 			else writePresets(defaultAgentDir(), withPreset(presets.value, request.preset, request.kind === "save" ? sessionBackends() : null));
 			return { ok: true, value: undefined };
@@ -1655,12 +1670,22 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async ({ reason }, ctx) => {
+		const given = givenChoice(), made = lastChoice(ctx);
+		const isNew = !ctx.sessionManager.getEntries().some(({ type }) => type === "message");
+		const live = reason === "reload" || reason === "fork" ? process.env[SESSION_BACKENDS_VARIABLE] : undefined;
 		const presets = readPresets(defaultAgentDir());
-		if (!presets.ok && ctx.hasUI) ctx.ui.notify(presets.error, "warning");
-		const session = startingBackends(givenChoice(), lastChoice(ctx), presets.ok ? presets.value : {});
+		if (!presets.ok && isNew && (live ?? given ?? made) === undefined) {
+			const warning = `${presets.error}\nSo this session starts without the preset '${DEFAULT_PRESET}', if there was one.`;
+			if (ctx.hasUI) ctx.ui.notify(warning, "warning");
+			else process.stderr.write(`${warning}\n`);
+		}
+		const session = startingBackends({ live, given, made, isNew, presets: presets.ok ? presets.value : {} });
+		const choice = serializeSessionBackends(session);
+		// A session keeps the choice it began with, whatever becomes of the preset; what a process was given is not the session's.
+		if (given === undefined && choice !== (made ?? serializeSessionBackends(NO_SESSION_BACKENDS))) storeChoice(session);
 		// Always set, so that a subagent takes this session's choice and never a preset of its own.
-		process.env[SESSION_BACKENDS_VARIABLE] = serializeSessionBackends(session);
+		process.env[SESSION_BACKENDS_VARIABLE] = choice;
 		const loaded = loadModelRoutingPolicy();
 		if (!loaded.ok || !ctx.hasUI) return;
 		latestVocabulary = vocabularyFor(loaded.value.policy, ctx);
@@ -1743,8 +1768,8 @@ export default function (pi: ExtensionAPI) {
 			routingPolicyDigest = loadedRouting.value.digest;
 			// Probe served targets once per call, so every task in a parallel batch or
 			// chain lands on the same model even if the primary switches mid-call.
-			const single = [{ task: params.task ?? "", backend: params.backend }];
-			const asked = askedBackends((hasChain ? params.chain : params.tasks?.length ? params.tasks : undefined) ?? single, () => vocabularyFor(loadedRouting.value.policy, ctx));
+			const single = [{ task: params.task ?? "" }];
+			const asked = askedBackends((hasChain ? params.chain : params.tasks?.length ? params.tasks : undefined) ?? single, params.backend, () => vocabularyFor(loadedRouting.value.policy, ctx));
 			if (!asked.ok) {
 				return {
 					content: [{ type: "text", text: asked.error }],

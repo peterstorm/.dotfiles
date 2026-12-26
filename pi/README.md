@@ -661,18 +661,19 @@ screen for the arrow keys. A backend that can do none of a row's work is grey th
 |---|---|
 | `/backends only local` | Every subagent runs on the local model or is refused |
 | `/backends use claude` | Every subagent tries Claude first, then what it would have used |
-| `/backends review github-copilot/gpt-6.2-sol:high` | Reviews try that model first. Any model Pi is signed in to will do; without a level it runs at `high` |
+| `/backends review github-copilot/gpt-6.2-sol:high` | Reviews try that model first. Any model Pi has a saved login for will do, but one with a `/` in its id; without a level it runs at `high` |
 | `/backends implement only claude` | Implementers run on Claude or are refused |
 | `/backends verify gemini parent` | Several, in the order to try them |
 | `/backends code-reviewer parent` | One agent |
-| `/backends off gemini`, `/backends on gemini` | Leaves a backend out everywhere, or puts it back where it was |
+| `/backends off gemini`, `/backends on gemini` | Leaves a backend out everywhere, also under the name of its model, or puts it back where it was. Choosing a backend for any row switches it on |
 | `/backends reset review`, `/backends reset` | Undoes one row, or everything, and then also forgets recorded outages |
 | `/backends save night`, `load night`, `forget night` | Keeps a choice under a name, for every session |
 | `/backends status` | Shows every row, what its agents get now, and every backend |
 
 The rows are `explore` (`scout`), `plan` (`planner` and Loom's planning agents), `implement` (`worker` and Loom's
 implementers), `review` (`reviewer` and Loom's reviewers) and `verify` (Loom's verifiers). An agent says its kind in its
-definition, as `work: review`; one that does not follows only `everything` and a row of its own.
+definition, as `work: review`; one that does not follows only `everything` and a row of its own. An agent named like a
+row or a command is said as `agent:explore`.
 
 **How rows combine.** The most specific goes first: the agent, then its kind of work, then `everything`, then the policy
 above. Each puts its backends before the ones below it. An `only` drops what is below it, but not what is above. So after
@@ -686,7 +687,7 @@ cloud. It cannot do so for a task that Loom has routed itself.
 
 **How long it lasts.** A choice belongs to its session, also when you resume it, and applies from the next `subagent` call;
 subagents already running stay where they are. A new session starts with the preset named `default`, if you saved one,
-or with nothing chosen. Presets are in `~/.pi/agent/backend-presets.json`. A Pi started with `PI_BACKENDS_SESSION` set
+or with nothing chosen; it keeps what it started with. A fork takes the choice along. Presets are in `~/.pi/agent/backend-presets.json`. A Pi started with `PI_BACKENDS_SESSION` set
 keeps to that: so do subagents, and the benchmarks, which must not depend on a preset.
 
 Outages are shared by every session through
@@ -696,7 +697,7 @@ usage limit without one, 5 for a refused login or an implementer's program that 
 is over the backend is tried again; if it still fails, that costs one failed launch. A `subagent` call that
 is already running keeps the outages it met itself, also after `/backends reset`.
 
-Loom decides the same routes with its own resolver (its ADR-0180, ADR-0183 and ADR-0190), from the same file and the same
+Loom decides the same routes with its own resolver (its ADR-0180, ADR-0183 and ADR-0191), from the same file and the same
 session choice. `model-routing/routing-contract.json` holds the cases both must pass: change it in
 both repositories together.
 

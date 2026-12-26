@@ -29,7 +29,7 @@ async function play(steps: readonly (string | null)[], names: readonly string[] 
 	let session = start;
 	if (!parsed.ok || !parent.ok) throw new Error("fixture");
 	const { value: policy } = parsed;
-	const vocabulary: BackendsVocabulary = { policy, agents: AGENTS.map(({ name }) => name), models: [{ provider: "github-copilot", id: "gpt-6" }], presets };
+	const vocabulary: BackendsVocabulary = { policy, agents: AGENTS.map(({ name }) => name), models: [{ provider: "github-copilot", id: "gpt-6" }, { provider: "ollama", id: "qwen3:30b" }], presets: { ok: true, value: presets } };
 	await runBackendsScreen({
 		look: async () => ({
 			vocabulary,
@@ -59,6 +59,17 @@ async function play(steps: readonly (string | null)[], names: readonly string[] 
 const NONE = { off: [], everything: null, work: {}, agents: {} };
 
 describe("the /backends screen", () => {
+	it("gives a model whose id has a level-like end the level chosen", async () => {
+		const { session, refused } = await play(["review", "another model", "ollama/qwen3:30b", "max", "ollama/qwen3:30b first"]);
+		expect(refused).toEqual([]);
+		expect(session.work.review.backends).toEqual([{ model: "ollama/qwen3:30b", thinkingLevel: "max" }]);
+	});
+
+	it("says of one agent what an only of a row below leaves it", async () => {
+		const { shown } = await play(["everything", "only local", "one agent", "code-reviewer"]);
+		expect(shown.at(-2)?.title).toBe("Backends for code-reviewer: only local");
+	});
+
 	it("sets a row, comes back to it, and shows the change", async () => {
 		const { session, shown } = await play(["implement", "claude first", null]);
 		expect(session).toEqual({ ...NONE, work: { implement: { only: false, backends: ["claude"] } } });

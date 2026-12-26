@@ -2,7 +2,7 @@
  * The `/backends` command: what a user can say, and the session's choice after it. Pure: index.ts
  * reads and stores the choice, and backends-screen.ts builds the same requests from menus.
  */
-import { canonicalModel, parseModelBinding } from "../model-routing/model-reference.js";
+import { canonicalModel, isThinkingLevel, parseModelReference, THINKING_LEVELS } from "../model-routing/model-reference.js";
 import { isCliBackend, PARENT_ENTRY, type ModelRoutingPolicy, type Result } from "../model-routing/policy.js";
 import {
 	chosenName,
@@ -24,9 +24,16 @@ export type BackendsRow =
 
 const EVERYTHING: BackendsRow = Object.freeze({ kind: "everything" });
 
+/** The verbs a request can start with. */
+const VERBS = ["status", "use", "only", "off", "on", "reset", "save", "load", "forget"] as const;
+const AGENT_PREFIX = "agent:";
+const isTaken = (word: string): boolean => word === EVERYTHING.kind || isWorkKind(word) || (VERBS as readonly string[]).includes(word);
+
+/** How a row is said and shown. An agent named like a verb or another row is told apart by a prefix. */
 export const rowName = (row: BackendsRow): string => {
 	if (row.kind === "everything") return row.kind;
-	return row.kind === "work" ? row.work : row.agent;
+	if (row.kind === "work") return row.work;
+	return isTaken(row.agent) ? `${AGENT_PREFIX}${row.agent}` : row.agent;
 };
 
 /** A change to the session's choice. */
@@ -50,8 +57,12 @@ export type BackendsVocabulary = Readonly<{
 	agents: readonly string[];
 	/** The models Pi is signed in to, as far as they can be chosen (`isChoosableModel`). */
 	models: readonly Readonly<{ provider: string; id: string }>[];
-	presets: readonly string[];
+	/** The names of the saved presets, or why the file with them cannot be used. */
+	presets: Result<readonly string[], string>;
 }>;
+
+/** The presets there are to choose from: none while their file cannot be used. */
+export const presetNames = ({ presets }: Pick<BackendsVocabulary, "presets">): readonly string[] => (presets.ok ? presets.value : []);
 
 export const BACKENDS_USAGE = [
 	"Usage: /backends                                  open the screen",
@@ -76,17 +87,21 @@ export const namedBackends = (policy: ModelRoutingPolicy): readonly string[] => 
 /** The level a chosen model runs at when the user names none. */
 export const DEFAULT_LEVEL = "high";
 
-/** One backend as a user, or the main model for one task, names it. */
+const LEVEL_SUFFIX = new RegExp(`:(${THINKING_LEVELS.join("|")})$`, "u");
+
+/** One backend as a user, or the main model for one task, names it. A model's own id may end like a level. */
 export function parseBackendName(word: string, { policy, models }: Pick<BackendsVocabulary, "policy" | "models">): Result<ChosenBackend, string> {
 	const names = namedBackends(policy);
 	if (names.includes(word)) return ok(Object.freeze({ kind: "named", name: word }));
-	const binding = parseModelBinding(word);
-	if (!binding.ok) return fail(`No backend '${word}'. There are ${names.join(", ")}, or name a model as provider/model[:level].`);
-	const { model, thinkingLevel = DEFAULT_LEVEL } = binding.value;
+	const isSignedIn = (name: string): boolean => models.some(({ provider, id }) => `${provider}/${id}` === name);
+	const level = isSignedIn(word) ? undefined : LEVEL_SUFFIX.exec(word)?.[1];
+	const parsed = parseModelReference(level === undefined ? word : word.slice(0, -level.length - 1));
+	if (!parsed.ok) return fail(`No backend '${word}'. There are ${names.join(", ")}, or name a model as provider/model[:level].`);
+	const model = parsed.value;
 	if (!isChoosableModel(model)) return fail(`'${word}' cannot be chosen: a model id with a '/' in it is one Loom cannot route.`);
-	const isKnown = isCliBackend(model.provider) || models.some(({ provider, id }) => provider === model.provider && id === model.id);
+	const isKnown = isCliBackend(model.provider) ? !model.id.includes(":") : isSignedIn(canonicalModel(model));
 	if (!isKnown) return fail(`Pi is not signed in to a model '${canonicalModel(model)}'. /model lists those it has.`);
-	return ok(Object.freeze({ kind: "model", model, thinkingLevel }));
+	return ok(Object.freeze({ kind: "model", model, thinkingLevel: isThinkingLevel(level) ? level : DEFAULT_LEVEL }));
 }
 
 /** One or more backends, none twice, in the order given. */
@@ -105,7 +120,8 @@ function parseBackends(words: readonly string[], vocabulary: BackendsVocabulary)
 function parseRow(word: string, { agents }: BackendsVocabulary): Result<BackendsRow, string> {
 	if (word === EVERYTHING.kind) return ok(EVERYTHING);
 	if (isWorkKind(word)) return ok(Object.freeze({ kind: "work", work: word }));
-	if (agents.includes(word)) return ok(Object.freeze({ kind: "agent", agent: word }));
+	const agent = word.startsWith(AGENT_PREFIX) ? word.slice(AGENT_PREFIX.length) : word;
+	if (agents.includes(agent)) return ok(Object.freeze({ kind: "agent", agent }));
 	return fail(`'${word}' is no kind of work and no agent.\n${BACKENDS_USAGE}`);
 }
 
@@ -118,10 +134,14 @@ function parsePick(row: BackendsRow, words: readonly string[], vocabulary: Backe
 
 const PRESET_NAME = /^[\w.-]+$/u;
 
+export const noSuchPreset = (preset: string, saved: readonly string[]): string => `No preset '${preset}'. Saved: ${saved.join(", ") || "none"}`;
+
 function parsePreset(kind: PresetRequest["kind"], names: readonly string[], { presets }: BackendsVocabulary): Result<BackendsRequest, string> {
 	const [preset] = names;
 	if (preset === undefined || names.length > 1 || !PRESET_NAME.test(preset)) return fail(`Name one preset, with letters, digits, '.', '_' and '-' only: /backends ${kind} night`);
-	if (kind !== "save" && !presets.includes(preset)) return fail(`No preset '${preset}'. Saved: ${presets.join(", ") || "none"}`);
+	if (kind === "save") return ok(Object.freeze({ kind, preset }));
+	if (!presets.ok) return presets;
+	if (!presets.value.includes(preset)) return fail(noSuchPreset(preset, presets.value));
 	return ok(Object.freeze({ kind, preset }));
 }
 
@@ -158,9 +178,9 @@ export function parseBackendsRequest(args: string, vocabulary: BackendsVocabular
 /** The choice with `row` set to `pick`, or without the row for null. */
 function withRow(session: SessionBackends, row: BackendsRow, pick: BackendPick | null): SessionBackends {
 	if (row.kind === "everything") return Object.freeze({ ...session, everything: pick });
-	const field = row.kind === "work" ? "work" : "agents";
-	const { [rowName(row)]: _replaced, ...others }: Readonly<Record<string, BackendPick>> = session[field];
-	return Object.freeze({ ...session, [field]: Object.freeze(pick === null ? others : { ...others, [rowName(row)]: pick }) });
+	const [field, key] = row.kind === "work" ? ["work", row.work] as const : ["agents", row.agent] as const;
+	const { [key]: _replaced, ...others }: Readonly<Record<string, BackendPick>> = session[field];
+	return Object.freeze({ ...session, [field]: Object.freeze(pick === null ? others : { ...others, [key]: pick }) });
 }
 
 const assertNever = (value: never): never => {
@@ -189,12 +209,12 @@ export function applyChoiceRequest(session: SessionBackends, request: ChoiceRequ
 
 /** The words that can stand after `said`. */
 function nextWords(said: readonly string[], vocabulary: BackendsVocabulary): readonly string[] {
-	const rows = [EVERYTHING.kind, ...WORK_KINDS, ...vocabulary.agents];
+	const rows = [EVERYTHING.kind, ...WORK_KINDS, ...vocabulary.agents.map((agent) => rowName({ kind: "agent", agent }))];
 	const [verb, ...rest] = said;
 	const backends = [...namedBackends(vocabulary.policy), ...vocabulary.models.map(({ provider, id }) => `${provider}/${id}`)].filter((name) => !rest.includes(name));
 	switch (verb) {
 		case undefined:
-			return ["status", "use", "only", "off", "on", "reset", "save", "load", "forget", ...rows];
+			return [...VERBS, ...rows];
 		case "status":
 			return [];
 		case "reset":
@@ -202,7 +222,7 @@ function nextWords(said: readonly string[], vocabulary: BackendsVocabulary): rea
 		case "save":
 		case "load":
 		case "forget":
-			return rest.length === 0 ? vocabulary.presets : [];
+			return rest.length === 0 ? presetNames(vocabulary) : [];
 		case "use":
 		case "only":
 		case "off":

@@ -2,21 +2,22 @@
  * The screen `/backends` opens: menus over the same requests the command takes. Each menu is a pure
  * function of the view, and each choice in it carries what it does, so the flow only asks and applies.
  */
-import { canonicalModel, parseModelReference, THINKING_LEVELS } from "../model-routing/model-reference.js";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { canonicalModel, parseModelReference, THINKING_LEVELS, type ModelReference } from "../model-routing/model-reference.js";
 import type { BackendStatus } from "../model-routing/policy.js";
 import { chosenBackends, chosenName, hasChoice, type BackendPick, type ChosenBackend } from "../model-routing/session-backends.js";
 import {
 	DEFAULT_LEVEL,
 	namedBackends,
-	parseBackendName,
 	parseBackendsRequest,
+	presetNames,
 	rowName,
 	type BackendsRequest,
 	type BackendsRow,
 	type BackendsVocabulary,
 } from "./backends-command.js";
 import { DEFAULT_PRESET } from "./backend-presets.js";
-import { rowOrder, rowRefusal, rowUse, type BackendsView, type BackendsViewRow } from "./backends-view.js";
+import { isLimitedFor, rowOrder, rowRefusal, rowUse, switchedOff, type BackendsView, type BackendsViewRow } from "./backends-view.js";
 
 export type MenuItem<T> = Readonly<{
 	label: string;
@@ -55,7 +56,7 @@ export function mainMenu({ view, vocabulary }: Look, selected: number): Menu<Mai
 		...rows,
 		{ label: "  one agent…", description: "Give one agent backends of its own", value: { kind: "agents" } },
 		{ label: "  on and off…", description: `Leave a backend out everywhere${view.session.off.length > 0 ? `; off now: ${view.session.off.join(", ")}` : ""}`, value: { kind: "switches" } },
-		{ label: "  presets…", description: vocabulary.presets.join(", ") || "Save this choice under a name", value: { kind: "presets" } },
+		{ label: "  presets…", description: vocabulary.presets.ok ? presetNames(vocabulary).join(", ") || "Save this choice under a name" : vocabulary.presets.error, value: { kind: "presets" } },
 		hasChoice(view.session)
 			? { label: "  reset", description: "Undo every choice of this session", value: { kind: "reset" } }
 			: { label: "  reset", description: "Nothing is changed (this also forgets recorded outages)", value: { kind: "reset" } },
@@ -95,27 +96,29 @@ export function rowMenu(row: BackendsViewRow, { view, vocabulary }: Look): Menu<
 	]);
 }
 
-export const agentsMenu = ({ view }: Look): Menu<BackendsViewRow> =>
-	menu("Which agent?", view.uses.filter(({ agent }) => agent.name !== "").map((use): MenuItem<BackendsViewRow> => ({
+export const agentsMenu = ({ view }: Look): Menu<BackendsViewRow> => {
+	const off = switchedOff(view.statuses);
+	return menu("Which agent?", view.uses.filter(({ agent }) => agent.name !== "").map((use): MenuItem<BackendsViewRow> => ({
 		label: use.agent.name,
 		description: `${use.agent.work ?? "other work"}   now ${use.used}`,
 		value: {
 			row: { kind: "agent", agent: use.agent.name },
-			tried: use.tried.filter((name) => !view.session.off.includes(name)),
-			isLimited: false,
+			tried: use.tried.filter((name) => !off.has(name)),
+			isLimited: isLimitedFor(view.session, use.agent),
 			isSet: Object.hasOwn(view.session.agents, use.agent.name),
 			uses: [use],
 		},
 	})), { isSearched: true });
+};
 
-export const modelsMenu = ({ vocabulary }: Look): Menu<string> =>
-	menu("Which model?", vocabulary.models.flatMap(({ provider, id }): MenuItem<string>[] => {
+export const modelsMenu = ({ vocabulary }: Look): Menu<ModelReference> =>
+	menu("Which model?", vocabulary.models.flatMap(({ provider, id }): MenuItem<ModelReference>[] => {
 		const model = parseModelReference(`${provider}/${id}`);
-		return model.ok ? [{ label: canonicalModel(model.value), description: "", value: canonicalModel(model.value) }] : [];
+		return model.ok ? [{ label: canonicalModel(model.value), description: "", value: model.value }] : [];
 	}), { isSearched: true });
 
-export const levelsMenu = (model: string): Menu<string> =>
-	menu(`Thinking level for ${model}`, THINKING_LEVELS.map((level) => ({ label: level, description: "", value: level })), { selected: THINKING_LEVELS.indexOf(DEFAULT_LEVEL) });
+export const levelsMenu = (model: ModelReference): Menu<ModelThinkingLevel> =>
+	menu(`Thinking level for ${canonicalModel(model)}`, THINKING_LEVELS.map((level) => ({ label: level, description: "", value: level })), { selected: THINKING_LEVELS.indexOf(DEFAULT_LEVEL) });
 
 export const orderMenu = (row: BackendsRow, backend: ChosenBackend): Menu<BackendPick> => {
 	const name = chosenName(backend);
@@ -138,21 +141,17 @@ export const presetsMenu = ({ view, vocabulary }: Look): Menu<BackendsRequest | 
 	hasChoice(view.session)
 		? { label: "save as…", description: `Save this choice; '${DEFAULT_PRESET}' loads in each new session`, value: "save" }
 		: { label: "save as…", description: "Nothing is chosen in this session yet", value: null },
-	...vocabulary.presets.map((preset): MenuItem<BackendsRequest> => ({ label: `load ${preset}`, description: "In place of this session's choice", value: { kind: "load", preset } })),
-	...vocabulary.presets.map((preset): MenuItem<BackendsRequest> => ({ label: `forget ${preset}`, description: "Delete the preset", value: { kind: "forget", preset } })),
+	...presetNames(vocabulary).map((preset): MenuItem<BackendsRequest> => ({ label: `load ${preset}`, description: "In place of this session's choice", value: { kind: "load", preset } })),
+	...presetNames(vocabulary).map((preset): MenuItem<BackendsRequest> => ({ label: `forget ${preset}`, description: "Delete the preset", value: { kind: "forget", preset } })),
 ]);
 
 /** The model, level and order the user picks for a row, or undefined when they went back. */
 async function chooseModel(port: BackendsScreenPort, row: BackendsRow, look: Look): Promise<BackendsRequest | undefined> {
 	const model = await port.choose(modelsMenu(look));
-	const level = model === undefined ? undefined : await port.choose(levelsMenu(model));
-	if (level === undefined) return undefined;
-	const backend = parseBackendName(`${model}:${level}`, look.vocabulary);
-	if (!backend.ok) {
-		port.refuse(backend.error);
-		return undefined;
-	}
-	const pick = await port.choose(orderMenu(row, backend.value));
+	if (model === undefined) return undefined;
+	const thinkingLevel = await port.choose(levelsMenu(model));
+	if (thinkingLevel === undefined) return undefined;
+	const pick = await port.choose(orderMenu(row, { kind: "model", model, thinkingLevel }));
 	return pick === undefined ? undefined : { kind: "set", row, pick };
 }
 

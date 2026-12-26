@@ -67,29 +67,50 @@ export type BackendsView = Readonly<{
 /** Stands for the agents when none is known: one that no CLI backend takes. */
 const ANY_AGENT: ViewedAgent = Object.freeze({ name: "", cliRefusals: Object.freeze({ agy: "it may use every tool", claude: "it may use every tool" }) });
 
+/** The names of the backends that are switched off, by their own name or by what they run. */
+export const switchedOff = (statuses: readonly BackendStatus[]): ReadonlySet<string> =>
+	new Set(statuses.flatMap((status) => (status.kind === "unavailable" && status.cause === "switched-off" ? [status.entry] : [])));
+
+/** Whether an `only` of the user's bears on these agents. */
+export const isLimitedFor = (session: SessionBackends, { name, work }: Readonly<{ name?: string; work?: WorkKind }>): boolean =>
+	picksFor(session, { agent: name, work }).some(({ only }) => only);
+
 export function backendsView(snapshot: SubagentRoutingSnapshot, known: readonly ViewedAgent[]): BackendsView {
 	const { policy, parent, backends } = snapshot;
 	const session = backends?.session ?? NO_SESSION_BACKENDS;
 	const unchosen: SubagentRoutingSnapshot = { ...snapshot, ...(backends ? { backends: { ...backends, session: NO_SESSION_BACKENDS } } : {}) };
+	const entries = backendEntries(policy, parent, session);
+	const statuses = entries.map((entry) => backendStatus(policy, entry, snapshot));
+	const off = switchedOff(statuses);
 	const useOf = (agent: ViewedAgent): AgentUse => {
 		const own = { ...snapshot, cliRefusals: agent.cliRefusals };
+		// A CLI backend that can never take this agent, or was never set up, is not what it usually gets.
+		const isUsable = (name: string): boolean => {
+			const entry = entries.find((candidate) => candidate.name === name);
+			const status = entry && backendStatus(policy, entry, own);
+			return !(status?.kind === "unavailable" && status.cause === "not-set-up");
+		};
+		const usual = triedBackends(policy, routingRequest(unchosen, agent));
 		const tried = triedBackends(policy, routingRequest(own, agent));
 		const route = resolveSubagentRoute(own, agent);
 		const used = route.ok ? (route.value.audit.backend?.entry ?? tried[0] ?? OWN_MODEL) : NO_BACKEND;
-		return Object.freeze({ agent, tried, used, usual: triedBackends(policy, routingRequest(unchosen, agent))[0] ?? OWN_MODEL });
+		return Object.freeze({ agent, tried, used, usual: usual.find(isUsable) ?? usual[0] ?? OWN_MODEL });
 	};
 	const uses = (known.length > 0 ? known : [ANY_AGENT]).map(useOf);
 	const rowOf = (row: BackendsRow, about: readonly AgentUse[], of: Readonly<{ name?: string; work?: WorkKind; modelProfile?: string }>, isSet: boolean): BackendsViewRow => Object.freeze({
 		row,
-		tried: triedBackends(policy, routingRequest(snapshot, of)).filter((name) => !session.off.includes(name)),
-		isLimited: picksFor(session, { agent: of.name, work: of.work }).some(({ only }) => only),
+		tried: triedBackends(policy, routingRequest(snapshot, of)).filter((name) => !off.has(name)),
+		isLimited: isLimitedFor(session, of),
 		isSet,
 		uses: about,
 	});
-	const agentRows = uses.filter(({ agent }) => Object.hasOwn(session.agents, agent.name))
-		.map((use) => rowOf({ kind: "agent", agent: use.agent.name }, [use], use.agent, true));
+	// Also an agent this session does not have: its row came with a preset, and must be seen to be undone.
+	const agentRows = Object.keys(session.agents).map((name) => {
+		const use = uses.find(({ agent }) => agent.name === name);
+		return rowOf({ kind: "agent", agent: name }, use === undefined ? [] : [use], use?.agent ?? { name }, true);
+	});
 	return Object.freeze({
-		statuses: backendEntries(policy, parent, session).map((entry) => backendStatus(policy, entry, snapshot)),
+		statuses,
 		uses,
 		rows: Object.freeze([
 			rowOf({ kind: "everything" }, uses, {}, session.everything !== null),
@@ -148,9 +169,9 @@ const agentNames = (uses: readonly AgentUse[]): string => {
 };
 
 /** What the agents of a row get now: the backend most of them get, and by name those that get another. */
-export function rowUse({ uses }: Pick<BackendsViewRow, "uses">): string {
+export function rowUse({ row, uses }: Pick<BackendsViewRow, "row" | "uses">): string {
 	const [most, ...others] = byBackend(uses);
-	if (most === undefined) return "no agent does this";
+	if (most === undefined) return row.kind === "agent" ? "no agent of this session" : "no agent does this";
 	return `${most[0]}${others.length === 0 ? "" : ` (${others.map(([backend, those]) => `${agentNames(those)}: ${backend}`).join("; ")})`}`;
 }
 
@@ -199,7 +220,7 @@ export function viewChanges(
 	before: BackendsView | undefined,
 	after: BackendsView,
 ): Readonly<{ text: string; level: "info" | "warning" }> | undefined {
-	const chosenOff = new Set([...(before?.session.off ?? []), ...after.session.off]);
+	const chosenOff = new Set([...switchedOff(before?.statuses ?? []), ...switchedOff(after.statuses)]);
 	const watched = after.statuses.filter(({ entry }) => !chosenOff.has(entry) && after.uses.some(({ tried }) => tried.includes(entry)));
 	const wasUp = (entry: string): boolean => before?.statuses.find((status) => status.entry === entry)?.kind !== "unavailable";
 	const isUsual = (status: BackendStatus): boolean => before === undefined && status.kind === "unavailable" && status.cause === "not-set-up";

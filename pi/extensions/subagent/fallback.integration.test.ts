@@ -127,12 +127,12 @@ function host(cliWorkers?: CliWorkerPort, refusal?: string, entries: unknown[] =
 		thinkingLevel: "high",
 		modelRegistry: {
 			getAll: () => [{ provider: "desktop-vllm", baseUrl: `http://127.0.0.1:${server.port}/v1` }],
-			getAvailable: () => [{ provider: "xai", id: "grok" }, { provider: "openrouter", id: "a/b" }],
+			getAvailable: () => [{ provider: "openai-codex", id: "gpt" }, { provider: "xai", id: "grok" }, { provider: "openrouter", id: "a/b" }],
 			find: () => ({}),
 			getApiKeyForProvider: async () => "k",
 			getProviderAuthStatus: (provider: string) => (logins[provider] ? { configured: true, source: "stored" } : { configured: false }),
 		},
-		sessionManager: { getSessionId: () => "session", getBranch: () => entries },
+		sessionManager: { getSessionId: () => "session", getEntries: () => entries },
 	};
 	const run = (params: Record<string, unknown>, behavior: Behavior = {}, signal?: AbortSignal) => {
 		process.env.FAKE_PI_BEHAVIOR = JSON.stringify(behavior);
@@ -148,13 +148,13 @@ function host(cliWorkers?: CliWorkerPort, refusal?: string, entries: unknown[] =
 		},
 		backends: async (args: string) => { await commands.get("backends")?.handler(args, ctx); return notices.at(-1); },
 		/** Opens the screen as a user who takes the items at these places in each menu, then goes back. */
-		screen: async (...places: readonly number[]) => {
+		screen: async (...places: readonly (number | (() => number))[]) => {
 			const left = [...places];
-			await commands.get("backends")?.handler("", { ...ctx, mode: "tui", ui: { ...ctx.ui, custom: async () => left.shift() } });
+			await commands.get("backends")?.handler("", { ...ctx, mode: "tui", ui: { ...ctx.ui, custom: async () => { const next = left.shift(); return typeof next === "function" ? next() : next; } } });
 			expect(left).toEqual([]);
 		},
 		completions: (prefix: string) => commands.get("backends")?.getArgumentCompletions?.(prefix)?.map(({ value }) => value),
-		start: () => handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, ctx),
+		start: (reason = "startup") => handlers.get("session_start")?.({ type: "session_start", reason }, ctx),
 		entries,
 		rendered: (result: unknown, expanded = false) =>
 			registered.renderResult(result, { expanded }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}).render(400).join("\n"),
@@ -613,6 +613,27 @@ describe("the backend one task asks for", () => {
 		expect(launched()).toEqual([]);
 	});
 
+	it("may be named once for a whole call, with a task's own before it", async () => {
+		const pi = host();
+		const { details } = await pi.run({ tasks: [{ agent: "fixture", task: "look" }, { agent: "fixture", task: "look", backend: "local" }], backend: "gemini" });
+		expect(details.results.map((each) => each.routing?.backend?.entry)).toEqual(["gemini", "local"]);
+		await pi.run({ chain: [{ agent: "fixture", task: "look" }], backend: "gemini" });
+		expect(launched().at(-1)).toBe(GEMINI);
+	});
+
+	it("cannot be reached by its model when the user switched it off, nor at a level they did not allow", async () => {
+		const pi = host();
+		await pi.backends("off gemini");
+		for (const backend of ["gemini", GEMINI]) {
+			const result = await pi.run({ agent: "fixture", task: "look", backend });
+			expect(result.isError).toBe(true);
+		}
+		expect(launched()).toEqual([]);
+		await pi.backends(`only ${PARENT}:low`);
+		const { details } = await pi.run({ agent: "fixture", task: "look", backend: `${PARENT}:max` });
+		expect(details.results[0]?.routing?.effective).toBe(`${PARENT}:low`);
+	});
+
 	it("is refused before anything starts when it is unknown, or Loom has routed the task", async () => {
 		const pi = host();
 		const text = async (params: Record<string, unknown>) => JSON.stringify((await pi.run(params)).content);
@@ -663,6 +684,46 @@ describe("the choice a session starts with", () => {
 		expect(launched()).toEqual([GEMINI]);
 	});
 
+	it("stays with the session: a default saved later changes no session that has begun", async () => {
+		const pi = host();
+		await pi.start();
+		await pi.backends("only parent");
+		await pi.backends("save default");
+		const begun = host(undefined, undefined, [{ type: "message" }]);
+		await begun.start("resume");
+		expect(process.env.PI_BACKENDS_SESSION).toBe(NO_CHOICE);
+
+		const fromDefault = host();
+		await fromDefault.start("new");
+		await pi.backends("forget default");
+		await host(undefined, undefined, [...fromDefault.entries, { type: "message" }]).start("resume");
+		expect(process.env.PI_BACKENDS_SESSION).toContain('"only":true');
+	});
+
+	it("goes with a session that is forked or reloaded, and is kept in it", async () => {
+		const pi = host();
+		await pi.start();
+		await pi.backends("only parent");
+		// Forked from a message before the choice was made.
+		const forked = host(undefined, undefined, [{ type: "message" }]);
+		await forked.start("fork");
+		expect(process.env.PI_BACKENDS_SESSION).toContain('"only":true');
+		delete process.env.PI_BACKENDS_SESSION;
+		const resumed = host(undefined, undefined, forked.entries);
+		await resumed.start("resume");
+		expect(process.env.PI_BACKENDS_SESSION).toContain('"only":true');
+	});
+
+	it("tells of a preset that another session deleted in the meantime", async () => {
+		const pi = host();
+		await pi.backends("only parent");
+		await pi.backends("save night");
+		// The screen: presets → "load night", deleted while its menu was open.
+		const presets = join(root, "backend-presets.json");
+		await pi.screen(8, () => { writeFileSync(presets, '{"schemaVersion":1,"presets":{}}'); return 1; });
+		expect(pi.notices.at(-1)).toBe("No preset 'night'. Saved: none");
+	});
+
 	it("loads and forgets presets by name", async () => {
 		const pi = host();
 		await pi.backends("only parent");
@@ -679,6 +740,8 @@ describe("the choice a session starts with", () => {
 		const pi = host();
 		await pi.start();
 		expect(pi.notices[0]).toStartWith(`Cannot use ${join(root, "backend-presets.json")}: `);
+		expect(pi.notices[0]).toContain("starts without the preset 'default'");
+		expect(await pi.backends("load night")).toStartWith("Cannot use ");
 		expect(await pi.backends("save night")).toStartWith("Cannot use ");
 		expect(readFileSync(join(root, "backend-presets.json"), "utf8")).toBe("{");
 	});

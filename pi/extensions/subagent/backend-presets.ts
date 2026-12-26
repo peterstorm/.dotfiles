@@ -61,6 +61,7 @@ export function readPresets(agentDir: string): Result<BackendPresets, string> {
 	}
 }
 
+/** Replaces the file whole. Two sessions that save in the same instant keep the later one's presets. */
 export function writePresets(agentDir: string, presets: BackendPresets): void {
 	const path = presetsPath(agentDir);
 	mkdirSync(dirname(path), { recursive: true });
@@ -69,16 +70,22 @@ export function writePresets(agentDir: string, presets: BackendPresets): void {
 	renameSync(draft, path);
 }
 
-/**
- * The choice a session starts with: the one its process was started with (a subagent, or a benchmark
- * that wants none), else the last one made in this very session, else the default preset.
- */
-export function startingBackends(
-	given: string | undefined,
-	made: string | undefined,
-	presets: BackendPresets,
-): SessionBackends {
-	if (given !== undefined) return parseSessionBackends(given);
-	if (made !== undefined) return parseSessionBackends(made);
-	return Object.hasOwn(presets, DEFAULT_PRESET) ? presets[DEFAULT_PRESET] : NO_SESSION_BACKENDS;
+/** What a starting session can take its choice from. */
+export type StartingFrom = Readonly<{
+	/** The choice in force until now, for a session that goes on: one reloaded or forked. */
+	live: string | undefined;
+	/** The one the process was started with: a subagent's, or a benchmark's that wants none. */
+	given: string | undefined;
+	/** The last one made in this very session. */
+	made: string | undefined;
+	/** The default preset is for a session nobody has spoken in yet. */
+	isNew: boolean;
+	presets: BackendPresets;
+}>;
+
+/** The choice a session starts with: the first of those that there is. */
+export function startingBackends({ live, given, made, isNew, presets }: StartingFrom): SessionBackends {
+	const known = live ?? given ?? made;
+	if (known !== undefined) return parseSessionBackends(known);
+	return isNew && Object.hasOwn(presets, DEFAULT_PRESET) ? presets[DEFAULT_PRESET] : NO_SESSION_BACKENDS;
 }

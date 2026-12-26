@@ -7,7 +7,7 @@ export const THINKING_LEVELS = Object.freeze(["off", "minimal", "low", "medium",
 export const isThinkingLevel = (value: unknown): value is ModelThinkingLevel =>
 	typeof value === "string" && (THINKING_LEVELS as readonly string[]).includes(value);
 
-const MODEL_REFERENCE = /^[^/\s]+\/[^\s*]+$/;
+const MODEL_REFERENCE = /^[^/\s*]+\/[^\s*]+$/;
 const MODEL_REFERENCE_BRAND: unique symbol = Symbol("ModelReference");
 
 export type ModelReference = Readonly<{

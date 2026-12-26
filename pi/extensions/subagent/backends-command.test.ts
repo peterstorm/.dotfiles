@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { parseModelRoutingPolicy } from "../model-routing/policy";
 import { NO_SESSION_BACKENDS, parseSessionBackends, serializeSessionBackends, type SessionBackends } from "../model-routing/session-backends";
-import { applyChoiceRequest, BACKENDS_USAGE, backendsCompletions, isPresetRequest, parseBackendName, parseBackendsRequest, type BackendsVocabulary } from "./backends-command";
+import { applyChoiceRequest, BACKENDS_USAGE, backendsCompletions, isPresetRequest, parseBackendName, parseBackendsRequest, rowName, type BackendsVocabulary } from "./backends-command";
 
 const parsed = parseModelRoutingPolicy({
 	schemaVersion: 1,
@@ -15,7 +15,7 @@ const vocabulary: BackendsVocabulary = {
 	policy: parsed.value,
 	agents: ["scout", "code-reviewer"],
 	models: [{ provider: "github-copilot", id: "gpt-6" }],
-	presets: ["night"],
+	presets: { ok: true, value: ["night"] },
 };
 
 /** The choice after each line of input, as its wire form. */
@@ -38,6 +38,37 @@ const errorOf = (line: string): string => {
 	if (request.ok) throw new Error(`accepted: ${line}`);
 	return request.error;
 };
+
+describe("names that could mean two things", () => {
+	const wide: BackendsVocabulary = { ...vocabulary, agents: ["explore", "use", "scout"], models: [{ provider: "ollama", id: "qwen3:30b" }, { provider: "a", id: "b:high" }] };
+	const picked = (line: string) => {
+		const request = parseBackendsRequest(line, wide);
+		return request.ok && request.value.kind === "set" ? request.value : request;
+	};
+
+	it("tells an agent from a row or verb of the same name by a prefix, and shows it so", () => {
+		expect(picked("explore local")).toMatchObject({ row: { kind: "work", work: "explore" } });
+		expect(picked("agent:explore local")).toMatchObject({ row: { kind: "agent", agent: "explore" } });
+		expect(picked("agent:use only local")).toMatchObject({ row: { kind: "agent", agent: "use" }, pick: { only: true } });
+		expect(picked("agent:scout local")).toEqual(picked("scout local"));
+		expect(rowName({ kind: "agent", agent: "explore" })).toBe("agent:explore");
+		expect(rowName({ kind: "agent", agent: "scout" })).toBe("scout");
+		expect(backendsCompletions("agent:", wide).map(({ value }) => value)).toEqual(["agent:explore", "agent:use"]);
+	});
+
+	it("reads a model's own id before a thinking level", () => {
+		expect(picked("use ollama/qwen3:30b")).toMatchObject({ pick: { backends: [{ model: { id: "qwen3:30b" }, thinkingLevel: "high" }] } });
+		expect(picked("use ollama/qwen3:30b:low")).toMatchObject({ pick: { backends: [{ model: { id: "qwen3:30b" }, thinkingLevel: "low" }] } });
+		expect(picked("use a/b:high")).toMatchObject({ pick: { backends: [{ model: { id: "b:high" }, thinkingLevel: "high" }] } });
+		expect(picked("use claude/opus:hgih")).toMatchObject({ ok: false });
+	});
+
+	it("says that the presets cannot be read, not that there are none", () => {
+		const broken: BackendsVocabulary = { ...vocabulary, presets: { ok: false, error: "Cannot use it" } };
+		expect(parseBackendsRequest("load night", broken)).toEqual({ ok: false, error: "Cannot use it" });
+		expect(parseBackendsRequest("forget night", broken)).toEqual({ ok: false, error: "Cannot use it" });
+	});
+});
 
 describe("what a user can say", () => {
 	it("sets every subagent's backends, first or alone", () => {

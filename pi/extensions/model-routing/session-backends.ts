@@ -3,7 +3,7 @@
  * of work and by agent. Pure.
  *
  * The choice travels in a session variable, and Loom reads it there with its own parser (its
- * `core/session-backends.ts` and ADR-0190), so its shape is a contract between the two. A choice
+ * `core/session-backends.ts` and ADR-0191), so its shape is a contract between the two. A choice
  * layers on the list the policy gives a child: the one for its agent on the one for its kind of
  * work, on the one for everything.
  */

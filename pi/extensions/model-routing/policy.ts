@@ -687,6 +687,37 @@ function unavailability(
 	return isCliBackend(provider) ? notSetUp(`${provider} is not installed or not signed in`) : down(`Pi has no saved login for ${provider}`);
 }
 
+const SWITCHED_OFF = "switched off for this session";
+
+/** Whether switching off the backend `off` leaves no way to `model` by naming it: it is that backend's own. */
+function coversModel({ use }: TriedEntry, model: ModelReference, parent: ModelBinding | undefined): boolean {
+	switch (use.kind) {
+		case "unlisted":
+			return false;
+		case "parent":
+			return parent !== undefined && canonicalModel(parent.model) === canonicalModel(model);
+		case "served":
+			return use.provider === model.provider;
+		case "exact":
+			return use.model.provider === model.provider && (use.model.id === model.id || isCliBackend(model.provider));
+		default:
+			return assertNever(use);
+	}
+}
+
+/**
+ * Why the session's switched-off names take an entry that launches `model`, or undefined when none
+ * does: the entry's own name, the exact model it launches, or, for a model named outright, the
+ * backend that model belongs to. Loom decides the same (its ADR-0191).
+ */
+function switchedOffReason(policy: ModelRoutingPolicy, entry: TriedEntry, model: ModelReference, off: readonly string[], parent: ModelBinding | undefined): string | undefined {
+	const launched = canonicalModel(model);
+	const by = off.find((name) => name === entry.name || name === launched ||
+		(entry.name === launched && coversModel(chosenEntry(policy, { kind: "named", name }), model, parent)));
+	if (by === undefined) return undefined;
+	return by === entry.name ? SWITCHED_OFF : `${SWITCHED_OFF}, as ${by}`;
+}
+
 /** What one entry stands for in this session: the binding it would launch, or why it cannot. */
 export type BackendStatus = Readonly<{ entry: string }> &
 	(Readonly<{ kind: "available"; binding: ModelBinding }> | (Readonly<{ kind: "unavailable" }> & Unavailable));
@@ -698,7 +729,8 @@ export function backendStatus(
 ): BackendStatus {
 	const backends = request.backends ?? NO_BACKEND_OBSERVATION;
 	const unavailable = (why: Unavailable): BackendStatus => Object.freeze({ entry: entry.name, kind: "unavailable", ...why });
-	if (backends.session.off.includes(entry.name)) return unavailable({ cause: "switched-off", reason: "switched off for this session" });
+	const { off } = backends.session;
+	if (off.includes(entry.name)) return unavailable({ cause: "switched-off", reason: SWITCHED_OFF });
 	if (entry.use.kind === "unlisted") return unavailable(notSetUp("model-routing.json names no such backend"));
 	let binding: ModelBinding;
 	if (entry.use.kind === "parent") {
@@ -709,6 +741,8 @@ export function backendStatus(
 		if (!bound.ok) return unavailable(down(bound.error.reason));
 		binding = bound.value;
 	}
+	const offReason = switchedOffReason(policy, entry, binding.model, off, request.parent);
+	if (offReason !== undefined) return unavailable({ cause: "switched-off", reason: offReason });
 	const why = unavailability(policy, binding.model, request, backends);
 	return why === undefined ? Object.freeze({ entry: entry.name, kind: "available", binding }) : unavailable(why);
 }
@@ -716,6 +750,8 @@ export function backendStatus(
 const assertNever = (value: never): never => {
 	throw new Error(`unreachable: ${JSON.stringify(value)}`);
 };
+
+const isSwitchedOff = (status: BackendStatus): boolean => status.kind === "unavailable" && status.cause === "switched-off";
 
 /** The first available backend of a list, or every reason there is none. An entry the user switched off is never used. */
 function firstAvailable(
@@ -751,15 +787,19 @@ function chosenRoute(
 	const { session } = backends;
 	const picks = picksFor(session, request);
 	const ruled = rule === undefined ? [] : ruledEntries(rule, policy, parent);
-	const bears = picks.length > 0 || request.asked !== undefined || (session.off.length > 0 && ruled.length > 0);
-	if (!bears) return undefined;
+	const isOff = (entry: TriedEntry): boolean => isSwitchedOff(backendStatus(policy, entry, request));
+	// A list skips what is switched off by itself; a rule with one route goes on to the lists.
+	const isOneRouteOff = rule !== undefined && ruled.length > 0 && listOf(rule, policy).length === 0 && isOff(ruled[0]);
+	if (picks.length === 0 && request.asked === undefined && !isOneRouteOff) return undefined;
 	const entries = layeredEntries<TriedEntry>(picks, ruled, (backend) => chosenEntry(policy, backend));
 	if (request.asked === undefined) return { ok: true, value: entries };
-	const asked = chosenEntry(policy, request.asked);
-	const others = entries.filter(({ name }) => name !== asked.name);
-	const isLeftOut = session.off.includes(asked.name) || (picks.some(({ only }) => only) && others.length === entries.length);
-	if (!isLeftOut) return { ok: true, value: [asked, ...others] };
-	const allowed = Object.freeze(entries.map(({ name }) => name).filter((name) => !session.off.includes(name)));
+	const wanted = chosenEntry(policy, request.asked);
+	const listed = entries.find(({ name }) => name === wanted.name);
+	const isLimited = picks.some(({ only }) => only);
+	// Inside an `only`, a model runs at the level the user gave it there.
+	const asked = isLimited && listed !== undefined ? listed : wanted;
+	if (!isOff(asked) && !(isLimited && listed === undefined)) return { ok: true, value: [asked, ...entries.filter((entry) => entry !== listed)] };
+	const allowed = Object.freeze(entries.filter((entry) => !isOff(entry)).map(({ name }) => name));
 	return { ok: false, error: { kind: "backend-not-allowed", backend: asked.name, allowed } };
 }
 

@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NO_SESSION_BACKENDS, serializeSessionBackends, type SessionBackends } from "../model-routing/session-backends";
-import { parsePresets, presetsPath, readPresets, serializePresets, startingBackends, withPreset, writePresets } from "./backend-presets";
+import { parsePresets, presetsPath, readPresets, serializePresets, startingBackends, type StartingFrom, withPreset, writePresets } from "./backend-presets";
 
 const only = (name: string): SessionBackends => ({ ...NO_SESSION_BACKENDS, everything: { only: true, backends: [{ kind: "named", name }] } });
 
@@ -41,11 +41,14 @@ describe("the presets file", () => {
 
 describe("the choice a session starts with", () => {
 	const presets = { default: only("local"), night: only("claude") };
-	it("is the one its process was given, then the one made in it, then the default preset", () => {
+	it("is the one in force, then the one its process was given, the one made in it, and for a new session the default preset", () => {
 		const given = serializeSessionBackends(NO_SESSION_BACKENDS), made = serializeSessionBackends(only("parent"));
-		expect(startingBackends(given, made, presets)).toEqual(NO_SESSION_BACKENDS);
-		expect(startingBackends(undefined, made, presets)).toEqual(only("parent"));
-		expect(startingBackends(undefined, undefined, presets)).toEqual(only("local"));
-		expect(startingBackends(undefined, undefined, { night: only("claude") })).toEqual(NO_SESSION_BACKENDS);
+		const from: StartingFrom = { live: undefined, given: undefined, made: undefined, isNew: true, presets };
+		expect(startingBackends({ ...from, live: made, given })).toEqual(only("parent"));
+		expect(startingBackends({ ...from, given, made })).toEqual(NO_SESSION_BACKENDS);
+		expect(startingBackends({ ...from, made })).toEqual(only("parent"));
+		expect(startingBackends(from)).toEqual(only("local"));
+		expect(startingBackends({ ...from, isNew: false })).toEqual(NO_SESSION_BACKENDS);
+		expect(startingBackends({ ...from, presets: { night: only("claude") } })).toEqual(NO_SESSION_BACKENDS);
 	});
 });
