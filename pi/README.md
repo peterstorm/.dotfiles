@@ -580,7 +580,7 @@ instead of a fixed id:
 | desktop-vllm model (any primary, even one that is not the served one) | The model desktop-vllm serves now, at `max` (`local-desktop-children-use-served`). Refused while the desktop is down: such a parent has no other model |
 | Any other local model (e.g. `llama.cpp/*`) | The local parent itself (`other-local-children-inherit-parent`): desktop-vllm's served model says nothing about it |
 | Cloud model, agent `worker` | The cloud parent itself (`cloud-workers-use-parent`) |
-| Any other cloud or unknown model | The model desktop-vllm serves now, at `max`; while the desktop is down the cloud parent itself, and after it `claude` and `agy` for a subagent that only reads and for an implementer in a worktree of its own (`cloud-children-use-served`) |
+| Any other cloud or unknown model | The model desktop-vllm serves now, at `max`; while the desktop is down the cloud parent itself, and after it `claude` and `agy` for a subagent that has no tool to write with, and for an implementer in a worktree of its own (`cloud-children-use-served`) |
 
 ```json
 {
@@ -633,18 +633,20 @@ next backend gets the task at once.
 **`claude` and `agy`** are programs, not models Pi can talk to. A target whose provider is one of these
 names hands the whole task to that program, signed in with the login you gave it in a terminal, so it uses
 that subscription. The subagent looks like any other: its reads appear as they happen, and its result is
-shown the same way. Three limits:
+shown the same way. The limits:
 
-- Only a subagent whose `tools` are all `read`, `grep`, `find` or `ls` runs there, and two of Loom's
-  verifiers. Loom's implementers run there too when the project gives each attempt a worktree of its own
-  (`attemptWorktrees`): Loom then judges its every tool call as it does a Pi child's. That needs `bun` on
-  `PATH`. Any other subagent goes to the next backend, or is refused with the reason.
-- Loom runs them (its ADR-0183, ADR-0184 and ADR-0186), so its package must be loaded in the session.
+- A subagent runs there when its `tools` are all `read`, `grep`, `find`, `ls` or `bash`: `scout`, `planner`,
+  `reviewer`, and Loom's reviewers and verifiers. Loom's implementers do when the project gives each attempt a
+  worktree of its own (`attemptWorktrees`). Any other, such as `worker` or a phase of Loom that writes its document,
+  goes to the next backend, or is refused with the reason.
+- Loom judges every tool call of an implementer, and of a subagent that has `bash`, as it does a Pi child's. That needs
+  `bun` on `PATH`.
+- Loom runs them (its ADR-0183, ADR-0184, ADR-0186 and ADR-0192), so its package must be loaded in the session.
 - Once subagents find 80% of your Claude week used, `claude` counts as out until the week resets, so the
   rest is yours. For another share, set `PI_CLAUDE_WEEKLY_SHARE` (1 to 100) before you start Pi. If
   `claude` is already out because of the share, also run `/backends reset`.
 
-A subagent that only reads gets a throwaway copy of the repository from `agy`, with your uncommitted
+A subagent without `bash` gets a throwaway copy of the repository from `agy`, with your uncommitted
 changes in it, and only inside a Git repository. `agy` takes no subagent at all while you have global
 hooks, plugins, rules or a `GEMINI.md` of your own in `~/.gemini`; the reason names them.
 
