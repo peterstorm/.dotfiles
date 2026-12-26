@@ -4,22 +4,23 @@
 A DUO core serves a stock model and its WARMIND variant from one set of weights (`duo`: DeepSeek-
 V4.1-Flash-1214 and WARMIND-1214; `nano`: NemoChonk Nano-95B and WARMIND Nano; `glimmer`:
 Muse-Glimmer-1.5-30B and WARMIND Glimmer). A request without `core_parameters.steering_scale`
-(or with 0.0) is bit-exact stock, 1.0 is WARMIND. Neither ARTEX (its profile carries a model id and a base URL) nor Pi (a provider and a
-model id) can send that field, so this proxy adds it. Clients pick WARMIND by pointing at :8002
-instead of :8000; switching between the two models reloads nothing.
+(or with 0.0) is bit-exact stock, 1.0 is WARMIND. Neither ARTEX (its profile carries a model id and
+a base URL) nor Pi (a provider and a model id) can send that field, so this proxy adds it. Clients
+pick WARMIND by pointing at :8002 instead of :8000; switching between the two models reloads nothing.
 
 Modelled on jcartu's serve/scale_proxy.py (jcartu/WARMIND@d162906f): standard library only,
 HTTP/1.0 with Connection: close so SSE streams end at EOF, hop-by-hop headers dropped,
 Transfer-Encoding refused, the caller's Authorization passed through (Flare checks the key).
 Where it differs, on purpose:
 
-  - It answers 503 unless :8000 serves one of the DUO ids it was given. Upstream forwards to whatever serves, so
-    after a switch to another primary its port kept answering as "WARMIND" from a model that
-    never saw the steering field. The check is a GET /v1/models with the caller's own key, on
+  - It answers 503 unless :8000 serves one of the DUO ids it was given. Upstream forwards to
+    whatever serves, so after a switch to another primary its port kept answering as "WARMIND" from
+    a model that never saw the steering field. The check is a GET /v1/models with the caller's own key, on
     every request (no cache: a cached verdict would outlive a switch); a 401/403 is passed
     through.
   - A body it cannot steer (not JSON, not an object, core_parameters not an object) is a 400.
-    Upstream forwarded it unchanged, which is a stock answer on the WARMIND port, silently.
+    Upstream forwarded it unchanged, which is a stock answer on the WARMIND port, silently. For the
+    same reason a POST to a path it does not know (STEER_PATHS, MODEL_ONLY_PATHS) is a 404.
   - It advertises the serving core's WARMIND id (its alias) in /v1/models, and rewrites that id
     to the served one in requests, so Pi's one-model-per-provider probe and ARTEX's profile name
     the model they get.
@@ -46,7 +47,7 @@ import math
 import socket
 import sys
 from typing import Any, Iterable, Union
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 STEERING_PARAMETER = "steering_scale"
 
@@ -122,7 +123,9 @@ def _parse_object(body: bytes) -> Union[dict, str]:
     """The JSON object in a body, or why there is none."""
     try:
         payload = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
+        # ValueError: not UTF-8, not JSON, or an integer past Python's digit limit. RecursionError:
+        # nested past the interpreter's.
         return f"the body is not JSON ({exc.__class__.__name__})"
     if not isinstance(payload, dict):
         return "the body is not a JSON object"
@@ -134,17 +137,35 @@ def _encode(payload: dict) -> bytes:
     return json.dumps(payload, ensure_ascii=True).encode("ascii")
 
 
+def parse_target(target: str) -> Union[SplitResult, None]:
+    """A request line's target (path and query, or a whole URL), or None when it is malformed."""
+    try:
+        return urlsplit(target)
+    except ValueError:
+        return None
+
+
+def parse_content_length(raw: str) -> Union[int, None]:
+    """A Content-Length value, or None when it is not one: 1 to 18 ASCII digits. (str.isdigit accepts
+    digits int() refuses, and int() has a length limit.)"""
+    text = raw.strip()
+    return int(text) if text.isascii() and text.isdigit() and len(text) <= 18 else None
+
+
 def steer_request(method: str, path: str, body: bytes, model: DuoModel) -> Steered:
     """What to send upstream for one request. Total: every input yields Forward or Reject.
 
     A generation request gets `core_parameters.steering_scale = model.scale` unless the caller
     set it (an explicit 0.0 asks for stock and is kept); a request naming `model.alias` is
-    rewritten to `model.served_id`. A generation body that cannot be steered is rejected: sent
-    on unchanged it would be answered by the stock model.
+    rewritten to `model.served_id`. A generation body that cannot be steered is rejected, and so is
+    a POST to a path that is not known to need no steering: sent on unchanged, either would be
+    answered by the stock model.
     """
-    steer = path in STEER_PATHS
-    if method != "POST" or not (steer or path in MODEL_ONLY_PATHS):
+    if method != "POST":
         return Forward(body)
+    steer = path in STEER_PATHS
+    if not (steer or path in MODEL_ONLY_PATHS):
+        return Reject(404, f"the WARMIND endpoint does not know how to steer POST {path}")
     if not body:
         return Reject(400, f"{path} needs a JSON body")
     payload = _parse_object(body)
@@ -161,7 +182,10 @@ def steer_request(method: str, path: str, body: bytes, model: DuoModel) -> Steer
         if STEERING_PARAMETER not in parameters:
             parameters = {**parameters, STEERING_PARAMETER: model.scale}
         payload["core_parameters"] = parameters
-    return Forward(_encode(payload))
+    try:
+        return Forward(_encode(payload))
+    except RecursionError:
+        return Reject(400, "the body is nested too deeply")
 
 
 def upstream_path(path: str, model: DuoModel) -> str:
@@ -376,7 +400,9 @@ def make_handler(
 
         def _log(self, status: Union[int, str], message: str) -> None:
             # Method, path and outcome only: never a body or a key.
-            print(f"[warmind-duo-proxy] {self.command} {urlsplit(self.path).path} -> {status}: {message}", file=sys.stderr, flush=True)
+            target = parse_target(self.path)
+            path = "(malformed target)" if target is None else target.path
+            print(f"[warmind-duo-proxy] {self.command} {path} -> {status}: {message}", file=sys.stderr, flush=True)
 
         def _send(self, status: int, body: bytes, content_type: str = "application/json") -> None:
             self.send_response(status)
@@ -402,11 +428,10 @@ def make_handler(
                 return None
             if not lengths:
                 return b""
-            raw = lengths[0].strip()
-            if not raw.isdigit():
+            size = parse_content_length(lengths[0])
+            if size is None:
                 self._refuse(400, "invalid Content-Length header")
                 return None
-            size = int(raw)
             if size > max_body_bytes:
                 self._refuse(413, f"request body exceeds {max_body_bytes} bytes")
                 return None
@@ -434,10 +459,13 @@ def make_handler(
 
         def _forward(self) -> None:
             method = self.command
+            parts = parse_target(self.path)
+            if parts is None:
+                self._refuse(400, "malformed request target")
+                return
             body = self._read_body()
             if body is None:
                 return
-            parts = urlsplit(self.path)
             model = self._serving_duo()
             if model is None:
                 return

@@ -86,6 +86,8 @@ for name, body in [
     ("a JSON array", b"[1, 2]"),
     ("a JSON string", b'"hi"'),
     ("empty", b""),
+    ("nested past the interpreter's limit", b'{"messages": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"),
+    ("carrying an integer past Python's digit limit", b'{"seed": ' + b"9" * 5000 + b"}"),
 ]:
     out = steered(body)
     check(f"rejects a body that is {name} (400)", isinstance(out, proxy.Reject) and out.status == 400)
@@ -95,7 +97,10 @@ check("rejects non-object core_parameters (400)", isinstance(out, proxy.Reject) 
 
 raw = b'{"x": 1}'
 check("GET passes through untouched", steered(raw, method="GET") == proxy.Forward(raw))
-check("other paths pass through untouched", steered(b"not json", path="/v1/embeddings") == proxy.Forward(b"not json"))
+for path in ("/v1/embeddings", "/v1/chat/completions/", "/v1/chat/%63ompletions", "/generate"):
+    out = steered({"model": ALIAS}, path=path)
+    check(f"a POST it cannot steer is refused, never answered as stock (404): {path}", isinstance(out, proxy.Reject) and out.status == 404 and path in out.message)
+    check(f"a GET there passes through: {path}", steered(b"", method="GET", path=path) == proxy.Forward(b""))
 
 out = steered(b'{"model":"m","text":"\\ud83d"}')
 check("a lone surrogate escape stays steerable", isinstance(out, proxy.Forward) and payload_of(out)["text"] == "\ud83d")
@@ -229,6 +234,13 @@ check("admit: an empty Denied body gets one", json.loads(proxy.admit(proxy.Denie
 check("parse_listen ipv4", proxy.parse_listen("0.0.0.0:8002") == ("0.0.0.0", 8002))
 check("parse_listen ipv6", proxy.parse_listen("[::1]:8002") == ("::1", 8002))
 
+# --- the request line and length ----------------------------------------------------------------
+
+check("parse_target: path and query", (proxy.parse_target("/v1/models?x=1").path, proxy.parse_target("/v1/models?x=1").query) == ("/v1/models", "x=1"))
+check("parse_target: a malformed URL is None", proxy.parse_target("http://[") is None)
+for raw, want in [("0", 0), (" 42 ", 42), ("9" * 18, 10**18 - 1), ("", None), ("-1", None), ("+1", None), ("1_0", None), ("abc", None), ("\u00b2", None), ("\u0661", None), ("9" * 5000, None)]:
+    check(f"parse_content_length({raw[:20]!r}) is {want}", proxy.parse_content_length(raw) == want)
+
 # --- header policy ---------------------------------------------------------------------------
 
 check("connection_tokens: comma lists, trimmed, lowercased", proxy.connection_tokens(["Keep-Alive, X-Trace ", "close"]) == frozenset({"keep-alive", "x-trace", "close"}))
@@ -315,12 +327,12 @@ for srv in (backend, server):
 PORT = server.server_address[1]
 
 
-def raw_status(lines, body=b"", hang_up=False):
+def raw_status(lines, body=b"", hang_up=False, target="/v1/chat/completions"):
     """Send a hand-built request (headers the HTTP client would refuse to send), return the status.
     `hang_up` closes the sending side after the body, so the proxy sees the body end early."""
     sock = socket.create_connection(("127.0.0.1", PORT), timeout=10)
     try:
-        sock.sendall(("\r\n".join(["POST /v1/chat/completions HTTP/1.1", "Host: x", "Authorization: Bearer good", *lines]) + "\r\n\r\n").encode() + body)
+        sock.sendall(("\r\n".join([f"POST {target} HTTP/1.1", "Host: x", "Authorization: Bearer good", *lines]) + "\r\n\r\n").encode("latin-1") + body)
         if hang_up:
             sock.shutdown(socket.SHUT_WR)
         return int(sock.makefile("rb").readline().split()[1])
@@ -392,6 +404,11 @@ try:
 
     check("e2e: two Content-Length headers refused (400)", raw_status(["Content-Length: 2", "Content-Length: 2"], b"{}") == 400)
     check("e2e: a non-numeric Content-Length refused (400)", raw_status(["Content-Length: abc"]) == 400)
+    check("e2e: a Content-Length int() cannot take is still answered (400)", raw_status(["Content-Length: \u00b2"]) == 400)
+    check("e2e: a malformed request target is still answered (400)", raw_status(["Content-Length: 0"], target="http://[") == 400)
+    before = len(state["seen"])
+    status, _ = call("POST", "/v1/embeddings", {"model": ALIAS})
+    check("e2e: a POST it cannot steer is a 404, nothing forwarded", status == 404 and len(state["seen"]) == before)
     check("e2e: a body that never arrives times out (408)", raw_status(["Content-Length: 50"], b"{}") == 408)
     before = len(state["seen"])
     check("e2e: a body cut short of its Content-Length refused (400)", raw_status(["Content-Length: 50"], b"{}", hang_up=True) == 400)
