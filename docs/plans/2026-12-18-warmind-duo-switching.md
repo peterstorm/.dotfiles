@@ -41,7 +41,7 @@ Each port lists one id, so that invariant holds unchanged.
 
 ### The proxy
 
-`scripts/inference/deepseek/ds41-1214-duo/warmind_duo_proxy.py`, modelled on jcartu's
+`scripts/inference/deepseek/ds41-1214-duo/warmind_duo_proxy.py` (now `scripts/inference/shared/`), modelled on jcartu's
 `serve/scale_proxy.py` (`jcartu/WARMIND@d162906f`, stdlib only): adds
 `core_parameters.steering_scale` to POSTs on `/v1/chat/completions`, `/v1/completions`,
 `/v1/responses` and `/v1/messages` unless the caller set it, streams SSE through, passes
@@ -96,8 +96,8 @@ Both share the container's 8 Flare slots (`ENGINE_OF` → `flare`).
 4. ✅ **Pi catalog** — `desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2`, provider `desktop-warmind`
    (`http://192.168.0.80:8002/v1`, same key) with `warmind-1214-duo-tp2`; `desktop-warmind/*` is in
    routing's `local` class (a WARMIND session's children inherit it).
-   Not covered: the work Mac, which reaches desktop only through `vllm-forward`
-   (`vllm-tcp.peterstorm.io` → :8000). WARMIND there needs a second Access hostname for :8002.
+   The work Mac reaches desktop only through `vllm-forward`, which has carried :8002 too since
+   2026-12-26 (over ssh, so no second Access hostname; `lib/vllm-forward.nix`).
 5. **Package** — when the 2.60 bpw DUO is public:
    - pins: `deepseek/ds41-1214-duo/pins.sh` sourcing the 1017 pins like 1214's (repo, revision,
      `package.manifest` from the Hub listing, sizes, core sha, publisher key, runtime image — check

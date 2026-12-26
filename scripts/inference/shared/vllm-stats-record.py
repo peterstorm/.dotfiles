@@ -78,7 +78,7 @@ COUNTER_SCHEMAS = {
         "gen": "ds4:generation_tokens_total",
         "req": "ds4:requests_total",
     },
-    # NVIDIA Hyperflare (`flare run`, GLM-5.3 v16) through the bridge in
+    # NVIDIA Hyperflare (`flare run`) through the bridge in
     # scripts/inference/shared/hyperflare-metrics.py on desktop:8011, which adds
     # model_name and counts prompt tokens as prefilled + prefix-reused (raw
     # flare_prefill_tokens_total excludes reuse, unlike vLLM's prompt counter).

@@ -509,7 +509,7 @@ def parse_options(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--bridge", default="http://127.0.0.1:8011",
                         help="the model-labelled metrics bridge (hyperflare:* counters)")
     parser.add_argument("--model", default="", help="default: the endpoint's first served id")
-    parser.add_argument("--key-file", default=str(Path.home() / ".config/glm53/api-key"))
+    parser.add_argument("--key-file", default=str(Path.home() / ".config/ds4-flash/api-key"))
     parser.add_argument("--rounds", default="c1,c4,c8,prefill",
                         help=f"comma list of {', '.join(ROUND_CONCURRENCY)}")
     parser.add_argument("--repeat", type=int, default=3, help="clean repetitions wanted per round")

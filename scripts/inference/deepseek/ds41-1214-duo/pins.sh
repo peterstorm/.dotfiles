@@ -77,6 +77,7 @@ TRELLISMX_CARD_ARGS=(
 # --- the profile -----------------------------------------------------------------
 # One container, two primaries (switch-primary.sh duo / duo-warmind); these names are the ones
 # switch-primary.sh, Pi's catalog and warmind-duo-proxy already use.
+TRELLISMX_MODEL_NAME="WARMIND-1214 DUO"
 TRELLISMX_CONTAINER="ds41-1214-flash-duo-tp2"
 TRELLISMX_SERVED="deepseek-v4.1-flash-1214-duo-tp2"
 TRELLISMX_PROFILE_LABEL="ds41-1214-duo"

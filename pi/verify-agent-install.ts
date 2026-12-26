@@ -16,7 +16,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createAgentSession, getAgentDir, ModelRuntime, parseFrontmatter, SessionManager } from "@earendil-works/pi-coding-agent";
 import { loadModelRoutingPolicy } from "./extensions/model-routing/config";
 import { NO_BACKEND_OBSERVATION, parseModelReference, resolveModelRoute, servedProviders, type ServedModels } from "./extensions/model-routing/policy";
-import { PRIMARY_PROVIDER } from "./extensions/primary-switch/switch";
+import { DUO_WARMIND_PROVIDER, PRIMARY_PROVIDER } from "./extensions/primary-switch/switch";
 import { discoverAgents, resolvePackageAgentDirs } from "./extensions/subagent/agents";
 
 const requiredPanelAgents = [
@@ -138,25 +138,33 @@ if (resolve(dirname(routingLink), readlinkSync(routingLink)) !== expectedRouting
 
 const loadedRouting = loadModelRoutingPolicy(agentDir);
 if (!loadedRouting.ok) fail(`invalid model routing policy: ${loadedRouting.error.message}`);
-// The local catalog is exactly the six primaries' served ids: WARMIND and
-// stock DeepSeek-V4.1-Flash-1017 on ds4-native, GLM-5.3-Flash v18 and its
-// uncensored build (dealignai's UNCENSORED in v16's storage, variant uncensored) on Hyperflare v18,
-// DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw on Flare (a primary since 2026-12-13), and
-// DeepSeek-V4.1-Flash-1214 on ds4-native from its own Checkpoint (a primary since 2026-12-15).
-// (GLM-5.3 full on ds4-native, with its three Backbones, was retired on 2026-12-08.)
-const primaryModels = [
-  "warmind-1017-native",
-  "deepseek-v4.1-flash-native",
-  "glm-5.3-flash-hyperflare-tp2-v18",
-  "glm-5.3-flash-hyperflare-tp2-v18-uncensored",
-  "deepseek-v4.1-flash-trellismx-tp2",
-  "deepseek-v4.1-flash-1214-native",
-] as const;
-const warmindModel = parseModelReference("desktop-vllm/warmind-1017-native");
-const glmModel = parseModelReference("desktop-vllm/glm-5.3-flash-hyperflare-tp2-v18");
+// The local catalog is exactly the primaries' served ids (switch-primary.sh; /switch's own tests hold
+// each id to its provider), with what Pi must know of each. Context: the ds4-native launcher's
+// executor context, or the 400K the catalog caps Flare's 1M at (owner's choice, 2026-12-13: quality
+// at longer contexts is unmeasured). Thinking: DeepSeek's own request shape, or for Nano the plain
+// `reasoning_effort` that Mistral's template reads.
+type ExpectedModel = Readonly<{ contextWindow: number; thinkingFormat: "deepseek" | undefined }>;
+const NATIVE: ExpectedModel = { contextWindow: 262_144, thinkingFormat: "deepseek" };
+const FLARE_DEEPSEEK: ExpectedModel = { contextWindow: 400_000, thinkingFormat: "deepseek" };
+const FLARE_NANO: ExpectedModel = { contextWindow: 400_000, thinkingFormat: undefined };
+const expectedCatalog: Readonly<Record<string, Readonly<Record<string, ExpectedModel>>>> = {
+  [PRIMARY_PROVIDER]: {
+    "deepseek-v4.1-flash-1214-trellismx-tp2": FLARE_DEEPSEEK,
+    "deepseek-v4.1-flash-1214-native": NATIVE,
+    "warmind-1214-native": NATIVE,
+    "deepseek-v4.1-flash-1214-duo-tp2": FLARE_DEEPSEEK,
+    "nemochonk-nano-95b-duo-tp1": FLARE_NANO,
+  },
+  [DUO_WARMIND_PROVIDER]: {
+    "warmind-1214-duo-tp2": FLARE_DEEPSEEK,
+    "warmind-nano-95b-duo-tp1": FLARE_NANO,
+  },
+};
+const warmindModel = parseModelReference("desktop-vllm/warmind-1214-native");
+const deepseekModel = parseModelReference("desktop-vllm/deepseek-v4.1-flash-1214-trellismx-tp2");
 const cloudModel = parseModelReference("openai-codex/gpt-5.6-sol");
 const llamaCppModel = parseModelReference("llama.cpp/local-model");
-if (!warmindModel.ok || !glmModel.ok || !cloudModel.ok || !llamaCppModel.ok) {
+if (!warmindModel.ok || !deepseekModel.ok || !cloudModel.ok || !llamaCppModel.ok) {
   fail("verification model references are invalid");
 }
 // /switch moves a session onto PRIMARY_PROVIDER's served model; routing must probe that
@@ -170,7 +178,7 @@ if (routedProviders.length !== 1 || routedProviders[0] !== PRIMARY_PROVIDER) {
 // deterministically for every primary regardless of which one is live.
 const reviewer = { workload: "subagent", profile: "general-review", agent: "code-reviewer" } as const;
 const declaredCloud = { model: cloudModel.value, thinkingLevel: "high" as const };
-const servedAs = (model: typeof glmModel.value): ServedModels => ({ "desktop-vllm": { ok: true, value: model } });
+const servedAs = (model: typeof deepseekModel.value): ServedModels => ({ "desktop-vllm": { ok: true, value: model } });
 const routeTo = (
   parent: Parameters<typeof resolveModelRoute>[1]["parent"],
   served: ServedModels | undefined,
@@ -201,31 +209,31 @@ const expectRoute = (
 // own effort, even when the parent session is pinned to another primary (model-routing.json
 // `local`; owner's change 2026-11-17, 4732782d — before it, children kept the parent's effort).
 expectRoute(
-  routeTo({ model: warmindModel.value, thinkingLevel: "max" }, servedAs(glmModel.value)),
-  { provider: "desktop-vllm", id: "glm-5.3-flash-hyperflare-tp2-v18", thinkingLevel: "max" },
-  "a WARMIND-pinned parent's child does not follow the served GLM",
+  routeTo({ model: warmindModel.value, thinkingLevel: "max" }, servedAs(deepseekModel.value)),
+  { provider: "desktop-vllm", id: "deepseek-v4.1-flash-1214-trellismx-tp2", thinkingLevel: "max" },
+  "a WARMIND-pinned parent's child does not follow the served DeepSeek",
 );
 expectRoute(
-  routeTo({ model: glmModel.value, thinkingLevel: "low" }, servedAs(warmindModel.value)),
-  { provider: "desktop-vllm", id: "warmind-1017-native", thinkingLevel: "max" },
-  "a low-effort GLM-pinned parent's child does not follow the served WARMIND at max",
+  routeTo({ model: deepseekModel.value, thinkingLevel: "low" }, servedAs(warmindModel.value)),
+  { provider: "desktop-vllm", id: "warmind-1214-native", thinkingLevel: "max" },
+  "a low-effort DeepSeek-pinned parent's child does not follow the served WARMIND at max",
 );
 // Only desktop-vllm parents follow what desktop-vllm serves; another local
 // provider's children stay on their parent, whatever the desktop is serving.
 expectRoute(
-  routeTo({ model: llamaCppModel.value, thinkingLevel: "medium" }, servedAs(glmModel.value)),
+  routeTo({ model: llamaCppModel.value, thinkingLevel: "medium" }, servedAs(deepseekModel.value)),
   { provider: "llama.cpp", id: "local-model", thinkingLevel: "medium" },
   "a llama.cpp parent's child does not stay on its parent",
 );
 // A cloud parent's children run locally on the served model at max effort...
 expectRoute(
-  routeTo({ model: cloudModel.value, thinkingLevel: "xhigh" }, servedAs(glmModel.value)),
-  { provider: "desktop-vllm", id: "glm-5.3-flash-hyperflare-tp2-v18", thinkingLevel: "max" },
+  routeTo({ model: cloudModel.value, thinkingLevel: "xhigh" }, servedAs(deepseekModel.value)),
+  { provider: "desktop-vllm", id: "deepseek-v4.1-flash-1214-trellismx-tp2", thinkingLevel: "max" },
   "a cloud parent's child is not routed to the served local model at max",
 );
 // ...except its workers, which stay on the cloud parent.
 expectRoute(
-  routeTo({ model: cloudModel.value, thinkingLevel: "xhigh" }, servedAs(glmModel.value), "worker"),
+  routeTo({ model: cloudModel.value, thinkingLevel: "xhigh" }, servedAs(deepseekModel.value), "worker"),
   { provider: "openai-codex", id: "gpt-5.6-sol", thinkingLevel: "xhigh" },
   "a cloud parent's worker does not stay on the parent",
 );
@@ -258,49 +266,40 @@ for (const served of [undefined, desktopDown]) {
   }
 }
 // A desktop parent has no other model to fall back to, so its rule names the served target alone.
-const desktopOnly = routeTo({ model: glmModel.value, thinkingLevel: "max" }, desktopDown);
+const desktopOnly = routeTo({ model: deepseekModel.value, thinkingLevel: "max" }, desktopDown);
 if (desktopOnly.ok || desktopOnly.error.kind !== "served-model-unknown") fail("a desktop parent's child is routed while the desktop is down");
 
-const desktopProvider = field(field(readJson(modelsLink), "providers"), "desktop-vllm");
-if (text(field(desktopProvider, "baseUrl")) !== "http://192.168.0.80:8000/v1") {
+const installedCatalog = readJson(modelsLink);
+const installedProviders = field(installedCatalog, "providers");
+if (!isRecord(installedCatalog) || !isRecord(installedProviders)) fail(`${modelsLink} has no providers object`);
+if (text(field(installedProviders[PRIMARY_PROVIDER], "baseUrl")) !== "http://192.168.0.80:8000/v1") {
   fail("desktop-vllm does not target the workstation's OpenAI-compatible endpoint");
 }
-const localModels = list(field(desktopProvider, "models")).map(catalogModel);
-const localIds = localModels.map((model) => model.id ?? "").sort();
-if (JSON.stringify(localIds) !== JSON.stringify([...primaryModels].sort())) {
-  fail(`desktop-vllm must list exactly the primaries ${primaryModels.join(", ")}; found ${localIds.join(", ")}`);
-}
 // Every engine answers any model id with whatever is loaded, so a pinned id keeps
-// working across a primary switch; the entries differ only in context and input.
-const expectedContext: Readonly<Record<(typeof primaryModels)[number], number>> = {
-  "warmind-1017-native": 262_144,
-  "deepseek-v4.1-flash-native": 262_144,
-  // Capped at 400K in the catalog (2026-11-15): at the engine's full 1M both GLM builds spiral into
-  // degenerate reasoning, so Pi must compact well before that.
-  "glm-5.3-flash-hyperflare-tp2-v18": 400_000,
-  "glm-5.3-flash-hyperflare-tp2-v18-uncensored": 400_000,
-  // Flare serves 1,048,576 and found a needle at every depth up to 771,723 prompt tokens
-  // (2026-12-13), but Pi compacts at the same 400K as GLM (owner's choice, 2026-12-13): agentic
-  // quality at longer contexts is unmeasured for the 2.35 bpw package.
-  "deepseek-v4.1-flash-trellismx-tp2": 400_000,
-  // The 1214 launcher's executor context, as for 1017 on the same engine.
-  "deepseek-v4.1-flash-1214-native": 262_144,
-};
-for (const id of primaryModels) {
-  const model = localModels.find((entry) => entry.id === id);
-  if (!model) fail(`desktop-vllm is missing ${id}`);
-  if (model.defaultThinkingLevel !== "max") fail(`${id} does not declare max as its model default`);
-  for (const level of ["low", "high", "max"] as const) {
-    if (model.thinkingLevelMap[level] !== level) fail(`${id} does not expose the ${level} reasoning contract`);
+// working across a primary switch; the entries differ only in context, input and thinking.
+for (const [provider, expectedModels] of Object.entries(expectedCatalog)) {
+  const models = list(field(installedProviders[provider], "models")).map(catalogModel);
+  const ids = models.map((model) => model.id ?? "").sort();
+  const expectedIds = Object.keys(expectedModels).sort();
+  if (JSON.stringify(ids) !== JSON.stringify(expectedIds)) {
+    fail(`${provider} must list exactly the primaries ${expectedIds.join(", ")}; found ${ids.join(", ")}`);
   }
-  for (const level of ["minimal", "medium", "xhigh"] as const) {
-    if (model.thinkingLevelMap[level] !== null) fail(`${id} does not hide unsupported ${level} reasoning`);
-  }
-  if (model.supportsDeveloperRole !== false || model.thinkingFormat !== "deepseek") {
-    fail(`${id} does not use the system-role reasoning_content contract every engine serves`);
-  }
-  if (model.contextWindow !== expectedContext[id]) {
-    fail(`${id} declares ${model.contextWindow} context, expected ${expectedContext[id]}`);
+  for (const model of models) {
+    const id = model.id ?? "";
+    const expected = expectedModels[id];
+    if (model.defaultThinkingLevel !== "max") fail(`${id} does not declare max as its model default`);
+    for (const level of ["low", "high", "max"] as const) {
+      if (model.thinkingLevelMap[level] !== level) fail(`${id} does not expose the ${level} reasoning contract`);
+    }
+    for (const level of ["minimal", "medium", "xhigh"] as const) {
+      if (model.thinkingLevelMap[level] !== null) fail(`${id} does not hide unsupported ${level} reasoning`);
+    }
+    if (model.supportsDeveloperRole !== false || model.thinkingFormat !== expected.thinkingFormat) {
+      fail(`${id} does not use the system role and the ${expected.thinkingFormat ?? "plain reasoning_effort"} thinking contract its engine serves`);
+    }
+    if (model.contextWindow !== expected.contextWindow) {
+      fail(`${id} declares ${model.contextWindow} context, expected ${expected.contextWindow}`);
+    }
   }
 }
 
@@ -316,9 +315,6 @@ const modelDefaultFixture = "verify-fixture/high-default";
 // A thinking model with no model-local default, standing in for "any cloud model"
 // (Gemini 3.1 Flash Lite, the previous stand-in, left the built-in catalog too).
 const plainFixture = "verify-fixture/plain";
-const installedCatalog = readJson(modelsLink);
-const installedProviders = field(installedCatalog, "providers");
-if (!isRecord(installedCatalog) || !isRecord(installedProviders)) fail(`${modelsLink} has no providers object`);
 const fixtureCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 writeFileSync(
   join(runtimeAgentDir, "models.json"),
@@ -496,8 +492,8 @@ async function thinkingAfterCycle(options: Readonly<{
 
 try {
   if (runtimeThinkingLevel([]) !== "high") fail("a model's high model default is not applied at startup");
-  if (runtimeThinkingLevel([], true, "desktop-vllm/glm-5.3-flash-hyperflare-tp2-v18") !== "max") {
-    fail("GLM v18 does not start at its max model default");
+  if (runtimeThinkingLevel([], true, "desktop-vllm/deepseek-v4.1-flash-1214-trellismx-tp2") !== "max") {
+    fail("the deepseek primary does not start at its max model default");
   }
   if (settingsThinkingLevel(join(runtimeAgentDir, "settings.json")) !== installedThinkingLevel) {
     fail("a model default mutated Pi's global cloud-model thinking default");
@@ -571,7 +567,7 @@ try {
       parentId: null,
       timestamp: new Date().toISOString(),
       provider: "desktop-vllm",
-      modelId: "warmind-1017-native",
+      modelId: "warmind-1214-native",
     }),
     JSON.stringify({
       type: "thinking_level_change",
@@ -779,7 +775,7 @@ if (designer) {
 }
 
 process.stdout.write(
-  `Pi install verified: primary local catalog (WARMIND, DeepSeek-V4.1 native, GLM v18, GLM v18 uncensored, TrellisMX, DeepSeek-V4.1-1214 native) and local-aware routing, ` +
+  `Pi install verified: primary local catalog (${Object.values(expectedCatalog).flatMap((models) => Object.keys(models)).join(", ")}) and local-aware routing, ` +
     `Obsidian skill, ${discovered.length} agents, ` +
     `${packageAgentDirs.length} package agent dir(s), ${renderedAgents.size} current Loom render(s), ` +
     `panel roster available.\n`,

@@ -5,10 +5,10 @@
 #
 #   - The runtime user is uid 1000 with home /flare-home, not the upstream uid 10001
 #     (`flare`) with /home/flare. The run script runs flare as desktop's operator
-#     (uid 1000) so the state root mounted at /flare-home stays theirs, as for the GLM
-#     v16-v18 images. Flare finds its state through getpwuid, not $HOME: a uid with no
-#     passwd entry stops with "cannot resolve home directory" (seen 2026-12-04), so
-#     uid 1000 needs the entry made here.
+#     (uid 1000) so the state root mounted at /flare-home stays theirs. Flare finds
+#     its state through getpwuid, not $HOME: a uid with no passwd entry stops with
+#     "cannot resolve home directory" (seen 2026-12-04), so uid 1000 needs the entry
+#     made here.
 #
 # Nothing is compiled or downloaded: the build adds a passwd entry and a label. Built by
 # build-ds41-trellismx-image.sh, which passes the pinned digest and checks the labels and

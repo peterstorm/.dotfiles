@@ -6,20 +6,12 @@ in `runbooks/` are the source of truth for rationale; the contract tests in
 `tests/` are the source of truth for the pins. [INDEX.md](INDEX.md) maps primaries,
 launchers, runbooks and contracts; retired runbooks live in `runbooks/archive/`.
 
-**Primaries (since 2026-11-14).** Pi offers exactly four local models:
-`glm-5.3-flash-hyperflare-tp2-v18` plus `glm-5.3-flash-hyperflare-tp2-v18-uncensored`,
-dealignai's UNCENSORED build converted into v16's storage (upstream Hyperflare v18 since
-2026-12-08, `glm53/`; one launcher set, one `VARIANT`, named in `glm53/hyperflare-variants.sh`;
-v17's build of the same two, and v16's fork build before it, stay catalogued as the rollback,
-their cores deleted on 2026-12-14 so they need a new export first),
-`deepseek-v4.1-flash-1214-trellismx-tp2` (the `deepseek` primary since 2026-12-16, Pi's default),
-DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Local Inference Lab's Flare 0.7.4
-(`deepseek/ds41-1214-trellismx/` wrappers over `deepseek/ds41-trellismx/`, 8 slots, Pi's context
-capped at 400K), and since 2026-12-15 `deepseek-v4.1-flash-1214-native`,
-DeepSeek-V4.1-Flash-1214 on ds4-native in its own container, built from its own released
-Checkpoint (`deepseek/ds41-1214-native/`, the `deepseek-1214` primary). GLM-5.3 full (753B) on ds4-native's GLM engine, offered from 2026-11-21 with three Backbones,
-was retired on 2026-12-08 together with its model stores, and every DeepSeek-V4.1-Flash-1017
-primary (`warmind`, the 1017 `deepseek`, `trellis`) on 2026-12-16 together with its weights.
+**Primaries.** Pi offers seven local models, listed with their pins in
+[INDEX.md](INDEX.md): DeepSeek-V4.1-Flash-1214 as TrellisMX 2.35 bpw on Flare (`deepseek`,
+Pi's default), on ds4-native (`deepseek-1214`, and `warmind` with jcartu's Backbone) and as the
+WARMIND-1214 DUO on Flare (`duo`, `duo-warmind`: one container), and NemoChonk Nano-95B as a DUO
+on one GPU (`nano`, `nano-warmind`: one container). Retired with their weights: GLM-5.3 full on
+2026-12-08, DeepSeek-V4.1-Flash-1017 on 2026-12-16 and GLM-5.3 Flash on 2026-12-26.
 Switch between them with `switch-primary.sh [toggle|PRIMARY|status]`
 from any machine: a pure decision (`primary_decide`, `tests/switch-primary-unit.sh`)
 over the live containers, the shared idle gate (`tests/inference-idle-gate-unit.sh`: it
@@ -46,28 +38,15 @@ deepseek/  DeepSeek-V4-Flash-0731 r18 rollback plus the source-guarded
            ds4-native built from its own released Checkpoint (downloader, build,
            launcher); and
            ds41-trellismx/, the TrellisMX Flare scripts (Local Inference Lab's signed
-           2.35 bpw packages, gb202-tp2, disk Engram, their pinned Flare 0.7.4 image,
-           the Hyperflare switch) for both packages through select-pins.sh: 1017's
-           (retired 2026-12-16 with its weights) and, through ds41-1214-trellismx/'s
-           wrappers, 1214's, the deepseek primary.
-glm53/     GLM-5.3-Flash profiles: immutable NVFP4 and EXL3 K4 checkpoints,
-           digest-pinned custom vLLM SM120 images, a multimodal 262K NVFP4 TP2
-           profile, a conservative 128K/C1 EXL3 rollback, an upstream-aligned
-           v37 500K/C4/MTP3 text candidate, isolated v84 98K multimodal
-           TP2/EP2/DCP2 rollback profiles for DFlash2-7 or built-in MTP3, a
-           v84 384K multimodal MTP3 profile with 625,112-token cold and
-           1,129,235-token warm NVFP4 capacity, an isolated text-only v6 using FP8 DS
-           MLA KV, FlashInfer SM120 sparse MLA, InstantTensor, prefix caching,
-           and MTP3, plus multimodal NVFP4 v7 with prefix caching and a 512-token
-           long-prefill fairness cap. v6 measured 403,989 tokens on its cold JIT-cache
-           boot and 737,953 after cache warmup, reproducing the roughly 700K claim;
-           v7's cache correctness and latency remain unqualified. v16 leaves
-           vLLM: NVIDIA Hyperflare (AzallazA fork, hyperflare-glm-20261112)
-           serving the FP4-Local checkpoint as the recipe's TP2/DCP2 package,
-           from a locally built, input-pinned image (glm53-v16-hyperflare/)
-           with a separate export step that needs both GPUs idle.
+           2.35 bpw package and the image build) behind every Flare profile, chosen by
+           select-pins.sh: 1017's (retired 2026-12-16 with its weights) and, through
+           their own wrappers, ds41-1214-trellismx/ (the deepseek primary),
+           ds41-1214-duo/ (duo, duo-warmind) and mistral/nemochonk-nano-duo/.
+mistral/   nemochonk-nano-duo/, the nano and nano-warmind primaries: pins, manifest and
+           wrappers over deepseek/ds41-trellismx/'s scripts, on GPU 0 alone.
 shared/    Components more than one profile uses: the credential helper every
-           launcher sources, the secret-safe SGLang entrypoint, GPU telemetry
+           launcher sources, the Flare switch transaction and workstation gates
+           (hyperflare-*.sh), the DUO steering proxy, the secret-safe SGLang entrypoint, GPU telemetry
            recording, throughput probing, the durable vLLM/SGLang/ds4-native/
            Hyperflare stats recorder, the wall-socket power recorder, the stats
            page (vllm-stats-page.py + stats-page/), and the ds4-native and Hyperflare
@@ -106,8 +85,4 @@ Conventions:
   rootfs prefix, exact overlay/config digest, and required runtime source markers.
 - Qwen3.8 Flash-Next is experimental until its open-PR vLLM image, PLE RAM
   offload, TP2 capacity, multimodal, context, MTP, and soak gates pass.
-- GLM-5.3 is experimental until its dated runbooks' SM120, capacity,
-  correctness, tool-use, context, and soak gates pass. The EXL3 image has an
-  additional publicly unreconstructible overlay-provenance limitation. Qwen
-  remains unchanged; DS4 r18 remains the text-only rollback for the qualified
-  r21 Vision candidate.
+- DS4 r18 remains the text-only rollback for the qualified r21 Vision candidate.
