@@ -1,7 +1,8 @@
 /**
  * The launcher's side of Loom's CLI worker port: `agy` and `claude`, each run as a whole program that
- * does one task: `agy` only reads, `claude` also implements in an attempt's own worktree. Loom owns everything about them (who may use them, whether they are signed
- * in, how they are run) and answers with the port itself; its side is `pi/cli-worker-port.ts` there.
+ * does one task: it only reads, or it implements in an attempt's own worktree. Loom owns everything
+ * about them (who may use them, whether they are signed in, how they are run) and answers with the port
+ * itself; its side is `pi/cli-worker-port.ts` there.
  */
 import type { Message } from "@earendil-works/pi-ai";
 import type { BackendOutage, CliBackend } from "../model-routing/policy.js";
