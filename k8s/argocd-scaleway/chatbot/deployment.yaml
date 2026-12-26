@@ -58,8 +58,8 @@ spec:
                   value: https
             periodSeconds: 5
             timeoutSeconds: 3
-          # The server stops accepting requests as soon as it is told to stop, and the ingress hears a moment
-          # later that this pod is going. Without the pause about 2% of the requests during a rollout got a 503.
+          # Told to stop with nothing to drain, the server is gone at once, and the ingress hears a moment later
+          # that this pod is going. Without the pause about 2% of the requests during a rollout got a 503.
           lifecycle:
             preStop:
               sleep:

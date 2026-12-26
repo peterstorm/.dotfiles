@@ -123,6 +123,9 @@ done
 object Deployment chatbot | jq -e '.spec.strategy.rollingUpdate == {maxSurge: 1, maxUnavailable: 0}
   and (.spec.template.spec.containers[0].readinessProbe.httpGet | .path == "/health" and .httpHeaders == [{name: "X-Forwarded-Proto", value: "https"}])' >/dev/null \
   || fail "the old server must stay until the new one answers /health over what looks like HTTPS"
+# The ingress has to hear that the pod is going before it goes, and the drain (28 seconds) still has to fit.
+object Deployment chatbot | jq -e '.spec.template.spec | .containers[0].lifecycle.preStop.sleep.seconds as $pause
+  | $pause >= 5 and .terminationGracePeriodSeconds >= $pause + 28 + 5' >/dev/null || fail "the server must pause before it stops, and have time to drain after that"
 # A Job cannot be changed, so each sync needs a new one.
 object Job chatbot-migrate | jq -e '.metadata.annotations | .["argocd.argoproj.io/hook"] == "Sync" and .["argocd.argoproj.io/hook-delete-policy"] == "BeforeHookCreation"' >/dev/null \
   || fail "the migrations must be a new Job in each sync"
@@ -164,6 +167,7 @@ seal "$good" FAKE_RESEND_BODY=invalid;          kept 1 "a Resend key that is ref
 seal "$good" FAKE_RESEND=000 FAKE_RESEND_BODY=; kept 1 "Resend never answered"
 seal "$good" FAKE_GHCR=403;                     kept 1 "a token that cannot pull"
 seal "$good" FAKE_TF_DOWN=1;                    kept 1 "no terraform state"
+seal "$good" FAKE_DB_PORT=5433;                 kept 1 "a database port that the network policy does not allow"
 seal "$good" FAKE_CA=nonsense;                  kept 1 "a CA that is not PEM"
 seal "$good" FAKE_RESEND=200;                   sealed_ok "a Resend key with full access"
 copy=$(cat "$sealed")

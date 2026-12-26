@@ -115,8 +115,8 @@ Rehearsed again on 2026-12-26 with the chatbot's `main` of that day (`8bd17583`)
 failed request, and a reboot. New in it: **the chatbot can only connect to what it needs** (`networkpolicy.yaml`).
 What that showed:
 
-- **A rollout failed about 2% of the requests during it, with 503.** The server stopped accepting requests before the
-  ingress knew that it was going. It now waits five seconds before it stops (`deployment.yaml`): 4,909 requests over
+- **A rollout failed about 2% of the requests during it, with 503.** The server was gone before the ingress
+  knew that it was going. It now waits five seconds before it stops (`deployment.yaml`): 4,909 requests over
   six rollouts, none failed. The rehearsal of 2026-12-25 had missed it by sending too few.
 - Cilium's proxy on the node's own address accepts a connection from every pod, whatever the policy says, and
   then refuses the request with 403. A port scan shows 443 as open there; a request does not get through.

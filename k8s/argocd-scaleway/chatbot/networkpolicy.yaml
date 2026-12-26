@@ -48,7 +48,7 @@ spec:
         - protocol: TCP
           port: 53
     # The private network (machines/scaleway/network.json): Scaleway picks the database's address in it.
-    # The port is `terraform output database_port`.
+    # The port must be `terraform output database_port`: scripts/seal-scaleway-chatbot.sh refuses another one.
     - to:
         - ipBlock:
             cidr: 172.16.32.0/24

@@ -54,6 +54,9 @@ case $RESEND in re_*) ;; *) echo "the Resend key should start with re_; were the
 case $GITHUB in ghp_*) ;; *) echo "the GitHub token should be a classic one (ghp_): ghcr.io takes no other kind" >&2; usage ;; esac
 
 read_database_endpoint
+# The server may only connect to the port its network policy names: on another one every migration times out.
+grep -qx " *port: $db_port" k8s/argocd-scaleway/chatbot/networkpolicy.yaml \
+  || refuse "the database is on port $db_port, which k8s/argocd-scaleway/chatbot/networkpolicy.yaml does not allow (nor does its test)"
 db_password=$(sops -d --extract '["chatbot_password"]' secrets/hosts/scaleway/postgres.yaml) \
   || refuse "cannot decrypt the database password (this needs an operator's age key)"
 [ -n "$db_password" ] || refuse "the database password is empty"

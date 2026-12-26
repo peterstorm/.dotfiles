@@ -1,5 +1,6 @@
-# .#scaleway as a local VM, for ./run.sh. The node's own system stays as it is; added are the stand-ins for
-# what it finds around it. They run in a network namespace with a network card of its own on the private
+# .#scaleway as a local VM, for ./run.sh. The node's own system is changed only where the trial needs it: root may
+# log in over ssh, the age key is the trial's, Argo CD reads the trial's repository, and the cluster's DNS knows the
+# site's name. Added are the stand-ins for what the node finds around it. They run in a network namespace with a network card of its own on the private
 # network, so that the node and its pods meet them the way they meet another machine:
 #   172.16.32.7      the managed PostgreSQL (its own CA, verify-full), a git server, Let's Encrypt (pebble)
 #   169.254.42.42    the cloud's metadata service
@@ -139,8 +140,10 @@ scaleway:
         services.openssh.settings.PermitRootLogin = lib.mkForce "prohibit-password";
 
         # The same apps, from the repository that run.sh made.
-        services.k3s.manifests.argocd-root-appset.content = lib.mkForce (builtins.fromJSON
-          (builtins.replaceStrings [ "https://github.com/peterstorm/.dotfiles.git" ] [ repoURL ] (builtins.toJSON appset)));
+        services.k3s.manifests.argocd-root-appset.content = lib.mkForce (
+          let trial = builtins.replaceStrings [ "https://github.com/peterstorm/.dotfiles.git" ] [ repoURL ] (builtins.toJSON appset);
+          in assert lib.assertMsg (lib.hasInfix repoURL trial && !lib.hasInfix "github.com" trial) "the apps would come from GitHub, not from this working tree";
+          builtins.fromJSON trial);
         # In the cluster too, the public name must lead to the node: cert-manager asks for the page itself first.
         services.k3s.manifests.trial-dns.content = {
           apiVersion = "v1";

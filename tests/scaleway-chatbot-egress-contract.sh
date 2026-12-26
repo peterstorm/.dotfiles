@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
-# Contract for k8s/argocd-scaleway/chatbot/networkpolicy.yaml: what each pod of the namespace may connect to,
-# worked out from the policies the way Kubernetes does (a pod gets the sum of the policies that select it),
-# and that the names and addresses in them are the real ones. A mistake in either direction is silent: too
-# much is never noticed, too little shows on the running node only. That Cilium enforces it was tried in a VM.
+# Contract for the network policies of k8s/argocd-scaleway/chatbot: what each pod of the namespace may connect
+# to, worked out from every policy in kustomization.yaml the way Kubernetes does (a pod gets the sum of the
+# policies that select it). The private subnet, the pods' labels, Redis's label and its address are compared
+# with where they are set. Not so the database's port, which scripts/seal-scaleway-chatbot.sh compares, and the
+# labels of the cluster's DNS. A mistake in either direction is silent: too much is never noticed, too little
+# shows on the running node only. That Cilium enforces it was tried in a VM (tests/scaleway-trial). At the end
+# this test runs itself on wrong policies, each of which must fail.
 # shellcheck disable=SC2016 # the dollars in single quotes are jq's
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CHATBOT=$ROOT/k8s/argocd-scaleway/chatbot
+CHATBOT=${CHATBOT_UNDER_TEST:-$ROOT/k8s/argocd-scaleway/chatbot}
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 for tool in yq jq; do command -v "$tool" >/dev/null || fail "needs $tool on PATH (nix shell nixpkgs#yq-go nixpkgs#jq)"; done
 
-# EGRESS_POLICY replaces the file, to test this test.
-policies=$(yq -o json -I0 . "${EGRESS_POLICY:-$CHATBOT/networkpolicy.yaml}" | jq -s .)
 json() { yq -o json -I0 . "$1"; }
+files=$(json "$CHATBOT/kustomization.yaml" | jq -re '.resources[]')
+policies=$(for file in $files; do json "$CHATBOT/$file"; done | jq -s 'map(select(.kind == "NetworkPolicy"))')
 
 # reach LABELS: one line per destination and port that a pod with these labels may connect to.
 reach() {
@@ -24,7 +27,8 @@ reach() {
     def target: if .ipBlock then .ipBlock.cidr + (if .ipBlock.except then " except " + (.ipBlock.except | join(" ")) else "" end)
       else "\(.namespaceSelector | labels) \(.podSelector | labels)" end;
     [.[] | select(selects(.spec.podSelector))] | if any(.spec.policyTypes == ["Egress"]) then . else error("not restricted") end
-    | .[].spec.egress // [] | .[] | (.to // error("a rule for every destination"))[] as $to | (.ports // error("a rule for every port"))[]
+    | def some($what): if (. // []) == [] then error("a rule for every \($what)") else .[] end; # an empty list means all of them
+      .[].spec.egress // [] | .[] | (.to | some("destination")) as $to | (.ports | some("port"))
     | "\($to | target) \(.protocol)/\(.port)\(if .endPort then "-\(.endPort)" else "" end)"' <<<"$policies" | LC_ALL=C sort
 }
 may() { # may WHO LABELS LINE...: exactly these
@@ -48,7 +52,32 @@ may "any other pod" '{"acme.cert-manager.io/http01-solver":"true"}' ""
 # Redis is where the policy and the settings say it is.
 json "$ROOT/k8s/argocd-scaleway/redis/statefulset.yaml" | jq -e '.spec.template.metadata.labels.app == "redis"' >/dev/null || fail "Redis's pod has another label"
 grep -qx 'REDIS_URL=redis://redis.redis.svc:6379' "$CHATBOT/settings.env" || fail "REDIS_URL names another Redis than the policy"
-# In force before the first pod, and part of what Argo CD applies.
-jq -e 'all(.[]; .kind == "NetworkPolicy" and .metadata.annotations["argocd.argoproj.io/sync-wave"] == "-2")' >/dev/null <<<"$policies" || fail "every policy must be there before the migrations run"
-json "$CHATBOT/kustomization.yaml" | jq -e '.resources | index("networkpolicy.yaml") != null' >/dev/null || fail "kustomization.yaml leaves the policies out"
-echo "PASS: scaleway chatbot egress contract"
+# In force before the first pod.
+jq -e 'all(.[]; .metadata.annotations["argocd.argoproj.io/sync-wave"] == "-2")' >/dev/null <<<"$policies" || fail "every policy must be there before the migrations run"
+[ -z "${CHATBOT_UNDER_TEST:-}" ] || exit 0
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+wrong=0
+broken() { # broken WHAT FILE YQ-EXPRESSION: with that change this test must fail
+  rm -rf "$tmp/chatbot"; cp -R "$CHATBOT" "$tmp/chatbot"
+  yq -i "$3" "$tmp/chatbot/$2"
+  if cmp -s "$CHATBOT/$2" "$tmp/chatbot/$2"; then fail "'$1' changes nothing"; fi
+  if CHATBOT_UNDER_TEST="$tmp/chatbot" bash "$0" >/dev/null 2>&1; then fail "it does not see $1"; fi
+  wrong=$((wrong + 1))
+}
+web='select(.metadata.name == "egress-to-redis-and-web").spec' both='select(.metadata.name == "egress-to-dns-and-database").spec'
+broken "one more port" networkpolicy.yaml "($web.egress[1].ports) += [{\"protocol\": \"TCP\", \"port\": 22}]"
+broken "a range of ports" networkpolicy.yaml "($web.egress[1].ports[0].endPort) = 443"
+broken "a private range let through" networkpolicy.yaml "del($web.egress[1].to[0].ipBlock.except[1])"
+broken "a rule without destinations" networkpolicy.yaml "del($web.egress[1].to)"
+broken "a rule with an empty list of destinations" networkpolicy.yaml "($web.egress[1].to) = []"
+broken "a rule with an empty list of ports" networkpolicy.yaml "($web.egress[1].ports) = []"
+broken "the web for every pod" networkpolicy.yaml "($web.podSelector) = {}"
+broken "the database for the server only" networkpolicy.yaml "($both.podSelector.matchExpressions[0].values) = [\"chatbot\"]"
+broken "no policy that restricts every pod" networkpolicy.yaml 'del(select(.metadata.name == "no-egress"))'
+broken "policies that Argo CD does not apply" kustomization.yaml 'del(.resources[] | select(. == "networkpolicy.yaml"))'
+broken "a policy that comes too late" networkpolicy.yaml 'del(.metadata.annotations)'
+broken "a policy in another file" service.yaml '. as $s | $s, {"kind": "NetworkPolicy", "metadata": {"name": "more", "annotations": {"argocd.argoproj.io/sync-wave": "-2"}}, "spec": {"podSelector": {}, "policyTypes": ["Egress"], "egress": [{"to": [{"ipBlock": {"cidr": "10.0.0.0/8"}}], "ports": [{"protocol": "TCP", "port": 80}]}]}}'
+broken "another name for the server's pods" deployment.yaml '.spec.template.metadata.labels.app = "server"'
+printf 'PASS: scaleway chatbot egress contract (%s wrong ones seen)\n' "$wrong"
