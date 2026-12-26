@@ -8,8 +8,8 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import primarySwitchExtension from "./index";
 
-const GLM = "glm-5.3-flash-hyperflare-tp2-v18";
-const REPORT = `switching: warmind -> glm\nPRIMARY: glm (${GLM} on :8000)\npi:      pi --model desktop-vllm/${GLM}\n`;
+const DEEPSEEK = "deepseek-v4.1-flash-1214-trellismx-tp2";
+const REPORT = `switching: warmind -> deepseek\nPRIMARY: deepseek (${DEEPSEEK} on :8000)\npi:      pi --model desktop-vllm/${DEEPSEEK}\n`;
 
 type ExecResult = Readonly<{ stdout: string; stderr: string; code: number; killed: boolean; truncated: boolean }>;
 type Handler = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
@@ -24,7 +24,7 @@ beforeEach(() => {
 	process.env.PI_SWITCH_PRIMARY_SCRIPT = join(dir, "switch-primary.sh");
 	// Never the operator's real file: these tests must not reach the live ARTEX.
 	process.env.PI_ARTEX_CREDENTIALS = join(dir, "artex.json");
-	servedIds.splice(0, servedIds.length, GLM);
+	servedIds.splice(0, servedIds.length, DEEPSEEK);
 	server = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
@@ -95,10 +95,10 @@ function harness(options: Readonly<{
 describe("/switch handler", () => {
 	it("waits for a busy session before switching, then moves it onto the served model", async () => {
 		const { run, log, notices } = harness({ idle: false });
-		await run("glm");
-		expect(log).toEqual(["waitForIdle", "exec:glm", `setModel:${GLM}`]);
+		await run("deepseek");
+		expect(log).toEqual(["waitForIdle", "exec:deepseek", `setModel:${DEEPSEEK}`]);
 		expect(notices.slice(-2)).toEqual([
-			{ message: `Primary: glm (served after 0 s). This session now uses desktop-vllm/${GLM}.`, type: "info" },
+			{ message: `Primary: deepseek (served after 0 s). This session now uses desktop-vllm/${DEEPSEEK}.`, type: "info" },
 			NO_ARTEX(),
 		]);
 	});
@@ -108,7 +108,7 @@ describe("/switch handler", () => {
 		writeFileSync(path, JSON.stringify({ url: "https://artex.invalid", username: "u", password: "p" }));
 		chmodSync(path, 0o644);
 		const { run, notices } = harness();
-		await run("glm");
+		await run("deepseek");
 		expect(notices.at(-2)?.type).toBe("info");
 		expect(notices.at(-1)).toEqual({ message: `ARTEX sync failed: ${path} is readable by others; chmod 600 it`, type: "warning" });
 	});
@@ -116,11 +116,11 @@ describe("/switch handler", () => {
 	it("reads status without waiting for a busy session or touching the model", async () => {
 		const { run, log, notices } = harness({
 			idle: false,
-			exec: async () => ({ stdout: `active:     glm (${GLM})\n`, stderr: "", code: 0, killed: false, truncated: false }),
+			exec: async () => ({ stdout: `active:     deepseek (${DEEPSEEK})\n`, stderr: "", code: 0, killed: false, truncated: false }),
 		});
 		await run("status");
 		expect(log).toEqual(["exec:status"]);
-		expect(notices).toEqual([{ message: `active:     glm (${GLM})\n${NO_ARTEX().message}`, type: "info" }]);
+		expect(notices).toEqual([{ message: `active:     deepseek (${DEEPSEEK})\n${NO_ARTEX().message}`, type: "info" }]);
 	});
 
 	it("refuses an unknown argument without running anything", async () => {
@@ -134,7 +134,7 @@ describe("/switch handler", () => {
 	it("reports a missing script as a script failure", async () => {
 		process.env.PI_SWITCH_PRIMARY_SCRIPT = join(dir, "absent.sh");
 		const { run, log, notices } = harness();
-		await run("glm");
+		await run("deepseek");
 		expect(log).toEqual([]);
 		expect(notices.at(-1)?.message).toContain("/switch failed (script): switch-primary.sh exited 127");
 		expect(notices.at(-1)?.message).toContain("absent.sh does not exist");
@@ -142,7 +142,7 @@ describe("/switch handler", () => {
 
 	it("turns a throwing exec into a script failure, not an exception", async () => {
 		const { run, notices } = harness({ exec: async () => { throw new Error("spawn bash ENOENT"); } });
-		await run("glm");
+		await run("deepseek");
 		expect(notices.at(-1)?.message).toContain("/switch failed (script)");
 		expect(notices.at(-1)?.message).toContain("spawn bash ENOENT");
 	});
@@ -150,13 +150,13 @@ describe("/switch handler", () => {
 	it("reports each model-selection failure and leaves the session alone", async () => {
 		const cases: ReadonlyArray<readonly [Parameters<typeof harness>[0], string]> = [
 			// The probe saw it in the catalog (lookup 1); by selection it was gone.
-			[{ catalogHits: 1 }, `desktop-vllm/${GLM} is served but missing from pi/models.json`],
+			[{ catalogHits: 1 }, `desktop-vllm/${DEEPSEEK} is served but missing from pi/models.json`],
 			[{ setModel: async () => false }, "no credentials for desktop-vllm"],
 			[{ setModel: async () => { throw new Error("model locked"); } }, "model locked"],
 		];
 		for (const [options, reason] of cases) {
 			const { run, notices } = harness(options);
-			await run("glm");
+			await run("deepseek");
 			expect(notices.at(-1)?.type).toBe("error");
 			expect(notices.at(-1)?.message).toContain("/switch failed (model)");
 			expect(notices.at(-1)?.message).toContain(reason);

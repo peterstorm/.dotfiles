@@ -27,12 +27,12 @@ run_case() {
   checks=$((checks + 1))
 }
 
-primaries='{"providers":{"desktop-vllm":{"models":[{"id":"warmind-1017-native"},{"id":"glm-5.3-flash-hyperflare-tp2-v16"}]}}}'
+primaries='{"providers":{"desktop-vllm":{"models":[{"id":"warmind-1214-native"},{"id":"nemochonk-nano-95b-duo-tp1"}]}}}'
 
-run_case "absent ids pass" "$primaries" 0 "" qwen3.8-27b glm-5.3-flash-qad2-tp2-v15
+run_case "absent ids pass" "$primaries" 0 "" qwen3.8-27b glm-5.3-flash-hyperflare-tp2-v18
 run_case "no ids pass" "$primaries" 0 ""
-run_case "a present id fails" "$primaries" 1 "offers glm-5.3-flash-hyperflare-tp2-v16" \
-  qwen3.8-27b glm-5.3-flash-hyperflare-tp2-v16
+run_case "a present id fails" "$primaries" 1 "offers nemochonk-nano-95b-duo-tp1" \
+  qwen3.8-27b nemochonk-nano-95b-duo-tp1
 run_case "a missing provider fails" '{"providers":{}}' 1 "has no desktop-vllm model list" qwen3.8-27b
 run_case "a non-list models field fails" '{"providers":{"desktop-vllm":{"models":"x"}}}' 1 \
   "has no desktop-vllm model list" qwen3.8-27b

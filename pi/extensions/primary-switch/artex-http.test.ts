@@ -121,14 +121,14 @@ describe("the request bodies", () => {
 
 describe("syncing over HTTP", () => {
 	it("logs in once, creates and activates the managed profile, and sets the shape", async () => {
-		const sync = await syncArtexToPrimary("uncensored", "glm-5.3-flash-hyperflare-tp2-v18-uncensored", "apply", {
+		const sync = await syncArtexToPrimary("deepseek", "deepseek-v4.1-flash-1214-trellismx-tp2", "apply", {
 			registry: registry(),
 			credentialsPath: goodCredentials(),
 		});
-		expect(sync).toMatchObject({ kind: "synced", target: { model: "glm-5.3-flash-hyperflare-tp2-v18-uncensored", contextWindowK: 400, shape: { workers: 3, tasks: 2 } } });
+		expect(sync).toMatchObject({ kind: "synced", target: { model: "deepseek-v4.1-flash-1214-trellismx-tp2", contextWindowK: 400, shape: { workers: 3, tasks: 2 } } });
 		expect(requests.filter((r) => r === "POST /api/auth/login")).toHaveLength(1);
 		expect(fake.rows().find((row) => row.name === MANAGED_PROFILE)).toMatchObject({
-			model: "glm-5.3-flash-hyperflare-tp2-v18-uncensored",
+			model: "deepseek-v4.1-flash-1214-trellismx-tp2",
 			context_window_k: 400,
 			base_url: BASE,
 			is_default: true,
@@ -138,14 +138,14 @@ describe("syncing over HTTP", () => {
 		expect(fake.settings()).toEqual({ workers: 3, task_concurrency_enabled: true, task_concurrency_limit: 2 });
 
 		requests = [];
-		const again = await syncArtexToPrimary("uncensored", "glm-5.3-flash-hyperflare-tp2-v18-uncensored", "apply", { registry: registry(), credentialsPath: goodCredentials() });
+		const again = await syncArtexToPrimary("deepseek", "deepseek-v4.1-flash-1214-trellismx-tp2", "apply", { registry: registry(), credentialsPath: goodCredentials() });
 		expect(again).toMatchObject({ kind: "synced", changes: [] });
 		expect(requests.filter((r) => !r.startsWith("GET ") && r !== "POST /api/auth/login")).toEqual([]);
 	});
 
 	it("follows the primary to another engine: same profile, the new engine's shape", async () => {
 		const wiring = { registry: registry({ "deepseek-v4.1-flash-1214-native": { baseUrl: BASE, contextWindow: 262_144 } }), credentialsPath: goodCredentials() };
-		await syncArtexToPrimary("uncensored", "glm-5.3-flash-hyperflare-tp2-v18-uncensored", "apply", { ...wiring, registry: registry() });
+		await syncArtexToPrimary("deepseek", "deepseek-v4.1-flash-1214-trellismx-tp2", "apply", { ...wiring, registry: registry() });
 		const sync = await syncArtexToPrimary("deepseek-1214", "deepseek-v4.1-flash-1214-native", "apply", wiring);
 		expect(sync).toMatchObject({ kind: "synced", target: { contextWindowK: 262, shape: { workers: 3, tasks: 1 } } });
 		expect(fake.rows().filter((row) => row.name === MANAGED_PROFILE)).toHaveLength(1);
@@ -154,14 +154,14 @@ describe("syncing over HTTP", () => {
 	});
 
 	it("checks without writing", async () => {
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v18", "check", { registry: registry(), credentialsPath: goodCredentials() });
+		const sync = await syncArtexToPrimary("duo", "deepseek-v4.1-flash-1214-duo-tp2", "check", { registry: registry(), credentialsPath: goodCredentials() });
 		expect(sync.kind === "checked" && sync.drift.length).toBeGreaterThan(0);
 		expect(fake.writes).toEqual([]);
 	});
 
 	it("reports a refused login without the password", async () => {
 		const path = credentialsFile({ url: `http://127.0.0.1:${server?.port}`, username: USER, password: "wrong-pass" });
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v18", "apply", { registry: registry(), credentialsPath: path });
+		const sync = await syncArtexToPrimary("duo", "deepseek-v4.1-flash-1214-duo-tp2", "apply", { registry: registry(), credentialsPath: path });
 		expect(sync).toEqual({
 			kind: "failed",
 			error: { kind: "request", call: "read profiles", detail: "login refused (HTTP 401 from POST /api/auth/login: invalid username or password)" },
@@ -173,7 +173,7 @@ describe("syncing over HTTP", () => {
 	it("carries ARTEX's own error text", async () => {
 		const broken = { ...fake, putSettings: () => { throw new FakeHttpError(400, "concurrency limit must be > 0"); } };
 		fake = broken;
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v18", "apply", { registry: registry(), credentialsPath: goodCredentials() });
+		const sync = await syncArtexToPrimary("duo", "deepseek-v4.1-flash-1214-duo-tp2", "apply", { registry: registry(), credentialsPath: goodCredentials() });
 		expect(sync).toEqual({
 			kind: "failed",
 			error: { kind: "request", call: "write settings", detail: "HTTP 400 from PUT /api/settings: concurrency limit must be > 0" },
@@ -181,11 +181,11 @@ describe("syncing over HTTP", () => {
 	});
 
 	it("skips without credentials, and fails setup on what this machine lacks", async () => {
-		expect(await syncArtexToPrimary("glm", "x", "apply", { registry: registry(), credentialsPath: join(dir, "none.json") })).toEqual({
+		expect(await syncArtexToPrimary("duo", "x", "apply", { registry: registry(), credentialsPath: join(dir, "none.json") })).toEqual({
 			kind: "skipped",
 			reason: `no ARTEX credentials at ${join(dir, "none.json")}`,
 		});
-		const missing = await syncArtexToPrimary("glm", "unknown-id", "apply", {
+		const missing = await syncArtexToPrimary("duo", "unknown-id", "apply", {
 			registry: { ...registry(), find: () => undefined },
 			credentialsPath: goodCredentials(),
 		});
@@ -195,12 +195,12 @@ describe("syncing over HTTP", () => {
 
 	it("fails, not throws, when ARTEX is unreachable", async () => {
 		const path = credentialsFile({ url: "http://127.0.0.1:1", username: USER, password: PASSWORD });
-		const sync = await syncArtexToPrimary("glm", "glm-5.3-flash-hyperflare-tp2-v18", "apply", { registry: registry(), credentialsPath: path });
+		const sync = await syncArtexToPrimary("duo", "deepseek-v4.1-flash-1214-duo-tp2", "apply", { registry: registry(), credentialsPath: path });
 		expect(sync.kind === "failed" && sync.error.kind).toBe("request");
 	});
 
 	it("fails without writing when the provider has no key for a new managed profile", async () => {
-		const sync = await syncArtexToPrimary("uncensored", "glm-5.3-flash-hyperflare-tp2-v18-uncensored", "apply", {
+		const sync = await syncArtexToPrimary("deepseek", "deepseek-v4.1-flash-1214-trellismx-tp2", "apply", {
 			registry: { ...registry(), getApiKeyForProvider: async () => undefined },
 			credentialsPath: goodCredentials(),
 		});
@@ -225,8 +225,8 @@ describe("syncing over HTTP", () => {
 			},
 			credentialsPath: goodCredentials(),
 		});
-		// The DUO container's 4 slots: 3 workers and 1 task at once.
-		expect(sync).toMatchObject({ kind: "synced", target: { model: "warmind-1214-duo-tp2", baseUrl: warmindBase, shape: { workers: 3, tasks: 1 } } });
+		// The DUO container's 8 slots: 3 workers and 2 tasks at once.
+		expect(sync).toMatchObject({ kind: "synced", target: { model: "warmind-1214-duo-tp2", baseUrl: warmindBase, shape: { workers: 3, tasks: 2 } } });
 		expect(fake.rows().find((row) => row.name === MANAGED_PROFILE)).toMatchObject({
 			model: "warmind-1214-duo-tp2",
 			base_url: warmindBase,

@@ -17,10 +17,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
 	type ExtensionAPI,
+	type ExtensionContext,
 	getMarkdownTheme,
 	type ThemeColor,
 	withFileMutationQueue,
@@ -28,16 +29,27 @@ import {
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.js";
-import { loadModelRoutingPolicy } from "../model-routing/config.js";
+import {
+	callOutageBook,
+	fileOutageBook,
+	observeBackends,
+	parseSessionBackends,
+	SESSION_BACKENDS_VARIABLE,
+	type OutageBook,
+} from "../model-routing/backends.js";
+import { defaultAgentDir, loadModelRoutingPolicy, type LoadedModelRoutingPolicy } from "../model-routing/config.js";
+import { type CliBackend, cliRefusalsBy, isCliBackend } from "../model-routing/policy.js";
 import { servedModelSourceFromRegistry } from "../model-routing/served.js";
 import {
 	buildRoutingSnapshot,
 	parentBinding,
 	resolveSubagentRoute,
+	withOutages,
 	type ResolvedSubagentRoute,
 	type RoutingAudit,
 	type SubagentRoutingSnapshot,
 } from "./model-routing.js";
+import { type CliStep, type CliWorkerPort, type CliWorkerResult, connectCliWorkers } from "./loom-cli-port.js";
 import {
 	advertiseSubagentLaunchPort,
 	LOOM_EMISSION_BINDING_ENV,
@@ -50,6 +62,18 @@ import {
 	type SubagentLaunchResolveRequest,
 	type SubagentLaunchSlot,
 } from "./loom-launch-port.js";
+import {
+	applyBackendsRequest,
+	backendsCompletions,
+	backendsReport,
+	backendsStatusLine,
+	backendsView,
+	parseBackendsRequest,
+	serializeSessionBackends,
+	viewChanges,
+	type BackendsView,
+} from "./backends-view.js";
+import { backendFailure, backendOutage, isGoodForOneChild, mayRunAgain, neverBegan } from "./failover.js";
 import { runRpcAgent } from "./rpc-launcher.js";
 import { GROUP_KILL_GRACE_MS, killProcessGroup, spawnDetachedOptions } from "./process-group.js";
 import {
@@ -69,7 +93,7 @@ import {
 const MAX_PARALLEL_TASKS = 8;
 /**
  * How many of them run at once, a separate knob from the task cap. 8 matches the
- * engines on desktop: GLM v17 serves 8 slots; ds4-native runs 4 Lanes and keeps the
+ * engines on desktop: `deepseek` and `duo` serve 8 slots, Nano 16; ds4-native runs 4 Lanes and keeps the
  * rest alive in its queue (Loom's Wave gates and review panels issue up to 8).
  */
 const MAX_CONCURRENCY = 8;
@@ -216,7 +240,15 @@ export type EmissionStartupRefusedLaunchOutcome = Readonly<{
 	reason: string;
 }>;
 
-export interface SingleResult {
+/**
+ * What a CLI backend's result adds. Loom reads the first three from the tool result, by these names:
+ * they say whether `messages` holds the answer alone or everything the child did.
+ */
+interface CliResultFields extends Pick<CliWorkerResult, "backend" | "evidence" | "outcome" | "outage" | "backendFailed"> {
+	steps: readonly CliStep[];
+}
+
+export interface SingleResult extends Partial<CliResultFields> {
 	agent: string;
 	agentSource: "package" | "user" | "project" | "unknown";
 	task: string;
@@ -266,8 +298,9 @@ function getFinalOutput(messages: Message[]): string {
 
 type DisplayItem = { type: "text"; text: string } | { type: "toolCall"; name: string; args: Record<string, unknown> };
 
-function getDisplayItems(messages: Message[]): DisplayItem[] {
-	const items: DisplayItem[] = [];
+/** A child's rows: a Pi child's tool calls are in its messages, a CLI worker's in its steps. */
+function getDisplayItems({ messages, steps = [] }: Pick<SingleResult, "messages" | "steps">): DisplayItem[] {
+	const items: DisplayItem[] = steps.map((step) => ({ type: "toolCall", ...step }));
 	for (const msg of messages) {
 		if (msg.role === "assistant") {
 			for (const part of msg.content) {
@@ -279,6 +312,22 @@ function getDisplayItems(messages: Message[]): DisplayItem[] {
 	return items;
 }
 
+/** Which backend a `firstAvailable` list fell back to, and why; empty when its first one took the launch. */
+function fallbackNote(r: SingleResult): string {
+	const backend = r.routing?.backend;
+	if (backend === undefined || backend.skipped.length === 0) return "";
+	return `↪ ${backend.entry} (${backend.skipped.map(({ entry, reason }) => `${entry}: ${reason}`).join("; ")})`;
+}
+
+/** The same note, ready to follow a row's header. */
+const rowNote = (r: SingleResult): string => {
+	const note = fallbackNote(r);
+	return note === "" ? "" : ` ${note}`;
+};
+
+const resultFooter = (r: SingleResult): string =>
+	[formatUsageStats(r.usage, r.model), fallbackNote(r)].filter((part) => part !== "").join(" ");
+
 function addExpandedResultSection(
 	container: Container,
 	r: SingleResult,
@@ -287,7 +336,7 @@ function addExpandedResultSection(
 	mdTheme: ReturnType<typeof getMarkdownTheme>,
 ): void {
 	const rIcon = r.exitCode === 0 ? themeFg("success", "✓") : themeFg("error", "✗");
-	const displayItems = getDisplayItems(r.messages);
+	const displayItems = getDisplayItems(r);
 	const finalOutput = getFinalOutput(r.messages);
 
 	container.addChild(new Spacer(1));
@@ -307,8 +356,8 @@ function addExpandedResultSection(
 		container.addChild(new Markdown(finalOutput.trim(), 0, 0, mdTheme));
 	}
 
-	const usage = formatUsageStats(r.usage, r.model);
-	if (usage) container.addChild(new Text(themeFg("dim", usage), 0, 0));
+	const footer = resultFooter(r);
+	if (footer) container.addChild(new Text(themeFg("dim", footer), 0, 0));
 }
 
 export async function mapWithConcurrencyLimit<TIn, TOut>(
@@ -365,6 +414,8 @@ type LaunchContext = Readonly<{
 	toolCallId: string;
 	slot: SubagentLaunchSlot;
 	readinessTimeoutMs?: number;
+	/** The call's outage book. Without one, a failed backend is never replaced by the next. */
+	outages?: OutageBook;
 }>;
 
 type ParseResult<T> =
@@ -559,8 +610,9 @@ function parallelToolResult(
 	const successCount = results.length - failed.length;
 	const sections = results.map((result) => {
 		const output = getFinalOutput(result.messages);
-		const status = resultFailed(result) ? "failed" : "completed";
-		return `## [${result.agent}] ${status}\n\n${output || "(no output)"}`;
+		if (!resultFailed(result)) return `## [${result.agent}] completed\n\n${output || "(no output)"}`;
+		const said = [result.errorMessage || result.stderr, output].filter((part) => part !== "").join("\n\n");
+		return `## [${result.agent}] failed\n\n${said || "(no output)"}`;
 	});
 	const summaryLine = aborted > 0
 		? `Aborted: ${results.length - aborted}/${results.length} completed before abort`
@@ -666,6 +718,37 @@ function descriptorMismatch(descriptor: EmissionDescriptor, binding: EmissionDes
 	return undefined;
 }
 
+/** A CLI worker's end as the result of a child: the messages it handed over, or else its answer as the only one. */
+function cliResultFields(end: CliWorkerResult, model: string): Partial<SingleResult> {
+	const { backend, evidence, outcome, outage, backendFailed, exitCode, stopReason, answer, messages, errorMessage, usage, stderr } = end;
+	const answered = answer === null ? [] : [cliAnswer(backend, model, answer, usage)];
+	return {
+		backend, evidence, outcome, outage, backendFailed, exitCode, stopReason, stderr,
+		usage: { ...usage },
+		// A transcript holds the tool calls that were shown as steps while it ran.
+		...(messages ? { messages: [...messages], steps: [] } : { messages: answered }),
+		...(errorMessage === null ? {} : { errorMessage }),
+	};
+}
+
+const cliAnswer = (backend: CliBackend, model: string, text: string, usage: CliWorkerResult["usage"]): AssistantMessage => ({
+	role: "assistant",
+	content: [{ type: "text", text }],
+	api: backend,
+	provider: backend,
+	model,
+	usage: {
+		input: usage.input,
+		output: usage.output,
+		cacheRead: usage.cacheRead,
+		cacheWrite: usage.cacheWrite,
+		totalTokens: usage.contextTokens,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: usage.cost },
+	},
+	stopReason: "stop",
+	timestamp: Date.now(),
+});
+
 async function runSingleAgentUnsafe(
 	defaultCwd: string,
 	agents: readonly AgentConfig[],
@@ -678,6 +761,7 @@ async function runSingleAgentUnsafe(
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
 	routingSnapshot: SubagentRoutingSnapshot,
 	launch: LaunchContext,
+	cliWorkers: CliWorkerPort | undefined,
 ): Promise<SingleResult> {
 	const agent = agents.find((a) => a.name === agentName);
 
@@ -775,6 +859,27 @@ async function runSingleAgentUnsafe(
 	}
 	if (reply.kind === "refused") {
 		return failBeforeSpawn(`Loom subagent launch was refused: ${reply.reason}`);
+	}
+	if (effectiveModel && isCliBackend(effectiveModel.provider)) {
+		if (cliWorkers === undefined) return failBeforeSpawn(`Loom runs ${effectiveModel.provider}, and it is not loaded in this session`);
+		const steps: CliStep[] = [];
+		currentResult.steps = steps;
+		const end = await cliWorkers.run({
+			backend: effectiveModel.provider,
+			model: effectiveModel.id,
+			thinking: route.value.decision.effective?.thinkingLevel,
+			agent: agentName,
+			tools: agent.tools ?? null,
+			systemPrompt: agent.systemPrompt,
+			task,
+			cwd: childCwd,
+			signal,
+			onStep: (step) => {
+				steps.push(step);
+				emitUpdate();
+			},
+		});
+		return Object.assign(currentResult, cliResultFields(end, effectiveModel.id));
 	}
 	if (descriptor.value && reply.kind === "not-admitted") {
 		return failBeforeSpawn("Loom emission task was not admitted for emission RPC");
@@ -990,6 +1095,57 @@ async function runSingleAgentUnsafe(
 	}
 }
 
+const addUsage = (spent: UsageStats, last: UsageStats): UsageStats => ({
+	input: spent.input + last.input,
+	output: spent.output + last.output,
+	cacheRead: spent.cacheRead + last.cacheRead,
+	cacheWrite: spent.cacheWrite + last.cacheWrite,
+	cost: spent.cost + last.cost,
+	contextTokens: last.contextTokens,
+	turns: spent.turns + last.turns,
+});
+
+/**
+ * Run `attempt` on the first available backend, and on the next one when a backend itself fails.
+ * Only a `firstAvailable` route falls back, and only while the child has done nothing but read
+ * (failover.ts), and never after the user aborted. A provider that failed this task is never chosen for it again,
+ * however soon its outage ends, so the rounds are bounded by the list. An emission task runs once, on the route Loom admitted.
+ */
+async function runOnFirstAvailable(
+	attempt: (snapshot: SubagentRoutingSnapshot) => Promise<SingleResult>,
+	agent: AgentConfig,
+	task: string,
+	admitted: SubagentRoutingSnapshot,
+	outages: OutageBook,
+	signal: AbortSignal | undefined,
+): Promise<SingleResult> {
+	const descriptor = parseEmissionDescriptor(task);
+	const singleUse = !descriptor.ok || descriptor.value !== null;
+	let snapshot = singleUse ? admitted : withOutages(admitted, outages.current());
+	let failed: Readonly<Record<string, string>> = {};
+	let spent: UsageStats | undefined;
+	for (;;) {
+		const route = resolveSubagentRoute(snapshot, agent);
+		const result = await attempt(snapshot);
+		if (spent) result.usage = addUsage(spent, result.usage);
+		const provider = route.ok && route.value.audit.backend ? route.value.decision.effective?.model.provider : undefined;
+		const outage = backendOutage(result, Date.now());
+		if (provider === undefined) return result;
+		if (outage !== undefined) outages.record(provider, outage);
+		const failure = resultFailed(result) && !signal?.aborted ? backendFailure(result, outage) : undefined;
+		const isSpent = isGoodForOneChild(task) && !neverBegan(result);
+		if (singleUse || isSpent || failure === undefined || !mayRunAgain(result)) return result;
+		failed = { ...failed, [provider]: failure };
+		snapshot = withOutages(snapshot, outages.current(), failed);
+		const next = resolveSubagentRoute(snapshot, agent);
+		if (!next.ok) {
+			appendDiagnostic(result, next.error);
+			return result;
+		}
+		spent = result.usage;
+	}
+}
+
 /**
  * Total launch boundary: every mode (and the pool) assumes this resolves to a SingleResult, never rejects.
  * An unexpected throw becomes a failed result with the same shape, so one crashed task can never strand a
@@ -1009,19 +1165,16 @@ export async function runSingleAgent(
 	launch: LaunchContext,
 ): Promise<SingleResult> {
 	try {
-		return await runSingleAgentUnsafe(
-			defaultCwd,
-			agents,
-			agentName,
-			task,
-			cwd,
-			step,
-			signal,
-			onUpdate,
-			makeDetails,
-			routingSnapshot,
-			launch,
-		);
+		const cliWorkers = connectCliWorkers(launch.events);
+		const agent = agents.find((candidate) => candidate.name === agentName);
+		const childCwd = path.resolve(defaultCwd, cwd ?? ".");
+		const cliRefusals = agent && cliWorkers && cliRefusalsBy((backend) => cliWorkers.refusal({ agent: agent.name, tools: agent.tools ?? null, task }, { backend, cwd: childCwd }));
+		const admitted: SubagentRoutingSnapshot = Object.freeze({ ...routingSnapshot, cliRefusals });
+		const attempt = (snapshot: SubagentRoutingSnapshot): Promise<SingleResult> =>
+			runSingleAgentUnsafe(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, snapshot, launch, cliWorkers);
+		return agent && launch.outages
+			? await runOnFirstAvailable(attempt, agent, task, admitted, launch.outages, signal)
+			: await attempt(admitted);
 	} catch (cause) {
 		const message = `Subagent launch failed: ${cause instanceof Error ? cause.message : String(cause)}`;
 		const result = placeholderResult(agentName, task);
@@ -1049,6 +1202,7 @@ type PooledExecuteDeps = Readonly<{
 	sessionId: string;
 	toolCallId: string;
 	events: SubagentLaunchEventBus;
+	outages: OutageBook;
 	pool: Dispatcher<PoolTaskPayload, SingleResult>;
 	poolMode: "single" | "parallel";
 	requestedTasks: readonly Readonly<{ agent: string; task: string; cwd: string | undefined }>[];
@@ -1059,7 +1213,7 @@ type PooledExecuteDeps = Readonly<{
 }>;
 
 async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<SubagentDetails>> {
-	const { cwd, agents, routingSnapshot, makeDetails, onUpdate, signal, sessionId, toolCallId, events, pool, poolMode, requestedTasks, background, maxAttempts, registerBackgroundCall } = deps;
+	const { cwd, agents, routingSnapshot, makeDetails, onUpdate, signal, sessionId, toolCallId, events, outages, pool, poolMode, requestedTasks, background, maxAttempts, registerBackgroundCall } = deps;
 
 	const poolTasks: PoolTaskPayload[] = requestedTasks.map((requested, index) =>
 		Object.freeze({
@@ -1107,7 +1261,7 @@ async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<S
 				},
 			makeDetails,
 			routingSnapshot,
-			{ events, sessionId, toolCallId, slot: payload.slot },
+			{ events, sessionId, toolCallId, slot: payload.slot, outages },
 		);
 		// One home for the retry policy (pool.ts); the shell only supplies its failure predicate.
 		const outcome = classifyPoolAttempt(entry, result, entrySignal.aborted, resultFailed);
@@ -1128,8 +1282,8 @@ async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<S
 			return {
 				id: `${toolCallId}#${index}`,
 				payload: task,
-				// Emission tasks are single-use: their staged expectation dies with the attempt.
-				retryable: descriptor.ok && descriptor.value === null,
+				// Emission tasks are single-use: their staged expectation dies with the attempt. So does a permission to write.
+				retryable: descriptor.ok && descriptor.value === null && !isGoodForOneChild(task.task),
 			};
 		}),
 		maxAttempts,
@@ -1315,6 +1469,65 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	const sharedOutages = (): OutageBook => fileOutageBook(defaultAgentDir());
+
+	/** Probe and observe once: the routing one tool call, or one `/backends`, sees throughout. */
+	const observeRouting = async (loaded: LoadedModelRoutingPolicy, ctx: ExtensionContext): Promise<SubagentRoutingSnapshot> => {
+		const cliWorkers = connectCliWorkers(pi.events);
+		const snapshot = await buildRoutingSnapshot(
+			loaded,
+			parentBinding(ctx.model, ctx.thinkingLevel),
+			servedModelSourceFromRegistry(ctx.modelRegistry),
+			(providers) => observeBackends(providers, ctx.modelRegistry, defaultAgentDir(), sharedOutages(), process.env, (backend) => cliWorkers?.signedIn(backend) === true),
+		);
+		// With Loom loaded they can do some subagents' work; `runSingleAgent` asks again for each task.
+		return cliWorkers === undefined ? snapshot : Object.freeze({ ...snapshot, cliRefusals: cliRefusalsBy(() => null) });
+	};
+
+	/** What the user was last shown, so a backend going down or coming back is announced once. */
+	let shownBackends: BackendsView | undefined;
+	/** The latest look at the backends, by whichever call took it. */
+	let latestObservation: SubagentRoutingSnapshot | undefined;
+	const showBackends = (snapshot: SubagentRoutingSnapshot, ctx: ExtensionContext, announce: boolean): BackendsView => {
+		const view = backendsView(snapshot);
+		latestObservation = snapshot;
+		if (ctx.hasUI) {
+			ctx.ui.setStatus("backends", backendsStatusLine(view));
+			const changes = announce ? viewChanges(shownBackends, view) : undefined;
+			if (changes) ctx.ui.notify(changes.text, changes.level);
+		}
+		shownBackends = view;
+		return view;
+	};
+
+	pi.registerCommand("backends", {
+		description: "Show the backends subagents may use; /backends use|off|on <name> changes this session, reset undoes it",
+		getArgumentCompletions: (prefix) => {
+			const loaded = loadModelRoutingPolicy();
+			return loaded.ok ? [...backendsCompletions(loaded.value.policy, prefix)] : null;
+		},
+		handler: async (args, ctx) => {
+			const loaded = loadModelRoutingPolicy();
+			if (!loaded.ok) {
+				ctx.ui.notify(`Cannot read ${loaded.error.path}:\n${loaded.error.message}`, "error");
+				return;
+			}
+			const request = parseBackendsRequest(args, loaded.value.policy);
+			if (!request.ok) {
+				ctx.ui.notify(request.error, "error");
+				return;
+			}
+			if (request.value.kind === "reset") sharedOutages().clear();
+			const session = serializeSessionBackends(
+				applyBackendsRequest(parseSessionBackends(process.env[SESSION_BACKENDS_VARIABLE]), request.value),
+			);
+			// In the environment, so Loom and the helpers it starts route by the same choice.
+			if (session === undefined) delete process.env[SESSION_BACKENDS_VARIABLE];
+			else process.env[SESSION_BACKENDS_VARIABLE] = session;
+			ctx.ui.notify(backendsReport(showBackends(await observeRouting(loaded.value, ctx), ctx, false)), "info");
+		},
+	});
+
 	pi.on("session_shutdown", async () => {
 		// SIGTERM every running child's process group, then hold the event loop open past the SIGKILL
 		// grace so the escalation timers fire before pi exits (I8: no pool-owned child survives
@@ -1384,11 +1597,21 @@ export default function (pi: ExtensionAPI) {
 			routingPolicyDigest = loadedRouting.value.digest;
 			// Probe served targets once per call, so every task in a parallel batch or
 			// chain lands on the same model even if the primary switches mid-call.
-			const routingSnapshot = await buildRoutingSnapshot(
-				loadedRouting.value,
-				parentBinding(ctx.model, ctx.thinkingLevel),
-				servedModelSourceFromRegistry(ctx.modelRegistry),
-			);
+			const routingSnapshot = await observeRouting(loadedRouting.value, ctx);
+			const callBook = callOutageBook(sharedOutages());
+			const outages: OutageBook = Object.freeze({
+				...callBook,
+				record: (provider, outage) => {
+					callBook.record(provider, outage);
+					try {
+						// Not this call's own look: a later call may have seen a server go down since.
+						showBackends(withOutages(latestObservation ?? routingSnapshot, callBook.current()), ctx, true);
+					} catch {
+						// A background task can outlive the session it would report to; its work must not fail for that.
+					}
+				},
+			});
+			showBackends(routingSnapshot, ctx, true);
 
 			if ((agentScope === "project" || agentScope === "both") && confirmProjectAgents && ctx.hasUI) {
 				const requestedAgentNames = new Set<string>();
@@ -1467,6 +1690,7 @@ export default function (pi: ExtensionAPI) {
 					sessionId,
 					toolCallId,
 					events: pi.events,
+					outages,
 					pool,
 					poolMode,
 					requestedTasks,
@@ -1516,6 +1740,7 @@ export default function (pi: ExtensionAPI) {
 							sessionId,
 							toolCallId,
 							slot: { kind: "chain", index: i },
+							outages,
 						},
 					);
 					results.push(result);
@@ -1593,6 +1818,7 @@ export default function (pi: ExtensionAPI) {
 							sessionId,
 							toolCallId,
 							slot: { kind: "parallel", index },
+							outages,
 						},
 					);
 					allResults[index] = result;
@@ -1620,6 +1846,7 @@ export default function (pi: ExtensionAPI) {
 						sessionId,
 						toolCallId,
 						slot: { kind: "single", index: 0 },
+						outages,
 					},
 				);
 				return singleToolResult(result, makeDetails("single")([result]));
@@ -1705,7 +1932,7 @@ export default function (pi: ExtensionAPI) {
 				const r = details.results[0];
 				const isError = r.exitCode !== 0 || r.stopReason === "error" || r.stopReason === "aborted";
 				const icon = isError ? theme.fg("error", "✗") : theme.fg("success", "✓");
-				const displayItems = getDisplayItems(r.messages);
+				const displayItems = getDisplayItems(r);
 				const finalOutput = getFinalOutput(r.messages);
 
 				if (expanded) {
@@ -1738,10 +1965,10 @@ export default function (pi: ExtensionAPI) {
 							container.addChild(new Markdown(finalOutput.trim(), 0, 0, mdTheme));
 						}
 					}
-					const usageStr = formatUsageStats(r.usage, r.model);
-					if (usageStr) {
+					const footer = resultFooter(r);
+					if (footer) {
 						container.addChild(new Spacer(1));
-						container.addChild(new Text(theme.fg("dim", usageStr), 0, 0));
+						container.addChild(new Text(theme.fg("dim", footer), 0, 0));
 					}
 					return container;
 				}
@@ -1754,8 +1981,8 @@ export default function (pi: ExtensionAPI) {
 					text += `\n${renderDisplayItems(displayItems, COLLAPSED_ITEM_COUNT)}`;
 					if (displayItems.length > COLLAPSED_ITEM_COUNT) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
 				}
-				const usageStr = formatUsageStats(r.usage, r.model);
-				if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
+				const footer = resultFooter(r);
+				if (footer) text += `\n${theme.fg("dim", footer)}`;
 				return new Text(text, 0, 0);
 			}
 
@@ -1809,8 +2036,8 @@ export default function (pi: ExtensionAPI) {
 					theme.fg("accent", `${successCount}/${details.results.length} steps`);
 				for (const r of details.results) {
 					const rIcon = r.exitCode === 0 ? theme.fg("success", "✓") : theme.fg("error", "✗");
-					const displayItems = getDisplayItems(r.messages);
-					text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}`;
+					const displayItems = getDisplayItems(r);
+					text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}${theme.fg("dim", rowNote(r))}`;
 					if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
 					else text += `\n${renderDisplayItems(displayItems, 5)}`;
 				}
@@ -1860,8 +2087,8 @@ export default function (pi: ExtensionAPI) {
 					let rIcon = theme.fg("error", "✗");
 					if (r.exitCode === -1) rIcon = theme.fg("warning", "⏳");
 					else if (r.exitCode === 0) rIcon = theme.fg("success", "✓");
-					const displayItems = getDisplayItems(r.messages);
-					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}`;
+					const displayItems = getDisplayItems(r);
+					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}${theme.fg("dim", rowNote(r))}`;
 					if (displayItems.length === 0)
 						text += `\n${theme.fg("muted", r.exitCode === -1 ? "(running...)" : "(no output)")}`;
 					else text += `\n${renderDisplayItems(displayItems, 5)}`;

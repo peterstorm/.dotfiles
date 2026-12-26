@@ -1,5 +1,3 @@
-"$PYTHON" -m py_compile "$POWER_RECORDER"
-"$PYTHON" "$POWER_TEST" >/dev/null 2>&1 || fail "power ledger unit tests failed"
 #!/usr/bin/env bash
 # Static contract for runtime-neutral vLLM/SGLang/ds4-native/Hyperflare monitoring.
 set -euo pipefail
@@ -175,8 +173,8 @@ for marker in \
   'systemd.services.hyperflare-metrics' \
   'HYPERFLARE_SOURCE = "http://127.0.0.1:8000"' \
   'HYPERFLARE_LISTEN = "0.0.0.0:8011"' \
-  'HYPERFLARE_KEY_FILE = "/home/peterstorm/.config/glm53/api-key"' \
-  'networking.firewall.allowedTCPPorts = [ 8000 8001 8010 8011 8090 ];'; do
+  'HYPERFLARE_KEY_FILE = "/home/peterstorm/.config/ds4-flash/api-key"' \
+  'networking.firewall.allowedTCPPorts = [ 8000 8001 8002 8010 8011 8090 ];'; do
   grep -Fq -- "$marker" "$DESKTOP" || fail "desktop configuration missing: $marker"
 done
 for endpoint in '192.168.0.80:8000' '192.168.0.80:8001' '192.168.0.80:8010' '192.168.0.80:8011'; do
@@ -193,6 +191,8 @@ PYTHON="$(nix build --no-link --print-out-paths nixpkgs#python3)/bin/python3"
 "$PYTHON" -m py_compile "$FLARE_BRIDGE"
 "$PYTHON" "$FLARE_BRIDGE_TEST" >/dev/null 2>&1 || fail "Hyperflare bridge unit tests failed"
 "$PYTHON" "$RECORDER_TEST" >/dev/null 2>&1 || fail "ledger recorder unit tests failed"
+"$PYTHON" -m py_compile "$POWER_RECORDER"
+"$PYTHON" "$POWER_TEST" >/dev/null 2>&1 || fail "power ledger unit tests failed"
 
 # The stats page: Python payload + render tests, pure-JS core tests, and the product contract in its assets.
 "$PYTHON" -m py_compile "$PAGE"

@@ -20,19 +20,6 @@ INFERENCE_PROFILE_CONTAINERS=(
   qwen38-27b-bf16-dflash2-vllm-v3
   qwen38-flash-next-fp8-vllm-v1
   qwen38-flash-next-fp8-vllm-v2
-  glm53-flash-exl3-k4-vllm-sm120-v10
-  glm53-flash-exl3-k4-vllm-sm120-v11
-  glm53-flash-exl3-k4-vllm-sm120-v11.1
-  glm53-flash-exl3-k4-vllm-sm120-v12
-  glm53-flash-exl3-k4-vllm-sm120-v13
-  glm53-flash-spark-tp2-v14
-  glm53-flash-qad2-tp2-v15
-  glm53-flash-hyperflare-tp2-v16
-  glm53-flash-hyperflare-tp2-uncensored
-  glm53-flash-hyperflare-tp2-v17
-  glm53-flash-hyperflare-tp2-v17-uncensored
-  glm53-flash-hyperflare-tp2-v18
-  glm53-flash-hyperflare-tp2-v18-uncensored
   qwen38-27b-blackfrost-abliterated-bf16-vllm
   ds41-1017-maya-exl35
   ds41-1017-native
@@ -41,6 +28,7 @@ INFERENCE_PROFILE_CONTAINERS=(
   ds41-flash-trellismx-tp2
   ds41-1214-flash-trellismx-tp2
   ds41-1214-flash-duo-tp2
+  nemochonk-nano-duo-tp1
 )
 
 # Running + waiting requests from one bridge's /metrics (series prefixed

@@ -4,7 +4,7 @@
  * ARTEX (the agent platform on homelab's k8s) sends its LLM calls to whatever desktop
  * serves on :8000. After a `/switch` it must name the model that now serves, with that
  * model's context window, and run no more agents at once than the engine has Lanes.
- * Every engine batches (Hyperflare's and Flare's slots, ds4-native's Lanes) and wants the parallelism.
+ * Every engine batches (Flare's slots, ds4-native's Lanes) and wants the parallelism.
  *
  * /switch owns one ARTEX profile, MANAGED_PROFILE, and points it at the primary; the
  * other profiles are the operator's and are never edited. The core here is pure (the
@@ -16,32 +16,33 @@ import { errorMessage } from "../model-routing/served.js";
 import type { Primary } from "./switch.js";
 
 /**
- * The engines the primaries run on, as their launches configure them. `flare-duo` is Flare
- * serving the WARMIND-1214 DUO core, whose resident deployments are captured for 4 slots.
+ * The engines the primaries run on, as their launches configure them. `flare-duo` and
+ * `flare-nano` are Flare serving the WARMIND-1214 and Nano DUO cores, whose slot counts are
+ * pinned apart from TrellisMX's.
  */
-export type Engine = "hyperflare" | "ds4-native" | "flare" | "flare-duo";
+export type Engine = "ds4-native" | "flare" | "flare-duo" | "flare-nano";
 
 export const ENGINE_OF: Readonly<Record<Primary, Engine>> = Object.freeze({
-	glm: "hyperflare",
-	uncensored: "hyperflare",
 	deepseek: "flare",
 	"deepseek-1214": "ds4-native",
 	warmind: "ds4-native",
-	// One Flare container for both: its 4 slots are shared by whoever uses either model.
+	// One Flare container for each pair: its slots are shared by whoever uses either model.
 	duo: "flare-duo",
 	"duo-warmind": "flare-duo",
+	nano: "flare-nano",
+	"nano-warmind": "flare-nano",
 });
 
 /**
  * Requests each engine decodes at once, as its launcher configures it, checked against
- * the launchers by artex.test.ts: Hyperflare's package has 8 slots, ds4-native runs
- * LANES=4, TrellisMX's Flare its pins' TRELLISMX_DEFAULT_CONCURRENCY (8; the DUO's 4).
+ * the launchers by artex.test.ts: ds4-native runs LANES=4, Flare each package's pinned
+ * TRELLISMX_DEFAULT_CONCURRENCY.
  */
 export const ENGINE_LANES: Readonly<Record<Engine, number>> = Object.freeze({
-	hyperflare: 8,
 	"ds4-native": 4,
 	flare: 8,
-	"flare-duo": 4,
+	"flare-duo": 8,
+	"flare-nano": 16,
 });
 
 /**

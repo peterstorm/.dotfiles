@@ -44,7 +44,6 @@ if [ "${1:-}" = "--tests" ]; then
     "$here/extensions/model-routing" \
     "$here/extensions/subagent" \
     "$here/extensions/primary-switch" \
-    "$here/extensions/glm-guard" \
     "$here/extensions/creative-project-scope/index.test.ts" \
     "$here/extensions/nvim-relay" \
     "$here/root-extensions.test.ts" \

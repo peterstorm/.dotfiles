@@ -63,7 +63,7 @@ kube-prometheus-stack:
       # second concurrent endpoint and reports down until one exists. The
       # native ds4 engine is fronted by Project Maya, whose /metrics needs the
       # inference API key and has no model label, so desktop's bridge on 8010
-      # re-exposes it unauthenticated and model-labelled. Hyperflare (GLM v16)
+      # re-exposes it unauthenticated and model-labelled. Hyperflare (Flare)
       # serves unauthenticated flare_* counters on 8000 but without a model
       # label and with prefix reuse outside its prefill counter, so desktop's
       # second bridge on 8011 does the same translation for it. Recording rules

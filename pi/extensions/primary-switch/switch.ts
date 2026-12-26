@@ -14,50 +14,59 @@ import type { ArtexMode, ArtexSync } from "./artex.js";
 /** The provider pi/models.json serves the primaries under; the verifier checks routing agrees. */
 export const PRIMARY_PROVIDER = "desktop-vllm";
 /**
- * The provider of the DUO container's WARMIND model: desktop's warmind-duo-proxy on :8002, which
+ * The provider of a DUO container's WARMIND model: desktop's warmind-duo-proxy on :8002, which
  * steers every request (machines/desktop/warmind-duo-proxy.nix). A provider of its own, because
  * Pi's routing reads exactly one served model per provider (model-routing/served.ts).
  */
 export const DUO_WARMIND_PROVIDER = "desktop-warmind";
 
 /** The primaries switch-primary.sh can report (it owns which served id each has). */
-export const PRIMARIES = ["glm", "uncensored", "deepseek", "deepseek-1214", "warmind", "duo", "duo-warmind"] as const;
+export const PRIMARIES = ["deepseek", "deepseek-1214", "warmind", "duo", "duo-warmind", "nano", "nano-warmind"] as const;
 export type Primary = (typeof PRIMARIES)[number];
 
 /** The script's vocabulary (`switch-primary.sh [toggle|PRIMARY|status]`). */
 export const SWITCH_REQUESTS = ["toggle", ...PRIMARIES, "status"] as const;
 export type SwitchRequest = (typeof SWITCH_REQUESTS)[number];
 
-/** The provider each primary is served under: desktop-vllm's :8000 for all but duo-warmind. */
+/** The provider each primary is served under: desktop-vllm's :8000 for all but a DUO container's WARMIND. */
 export const PROVIDER_OF: Readonly<Record<Primary, string>> = Object.freeze({
-	glm: PRIMARY_PROVIDER,
-	uncensored: PRIMARY_PROVIDER,
 	deepseek: PRIMARY_PROVIDER,
 	"deepseek-1214": PRIMARY_PROVIDER,
 	warmind: PRIMARY_PROVIDER,
 	duo: PRIMARY_PROVIDER,
 	"duo-warmind": DUO_WARMIND_PROVIDER,
+	nano: PRIMARY_PROVIDER,
+	"nano-warmind": DUO_WARMIND_PROVIDER,
 });
 
-// --- the DUO pair ------------------------------------------------------------------
-// One container serves stock (duo, :8000) and WARMIND (duo-warmind, :8002) at once, so moving
-// between them changes only the client. Desktop cannot toggle it (switch-primary.sh refuses):
-// which of the two a client uses is the client's state. So Pi resolves toggle from its session,
-// while the DUO container serves.
+// --- the DUO pairs -----------------------------------------------------------------
+// A DUO container serves its stock model (duo, nano: :8000) and WARMIND (duo-warmind,
+// nano-warmind: :8002) at once, so moving between the two changes only the client. Desktop cannot
+// toggle them (switch-primary.sh refuses): which of the two a client uses is the client's state.
+// So Pi resolves toggle from its session, while that session's container serves.
 
-/** The pair and their served ids (switch-primary.sh's served_of_primary, held equal by switch.test.ts). */
+/** Every DUO primary and its served id (switch-primary.sh's served_of_primary, held equal by switch.test.ts). */
 export const DUO_SERVED = Object.freeze({
 	duo: "deepseek-v4.1-flash-1214-duo-tp2",
 	"duo-warmind": "warmind-1214-duo-tp2",
+	nano: "nemochonk-nano-95b-duo-tp1",
+	"nano-warmind": "warmind-nano-95b-duo-tp1",
 } as const satisfies Partial<Record<Primary, string>>);
 
 export type DuoPrimary = keyof typeof DUO_SERVED;
 
 const DUO_PRIMARIES = Object.keys(DUO_SERVED) as readonly DuoPrimary[];
 
-const DUO_COUNTERPART: Readonly<Record<DuoPrimary, DuoPrimary>> = Object.freeze({ duo: "duo-warmind", "duo-warmind": "duo" });
+/** The other model of the same container. */
+const DUO_COUNTERPART: Readonly<Record<DuoPrimary, DuoPrimary>> = Object.freeze({
+	duo: "duo-warmind",
+	"duo-warmind": "duo",
+	nano: "nano-warmind",
+	"nano-warmind": "nano",
+});
 
-const isDuo = (primary: Primary): primary is DuoPrimary => (DUO_PRIMARIES as readonly string[]).includes(primary);
+/** Whether the container serving `active` is the one that serves this DUO primary. */
+const servedBy = (duo: DuoPrimary, active: Primary): boolean => active === duo || active === DUO_COUNTERPART[duo];
 
 /** A model as the session names it. */
 export type SessionModel = Readonly<{ provider: string; id: string }>;
@@ -69,34 +78,34 @@ export function duoPrimaryOf(model: SessionModel | undefined): DuoPrimary | unde
 }
 
 /**
- * Toggle for a session on a DUO model, given what status says serves: the other DUO model while
- * the DUO container serves; otherwise plain toggle, the script's to decide (a stale DUO session
- * must not start the DUO container by toggling).
+ * Toggle for a session on a DUO model, given what status says serves: the container's other model
+ * while that container serves; otherwise plain toggle, the script's to decide (a stale DUO session
+ * must not start its container by toggling).
  */
 export const resolveToggle = (sessionDuo: DuoPrimary, active: ServedPrimary | undefined): SwitchRequest =>
-	active !== undefined && isDuo(active.primary) ? DUO_COUNTERPART[sessionDuo] : "toggle";
+	active !== undefined && servedBy(sessionDuo, active.primary) ? DUO_COUNTERPART[sessionDuo] : "toggle";
 
 /** A primary with the id it is served under. */
 export type ServedPrimary = Readonly<{ primary: Primary; servedId: string }>;
 
 /**
- * What a status check holds ARTEX to: what serves, except that while the DUO container serves, a
+ * What a status check holds ARTEX to: what serves, except that while a DUO container serves, a
  * session on one of its models checks that one (a /switch moves ARTEX with the session).
  */
 export const statusTarget = (active: ServedPrimary, sessionDuo: DuoPrimary | undefined): ServedPrimary =>
-	isDuo(active.primary) && sessionDuo !== undefined ? { primary: sessionDuo, servedId: DUO_SERVED[sessionDuo] } : active;
+	sessionDuo !== undefined && servedBy(sessionDuo, active.primary) ? { primary: sessionDuo, servedId: DUO_SERVED[sessionDuo] } : active;
 
 const isPrimary = (word: string): word is Primary => (PRIMARIES as readonly string[]).includes(word);
 
 const REQUEST_HELP: Readonly<Record<SwitchRequest, string>> = {
-	toggle: "stock <-> uncensored on the engine that serves: GLM <-> uncensored, deepseek-1214 <-> WARMIND (none on deepseek); duo <-> duo-warmind only from a session on a DUO model, while DUO serves",
-	glm: "GLM-5.3 Flash v18 on Hyperflare (upstream v0.7.2, pipelined prefill, NVFP4 MTP draft)",
-	uncensored: "GLM-5.3 Flash uncensored v18 on Hyperflare (dealignai's UNCENSORED build in v16's storage)",
+	toggle: "stock <-> uncensored: deepseek-1214 <-> warmind (none on deepseek); duo <-> duo-warmind and nano <-> nano-warmind only from a session on one of the two, while its container serves",
 	deepseek: "DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare (8 slots, 400K context cap)",
 	"deepseek-1214": "stock DeepSeek-V4.1-Flash-1214 on ds4-native (exact MXFP4), built from its own Checkpoint",
 	warmind: "WARMIND-1214 (jcartu's abliterated 1214) on ds4-native: deepseek-1214 with WARMIND's Backbone",
-	duo: "stock DeepSeek-V4.1-Flash-1214 from jcartu's WARMIND-1214 DUO core on Flare (:8000; instant to and from duo-warmind)",
+	duo: "stock DeepSeek-V4.1-Flash-1214 from jcartu's WARMIND-1214 DUO v4.0 core (PAIR8K 2.60 bpw) on Flare (:8000; instant to and from duo-warmind)",
 	"duo-warmind": "WARMIND-1214 from the same DUO container, steered by desktop's proxy (:8002; instant to and from duo)",
+	nano: "stock NemoChonk Nano-95B (Mistral 5 Nano preview) from jcartu's WARMIND Nano DUO core on Flare, one GPU, vision (:8000; instant to and from nano-warmind)",
+	"nano-warmind": "WARMIND Nano-95B from the same container, steered by desktop's proxy (:8002; instant to and from nano)",
 	status: "what serves now, what toggle would do, and whether ARTEX matches",
 };
 
@@ -235,7 +244,7 @@ export async function runPrimarySwitch(
 		const sessionDuo = duoPrimaryOf(ports.sessionModel());
 		let word: SwitchRequest = request;
 		if (request === "toggle" && sessionDuo !== undefined) {
-			// Only status knows whether the DUO container still serves this session's model.
+			// Only status knows whether a DUO container still serves this session's model.
 			ports.progress("reading primary status");
 			const status = await ports.runScript("status");
 			const failed = scriptFailure(status);

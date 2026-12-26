@@ -365,7 +365,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--reasoning-effort", default=None, choices=("low", "high", "max"),
                         help="send reasoning_effort (Pi's :low/:high suffix); default: the "
-                             "server's, which for GLM is max")
+                             "server's")
     parser.add_argument("--timeout", type=float, default=300.0)
     parser.add_argument("--limit", type=int, default=0, help="first N prompts only (smoke)")
     parser.add_argument("--require-idle", action="store_true")

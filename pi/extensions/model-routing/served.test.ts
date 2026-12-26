@@ -59,6 +59,19 @@ describe("probing served models", () => {
 		expect(failureOf(await probeServedModels(["nowhere"], fakeSource()), "nowhere")).toContain("no baseUrl");
 	});
 
+	it("keeps control characters and the key out of what the terminal shows", async () => {
+		const escape = "\u001b[2J";
+		expect(servedModelId(modelsBody(`glm${escape}`)).ok).toBe(false);
+		const result = await probeServedModels(["desktop-vllm"], fakeSource({
+			apiKey: async () => "sk-secret",
+			fetchJson: async () => { throw new Error(`bad header Bearer sk-secret${escape}\nnext${"x".repeat(1_000)}`); },
+		}));
+		const shown = failureOf(result, "desktop-vllm");
+		expect(shown).toContain("bad header Bearer [key]");
+		expect(shown).not.toMatch(/\p{Cc}|sk-secret/u);
+		expect(shown.length).toBeLessThan(400);
+	});
+
 	it("never throws: a rejecting key command or catalog lookup is a recorded failure", async () => {
 		const keyFails = await probeServedModels(["desktop-vllm"], fakeSource({
 			apiKey: async () => { throw new Error("ssh: connect to host desktop: timed out"); },

@@ -33,6 +33,13 @@ creation_rules:
       - *peterstorm
       - *hansen142
       - *scaleway
+  # The throwaway Microsoft 365 trial tenant behind fugue's live tests, which run on the homelab too.
+  - path_regex: secrets/common/fugue-live-e2e\.yaml$
+    key_groups:
+    - age:
+      - *peterstorm
+      - *hansen142
+      - *homelab
   # Common secrets - accessible to all hosts/users
   - path_regex: secrets/common/.*\.(yaml|json|env|ini)$
     key_groups:

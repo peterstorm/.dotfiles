@@ -9,12 +9,25 @@
     ]
   },
   "targets": {
-    "served": {
-      "served": "desktop-vllm"
-    },
-    "served-max": {
+    "local": {
       "served": "desktop-vllm",
       "thinkingLevel": "max"
+    },
+    "claude": {
+      "model": "claude/claude-opus-5-6",
+      "thinkingLevel": "high"
+    },
+    "gemini": {
+      "model": "agy/gemini-helium",
+      "thinkingLevel": "high"
+    },
+    "default": {
+      "firstAvailable": [
+        "local",
+        "parent",
+        "claude",
+        "gemini"
+      ]
     }
   },
   "rules": [
@@ -26,7 +39,7 @@
       },
       "use": {
         "kind": "named",
-        "target": "served-max"
+        "target": "local"
       }
     },
     {
@@ -56,7 +69,7 @@
       },
       "use": {
         "kind": "named",
-        "target": "served-max"
+        "target": "default"
       }
     }
   ]

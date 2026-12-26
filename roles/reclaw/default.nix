@@ -9,6 +9,9 @@
     (util.sops.hostSecret "reclaw-gemini-api-key" "reclaw.yaml" "gemini_api_key" { owner = "peterstorm"; group = "users"; })
     (util.sops.hostSecret "reclaw-google-email" "reclaw.yaml" "google_email" { owner = "peterstorm"; group = "users"; })
     (util.sops.hostSecret "reclaw-google-password" "reclaw.yaml" "google_password" { owner = "peterstorm"; group = "users"; })
+    # OAuth client for /mail (read-only Gmail; reclaw docs/adr/0018)
+    (util.sops.hostSecret "reclaw-gmail-client-id" "reclaw.yaml" "gmail_client_id" { owner = "peterstorm"; group = "users"; })
+    (util.sops.hostSecret "reclaw-gmail-client-secret" "reclaw.yaml" "gmail_client_secret" { owner = "peterstorm"; group = "users"; })
     (util.sops.hostSecret "reclaw-garmin-email" "reclaw.yaml" "garmin_email" { owner = "peterstorm"; group = "users"; })
     (util.sops.hostSecret "reclaw-garmin-password" "reclaw.yaml" "garmin_password" { owner = "peterstorm"; group = "users"; })
     (util.sops.hostSecret "reclaw-prej-api-key" "reclaw.yaml" "prej_api_key" { owner = "peterstorm"; group = "users"; })
@@ -28,6 +31,8 @@
         GEMINI_API_KEY=${config.sops.placeholder."reclaw-gemini-api-key"}
         GOOGLE_EMAIL=${config.sops.placeholder."reclaw-google-email"}
         GOOGLE_PASSWORD=${config.sops.placeholder."reclaw-google-password"}
+        GMAIL_CLIENT_ID=${config.sops.placeholder."reclaw-gmail-client-id"}
+        GMAIL_CLIENT_SECRET=${config.sops.placeholder."reclaw-gmail-client-secret"}
         GARMIN_EMAIL=${config.sops.placeholder."reclaw-garmin-email"}
         GARMIN_PASSWORD=${config.sops.placeholder."reclaw-garmin-password"}
         PREJ_API_KEY=${config.sops.placeholder."reclaw-prej-api-key"}

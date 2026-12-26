@@ -1,79 +1,65 @@
 # switch-primary runbook — the desktop's primary-model switcher (2026-11-19)
 
-`switch-primary.sh` decides and sequences which of the six primaries serves :8000. It holds no
+`switch-primary.sh` decides and sequences which of the seven primaries serves. It holds no
 engine logic: a pure decision (`primary_decide`), the shared idle gate, and each engine's own
 launcher with its gates, acceptance and rollback. Run from any machine — off desktop it re-runs
 itself there over ssh.
 
 ```bash
 ~/.dotfiles/scripts/inference/switch-primary.sh [toggle|PRIMARY|status]
-# PRIMARY: glm, uncensored, warmind, deepseek, trellis or deepseek-1214
+# PRIMARY: deepseek, deepseek-1214, warmind, duo, duo-warmind, nano or nano-warmind
 ```
 
 ## The primaries
 
-`glm` and `uncensored` are the Hyperflare engine's two variants (one switcher, `VARIANT` decides;
-see [ds41-1017-native runbook](ds41-1017-native-runbook-2026-11-19.md) for the ds4-native side and
-the [v18 runbook](glm53-flash-hyperflare-tp2-v18-runbook-2026-12-08.md) for Hyperflare). Since
-2026-12-08 they run on v18 (`switch-glm53-hyperflare-tp2-v18.sh`; v17 before, now the rollback), which `switch-primary.sh` always
-starts with `PREFILL=pipelined PCIE_PERF_CHECK=bypass`, fixed in the script like `VARIANT`. `warmind` and `deepseek` are the ds4-native launcher's two
-WEIGHTS. `trellis` (since 2026-12-13) is DeepSeek-V4.1-Flash-1017 TrellisMX 2.35 bpw on
-Local Inference Lab's Flare 0.7.4 (`deepseek/ds41-trellismx/switch-ds41-trellismx.sh`, the
-[TrellisMX runbook](ds41-trellismx-flare-runbook-2026-12-13.md)), always started at the run
-script's defaults (8 slots, disk Engram tables, 32G row cache, 16G prefix cache, balanced) with
-`PCIE_PERF_CHECK=bypass`: `switch-primary.sh` clears every knob the run script reads.
-`deepseek-1214` (since 2026-12-15) is DeepSeek-V4.1-Flash-1214 on ds4-native in its own container
-`ds41-1214-native` (`deepseek/ds41-1214-native/run-ds41-1214-native.sh`, the
-[ds41-1214-native runbook](ds41-1214-native-runbook-2026-12-14.md)), every served file built from
-1214's own Checkpoint; its launcher serves DeepSeek's release only and takes no WEIGHTS.
-GLM-5.3 full (753B) on ds4-native's GLM engine, once three more primaries (`glm-native`,
-`uncensored-native`, `cyber-native`), was retired on 2026-12-08 together with its model stores.
-Served ids:
+Five containers, seven primaries ([INDEX.md](../INDEX.md) has the launchers and pins):
 
-| primary | served id | engine |
-|---|---|---|
-| glm | `glm-5.3-flash-hyperflare-tp2-v18` | Hyperflare v0.7.2 |
-| uncensored | `glm-5.3-flash-hyperflare-tp2-v18-uncensored` | Hyperflare v0.7.2 |
-| warmind | `warmind-1017-native` | ds4-native |
-| deepseek | `deepseek-v4.1-flash-native` | ds4-native |
-| trellis | `deepseek-v4.1-flash-trellismx-tp2` | Flare 0.7.4 |
-| deepseek-1214 | `deepseek-v4.1-flash-1214-native` | ds4-native |
+| primary | served id | engine | cards |
+|---|---|---|---|
+| deepseek | `deepseek-v4.1-flash-1214-trellismx-tp2` | Flare 0.7.5 | both |
+| deepseek-1214 | `deepseek-v4.1-flash-1214-native` | ds4-native | both |
+| warmind | `warmind-1214-native` | ds4-native, the same launcher with `WEIGHTS=warmind` | both |
+| duo | `deepseek-v4.1-flash-1214-duo-tp2` | Flare 0.7.9 | both |
+| duo-warmind | `warmind-1214-duo-tp2` on :8002 | the `duo` container, through `warmind-duo-proxy` | both |
+| nano | `nemochonk-nano-95b-duo-tp1` | Flare 0.7.9 | GPU 0 |
+| nano-warmind | `warmind-nano-95b-duo-tp1` on :8002 | the `nano` container, through `warmind-duo-proxy` | GPU 0 |
+
+A Flare primary always starts at its run script's defaults with `PCIE_PERF_CHECK=bypass`:
+`switch-primary.sh` clears every knob the run script reads. Retired names (`glm`, `uncensored`, the
+GLM-5.3 full three, `trellis`) are refused as unknown requests.
 
 ## The decision (`primary_decide`, pure, unit-tested)
 
 - `toggle` **stays on the engine that serves and flips stock ↔ uncensored** (`counterpart_of`;
   operator choice, 2026-11-19). The pairs are an involution, so two toggles return where they began;
-  a primary has a counterpart exactly when its engine serves both builds of its model:
-  - glm ↔ **uncensored** (Hyperflare; the GLM switcher swaps the variant)
-  - deepseek ↔ **warmind** (ds4-native; stop, wait for the GPUs, relaunch with the other WEIGHTS)
-  - trellis has **none** (Flare serves only the stock TrellisMX package): a toggle while it serves
+  a primary has a counterpart exactly when its engine serves both builds of its model in separate
+  containers:
+  - deepseek-1214 ↔ **warmind** (ds4-native; stop, wait for the GPUs, relaunch with the other WEIGHTS)
+  - deepseek has **none** (Flare serves only the stock TrellisMX package): a toggle while it serves
     is an error that names the primaries, never a guess
-  - deepseek-1214 has **none** (WARMIND is a 1017 derivative; there is no uncensored 1214): the
-    same error
-  - crossing engines is always a named request (`… glm`, `… warmind`, …)
+  - a DUO pair (duo/duo-warmind, nano/nano-warmind) is one container serving both, so there is nothing
+    to toggle on desktop: refused, naming the pair. Which of the two a client uses is the client's
+    state, and Pi's `/switch` resolves it from the session's model
+  - crossing engines is always a named request (`… nano`, `… warmind`, …)
   - nothing active → bring back whichever primary stopped **last** (from the containers'
-    `FinishedAt`, a 1017 ds4-native stop counting as the weights its served-model label names,
-    else that launcher's default: warmind; the 1214 container always counts as deepseek-1214);
-    with no history, error.
-- Named requests: `noop:<p>` when already active, else `start:<p>`.
+    `FinishedAt`; a DUO container counts as its stock primary); with no history, error.
+- Named requests: `noop:<p>` when already active, or when its DUO container already serves, else `start:<p>`.
 - Error states (fail closed): more than one primary running; an unrecognised container holding a
   GPU; unknown request. Container inspection failures abort rather than guess.
 
 ## The sequence
 
 1. **Read active** from the containers themselves (labels, not memory).
-2. Hyperflare and Flare targets (glm, uncensored, trellis): their switcher does everything itself
-   (its own idle gate, quiesce, acceptance, rollback); the two share `glm53/hyperflare-switch.sh`.
-   `VARIANT` is always passed explicitly to the GLM switcher, and every TrellisMX knob is cleared,
-   so an inherited value cannot pick the wrong profile or launch.
-3. ds4-native targets (warmind, deepseek, deepseek-1214): require the **idle endpoint** first (only when something is running), stop the
-   active primary (the GLM or TrellisMX switcher's `stop` when one of those serves, the 1017 or
-   1214 launcher's `--stop` for a ds4-native one), then wait for both GPUs ≤1024 MiB (`GPU_FREE_TIMEOUT_SECONDS`, 90 s default,
-   numeric `nvidia-smi` readings only — a failed reading keeps polling rather than comparing
-   empty as 0), then launch.
+2. Flare targets (deepseek, duo, nano and the WARMIND sides): their switcher does everything itself
+   (its own idle gate, quiesce, acceptance, rollback), through `shared/hyperflare-switch.sh`. A DUO
+   whose switcher is missing is refused before anything stops.
+3. ds4-native targets (deepseek-1214, warmind): preflight, then the **idle endpoint** (only when
+   something is running), stop the active primary with its own launcher, wait for both GPUs ≤1024 MiB
+   (`GPU_FREE_TIMEOUT_SECONDS`, 90 s default, numeric `nvidia-smi` readings only — a failed reading keeps
+   polling rather than comparing empty as 0), then launch.
 4. **Rollback:** if the GPU wait or the start fails, the previous primary is restored with its own
    launcher; if that fails too, nothing serves and the error says so.
-5. **Report:** `PRIMARY: <p> (<served id> on :8000)` + the matching `pi --model desktop-vllm/<id>`
+5. **Report:** `PRIMARY: <p> (<served id> on :<port>)` + the matching `pi --model <provider>/<id>`
    line — pi's `/switch` parses exactly this. Every engine answers any model id, so a session
    pinned to the previous id keeps working with that entry's limits until its next turn.
 
@@ -136,3 +122,8 @@ Served ids:
   launch, roll back); `primary_of_container` fixes it by container, not label. No toggle
   counterpart (WARMIND is a 1017 derivative), so toggling from it is an error. 262,144-token
   context, 4 Lanes, like the 1017 profile.
+- 2026-12-16: every 1017 primary retired with its weights; `deepseek` is 1214's TrellisMX package.
+- 2026-12-17: `warmind` returned as WARMIND-1214 on ds4-native, the counterpart of `deepseek-1214`.
+- 2026-12-19: `duo` and `duo-warmind`, one container on two ports (DUO runbook).
+- 2026-12-26: `nano` and `nano-warmind`, a second DUO pair, on GPU 0 alone. `glm` and `uncensored` retired
+  with every GLM-5.3 weight, image and script (operator: "we dont need it anymore").
