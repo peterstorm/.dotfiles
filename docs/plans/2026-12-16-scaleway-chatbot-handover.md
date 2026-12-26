@@ -52,8 +52,6 @@ Still open from the review:
 - **Protect `main`** (require a pull request). Argo CD deploys whatever is pushed there, so a push from
   the homelab still reaches this cluster.
 - Nothing alerts when the nightly dump fails (`k8s/terraform-scaleway/README.md`, Backups).
-- Chatbot PR #70 says the data is in `fr-par` (Paris). It is in `nl-ams`, with encrypted dumps in
-  `fr-par`: correct it before merging.
 
 ## Done (on this branch, verified)
 
