@@ -2,7 +2,7 @@
 # runs) against a TLS-only PostgreSQL and an S3 server with signed requests. The uploaded object must be
 # age ciphertext that decrypts with the operator's key, and restores the rows with the README's command: as
 # `chatbot`, no admin, into a database whose extension `admin` made. A wrong CA, a dump that
-# fails half-way or a rejected upload must fail the run, and the first two must upload nothing.
+# fails or a rejected upload must fail the run, and the first two must upload nothing.
 # Build: nix build .#checks.x86_64-linux.scaleway-backup
 { pkgs }:
 let

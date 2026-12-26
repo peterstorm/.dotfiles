@@ -12,7 +12,8 @@ in
     example = "192.168.0.28";
     description = ''
       The one IPv4 the node registers and the API server advertises (--node-ip,
-      --advertise-address), and Cilium's k8sServiceHost. Required: a node with more than one
+      --advertise-address). Cilium's k8sServiceHost must be the same address: scaleway reads it from
+      here, the homelab repeats it in k8s/terraform-homelab/helm-cilium. Required: a node with more than one
       address otherwise lets k3s advertise several, and the `kubernetes` ClusterIP gets a backend
       that can vanish (homelab: machines/homelab/default.nix).
     '';

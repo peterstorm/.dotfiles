@@ -71,9 +71,14 @@ if ! remote true; then
   if as peterstorm test -e /etc/NIXOS; then refuse "$installed"; fi
   refuse "cannot ssh to root@$ip (is the instance up, and is your key in machines/scaleway/authorized_keys.txt?)"
 fi
-if remote test -e /etc/NIXOS && ! remote grep -q '^VARIANT_ID=.*installer' /etc/os-release; then
-  refuse "$installed"
-fi
+# The answer is a word: an ssh that breaks here must not read as "not NixOS".
+os=$(remote 'if ! test -e /etc/NIXOS; then echo other; elif grep -q "^VARIANT_ID=.*installer" /etc/os-release; then echo installer; else echo installed; fi') \
+  || refuse "lost root@$ip while asking what runs on it"
+case $os in
+  other | installer) ;;
+  installed) refuse "$installed" ;;
+  *) refuse "root@$ip did not say what runs on it (answered '$os')" ;;
+esac
 
 # 2. The disk the config will format is the target's only disk.
 declared=$("$nix_bin" eval --raw "$repo#nixosConfigurations.scaleway.config.disko.devices.disk.main.device") \

@@ -12,7 +12,7 @@ out='' url=''
 while [ $# -gt 0 ]; do
   case $1 in
     -o) out=$2; shift ;;
-    -K | -w | -H | -X | --data) shift ;;
+    -K | -w) shift ;;
     -*) ;;
     *) url=$1 ;;
   esac

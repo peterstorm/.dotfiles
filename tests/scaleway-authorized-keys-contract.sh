@@ -10,13 +10,16 @@ SHARED=${SHARED_KEYS:-$ROOT/authorized_keys.txt}
 NODE=${NODE_KEYS:-$ROOT/machines/scaleway/authorized_keys.txt}
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
-blobs() { awk '!/^[[:space:]]*(#|$)/ { print $2 }' "$1"; }
+lines() { grep -vE '^[[:space:]]*(#|$)' "$@"; }
+# The key anywhere on a line: options may stand before it (`restrict,pty ssh-ed25519 AAAA...`).
+opens() { lines | grep -qF "$1"; } # opens KEY: does the list on stdin hold it
+echo 'from="10.0.0.1",restrict ssh-ed25519 AAAAfixture homelab' | opens AAAAfixture || fail "a key behind options is not seen"
 
-[ -n "$(blobs "$NODE")" ] || fail "no keys in $NODE: nobody could log in"
+[ -n "$(lines "$NODE")" ] || fail "no keys in $NODE: nobody could log in"
 for label in homelab desktop; do
   key=$(awk -v l="$label" '$3 == l { print $2 }' "$SHARED")
   [ -n "$key" ] || fail "no key labelled '$label' in $SHARED: this check would pass without checking anything"
-  if blobs "$NODE" | grep -qxF "$key"; then fail "the $label key opens the Scaleway node"; fi
+  if opens "$key" <"$NODE"; then fail "the $label key opens the Scaleway node"; fi
 done
 
 grep -q 'machines/scaleway/authorized_keys.txt' "$ROOT/k8s/terraform-scaleway/server.tf" || fail "server.tf does not use the node's key list"

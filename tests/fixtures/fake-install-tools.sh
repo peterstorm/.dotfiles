@@ -3,6 +3,7 @@
 # it is called through (a symlink). Nothing here touches a network or a disk.
 #   ssh:  FAKE_SSH_DOWN=1 (connection fails), FAKE_NIXOS=node (an installed node: root is refused,
 #         peterstorm answers) | root (NixOS that lets root in) | installer (nixos-anywhere's),
+#         FAKE_OS_ANSWER (replaces what root answers about its system; "lost": the connection breaks),
 #         FAKE_DISKS (lsblk -dnpo NAME,TYPE output; default "/dev/sda disk")
 #   nix:  eval prints FAKE_DECLARED (default /dev/sda); run records its argv in FAKE_RUN, the
 #         --extra-files directory in FAKE_FILES_DIR, and the placed key's mode and content in
@@ -25,7 +26,10 @@ case $(basename "$0") in
     case "$*" in
       true) exit 0 ;;
       "test -e /etc/NIXOS") [ -n "${FAKE_NIXOS:-}" ] ;;
-      "grep -q ^VARIANT_ID=.*installer /etc/os-release") [ "${FAKE_NIXOS:-}" = installer ] ;;
+      *VARIANT_ID*)
+        [ "${FAKE_OS_ANSWER-}" != lost ] || exit 255
+        case ${FAKE_NIXOS:-} in root) os=installed ;; installer) os=installer ;; *) os=other ;; esac
+        printf '%s\n' "${FAKE_OS_ANSWER-$os}" ;;
       lsblk*) printf '%s\n' "${FAKE_DISKS-/dev/sda disk}" ;;
       *) echo "fake ssh: unexpected command: $*" >&2; exit 99 ;;
     esac ;;

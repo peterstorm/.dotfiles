@@ -35,6 +35,7 @@ new_repo() { # new_repo NAME [norule]
   repo=$tmp/$1
   mkdir -p "$repo/scripts"
   cp "$SEAL" "$repo/scripts/seal-scaleway-key.sh"
+  cp -R "$ROOT/scripts/lib" "$repo/scripts/"
   regex='secrets/hosts/.*/.*\.(yaml|json)$'
   [ "${2:-}" = norule ] && regex='nothing-matches$'
   printf 'creation_rules:\n  - path_regex: %s\n    key_groups:\n    - age:\n      - %s\n' "$regex" "$pub" >"$repo/.sops.yaml"

@@ -77,6 +77,10 @@ pg_restore --exit-on-error --no-owner --no-acl --no-comments \
 `--no-comments`, because `chatbot` may not comment on an extension that `admin` created. `chatbot.dump` is
 everyone's data in plaintext: keep it out of this public repository's checkout, and delete it afterwards.
 
+Then move to the new database. Two places name it: the chatbot's `DATABASE_URL`, and `PGDATABASE` in
+`machines/scaleway/backup.nix`. Change both (their contract tests name it too), seal again and rebuild the
+node. Forget the second and the nightly job goes on dumping the old database, and reports success.
+
 `tests/scaleway-backup-check.nix` (`nix build .#checks.x86_64-linux.scaleway-backup`) runs the dump
 against a real PostgreSQL and S3 server and restores it.
 
@@ -199,6 +203,10 @@ nixos-rebuild switch --flake .#scaleway \
 
 Cilium and Argo CD versions are in `machines/scaleway/k3s.nix` (chart version + hash), kept in step
 with the homelab's `k8s/terraform-homelab/helm-cilium` and `argocd`. Apps change through git.
+
+The database's address and CA are sealed for the nightly dump. After a change to either, run
+`scripts/seal-scaleway-backup.sh` again, commit, and rebuild the
+node.
 
 The root volume has `delete_on_termination = false`: destroying the server keeps the disk, so
 Redis's volume survives a mistaken `terraform destroy`; delete the volume by hand when you mean it.
