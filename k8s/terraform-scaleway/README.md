@@ -212,7 +212,7 @@ Run the backup once and see the object arrive: `sudo systemctl start pg-offsite-
 Argo CD's UI, without an ingress:
 
 ```zsh
-ssh -L 8080:localhost:8080 peterstorm@<ip> kubectl -n argocd port-forward svc/argocd-server 8080:80
+ssh -L 8080:localhost:8080 peterstorm@<ip> kubectl -n argocd port-forward svc/argo-cd-argocd-server 8080:80
 # http://localhost:8080, user admin:
 ssh peterstorm@<ip> kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
 ```
@@ -243,6 +243,15 @@ curl -i https://<hostname>/health                        # 200
 ```
 
 Then the runbook's "Verify". A later release is a new digest, and its own checklist is that runbook.
+
+**What it may connect to** is in `k8s/argocd-scaleway/chatbot/networkpolicy.yaml`: the database, Redis, and the
+public internet on ports 80 and 443. A customer's calendar or Azure endpoint on another port does not work, and
+neither does a new service in the cluster, until a rule there allows it. The log then says that the connection
+timed out. `tests/scaleway-chatbot-egress-contract.sh` holds the rules to the workloads they are for.
+
+**Try a change before it goes to `main`** with `tests/scaleway-trial/run.sh`: this node in a local VM, with the
+real image and stand-ins for the database, Let's Encrypt and GitHub. Its header lists the steps: from nothing to
+a page over HTTPS, what each pod can reach, a rollout without a failed request, and a reboot.
 
 What a failure looks like, each tried in a local VM of this node on 2026-12-25:
 

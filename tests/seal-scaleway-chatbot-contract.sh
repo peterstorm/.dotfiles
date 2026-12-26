@@ -123,6 +123,9 @@ done
 object Deployment chatbot | jq -e '.spec.strategy.rollingUpdate == {maxSurge: 1, maxUnavailable: 0}
   and (.spec.template.spec.containers[0].readinessProbe.httpGet | .path == "/health" and .httpHeaders == [{name: "X-Forwarded-Proto", value: "https"}])' >/dev/null \
   || fail "the old server must stay until the new one answers /health over what looks like HTTPS"
+# The ingress has to hear that the pod is going before it goes, and the drain (28 seconds) still has to fit.
+object Deployment chatbot | jq -e '.spec.template.spec | .containers[0].lifecycle.preStop.sleep.seconds as $pause
+  | $pause >= 5 and .terminationGracePeriodSeconds >= $pause + 28 + 5' >/dev/null || fail "the server must pause before it stops, and have time to drain after that"
 # A Job cannot be changed, so each sync needs a new one.
 object Job chatbot-migrate | jq -e '.metadata.annotations | .["argocd.argoproj.io/hook"] == "Sync" and .["argocd.argoproj.io/hook-delete-policy"] == "BeforeHookCreation"' >/dev/null \
   || fail "the migrations must be a new Job in each sync"
@@ -138,9 +141,9 @@ yq -o json -I0 . "$tmp/first.yaml" | jq -se '(map({key: .kind, value: .}) | from
 # The node must be able to decrypt the file: the repository's own rule for this path.
 yq -o json . "$ROOT/.sops.yaml" | jq -e --arg f "$APP/secrets.enc.yaml" --arg node "$(sed -n 's/^ *- &scaleway \(age1[0-9a-z]*\).*/\1/p' "$ROOT/.sops.yaml")" \
   'first(.creation_rules[] | select(.path_regex as $r | $f | test($r))) | [.. | strings] | index($node) and ($node | length > 0)' >/dev/null || fail ".sops.yaml does not seal $APP to the node"
-# Settings and secrets, then the migrations, then the rest; nothing may come later (kustomization.yaml).
+# Settings, secrets and network policies, then the migrations, then the rest; nothing may come later (kustomization.yaml).
 waves=$(yq -o json -I0 . "$tmp/first.yaml" | jq -r '"\(.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0") \(.kind)"' | sort -u)
-[ "$waves" = "$(printf '%s\n' '-1 Job' '-2 ConfigMap' '-2 Secret' '0 Deployment' '0 Ingress' '0 Issuer' '0 Service' | sort)" ] || fail "the order of a sync:"$'\n'"$waves"
+[ "$waves" = "$(printf '%s\n' '-1 Job' '-2 ConfigMap' '-2 NetworkPolicy' '-2 Secret' '0 Deployment' '0 Ingress' '0 Issuer' '0 Service' | sort)" ] || fail "the order of a sync:"$'\n'"$waves"
 # The old server needs its settings until the new one is up.
 yq -o json -I0 . "$tmp/first.yaml" | jq -se '[.[] | select(.metadata.name | test("^chatbot-(env|settings|database-ca)-"))
   | .metadata.annotations["argocd.argoproj.io/sync-options"] == "Prune=false"] | length == 3 and all' >/dev/null || fail "hashed settings and secrets must not be pruned"
@@ -164,6 +167,7 @@ seal "$good" FAKE_RESEND_BODY=invalid;          kept 1 "a Resend key that is ref
 seal "$good" FAKE_RESEND=000 FAKE_RESEND_BODY=; kept 1 "Resend never answered"
 seal "$good" FAKE_GHCR=403;                     kept 1 "a token that cannot pull"
 seal "$good" FAKE_TF_DOWN=1;                    kept 1 "no terraform state"
+seal "$good" FAKE_DB_PORT=5433;                 kept 1 "a database port that the network policy does not allow"
 seal "$good" FAKE_CA=nonsense;                  kept 1 "a CA that is not PEM"
 seal "$good" FAKE_RESEND=200;                   sealed_ok "a Resend key with full access"
 copy=$(cat "$sealed")

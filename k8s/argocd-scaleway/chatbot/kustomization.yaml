@@ -3,7 +3,7 @@
 # beside this one.
 #
 # One sync goes in waves, and Argo CD stops at the first that fails:
-#   -2  settings and secrets
+#   -2  settings, secrets, and what the pods may connect to (networkpolicy.yaml)
 #   -1  the migrations (migrate-job.yaml)
 #    0  the server and everything else; the old pod leaves only when the new one is ready
 # Nothing comes after the server: a later wave would wait for it, and while a sync waits for a server that
@@ -18,6 +18,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
+  - networkpolicy.yaml
   - migrate-job.yaml
   - deployment.yaml
   - service.yaml
