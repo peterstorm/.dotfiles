@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createAgentSession, getAgentDir, ModelRuntime, parseFrontmatter, SessionManager } from "@earendil-works/pi-coding-agent";
 import { loadModelRoutingPolicy } from "./extensions/model-routing/config";
-import { NO_BACKEND_OBSERVATION, parseModelReference, resolveModelRoute, servedProviders, type ServedModels } from "./extensions/model-routing/policy";
+import { cliRefusalsBy, NO_BACKEND_OBSERVATION, parseModelReference, resolveModelRoute, servedProviders, type ServedModels } from "./extensions/model-routing/policy";
 import { catalogDefects, LOCAL_CATALOG } from "./extensions/primary-switch/local-catalog";
 import { PRIMARY_PROVIDER } from "./extensions/primary-switch/switch";
 import { discoverAgents, resolvePackageAgentDirs } from "./extensions/subagent/agents";
@@ -145,7 +145,7 @@ const routeTo = (
   cliRefusal: string | null = null,
 ) => resolveModelRoute(
   loadedRouting.value.policy,
-  { ...reviewer, agent, parent, declared: declaredCloud, cliRefusal, backends: { ...NO_BACKEND_OBSERVATION, logins }, ...(served ? { served } : {}) },
+  { ...reviewer, agent, parent, declared: declaredCloud, cliRefusals: cliRefusalsBy(() => cliRefusal), backends: { ...NO_BACKEND_OBSERVATION, logins }, ...(served ? { served } : {}) },
   loadedRouting.value.digest,
 );
 const expectRoute = (
