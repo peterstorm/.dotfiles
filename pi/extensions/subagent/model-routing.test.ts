@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { NO_BACKEND_OBSERVATION, parseModelReference, parseModelRoutingPolicy } from "../model-routing/policy";
+import { parseModelReference } from "../model-routing/model-reference";
+import { NO_BACKEND_OBSERVATION, parseModelRoutingPolicy } from "../model-routing/policy";
+import { NO_SESSION_BACKENDS, parseSessionBackends } from "../model-routing/session-backends";
 import type { ServedModelSource } from "../model-routing/served";
 import { bindingArguments, buildRoutingSnapshot, parentBinding, resolveSubagentRoute } from "./model-routing";
 
@@ -18,6 +20,8 @@ function policy() {
 	if (!parsed.ok) throw new Error(parsed.error.join("\n"));
 	return parsed.value;
 }
+
+const NO_CHOICE = { session: NO_SESSION_BACKENDS, asked: [] };
 
 const loomAgent = {
 	name: "code-reviewer",
@@ -184,7 +188,7 @@ describe("subagent model routing adapter", () => {
 		});
 		if (!servedPolicy.ok) throw new Error(servedPolicy.error.join("\n"));
 
-		const snapshot = await buildRoutingSnapshot({ policy: servedPolicy.value, digest: "d" }, undefined, source);
+		const snapshot = await buildRoutingSnapshot({ policy: servedPolicy.value, digest: "d" }, undefined, source, NO_CHOICE, () => NO_BACKEND_OBSERVATION);
 		const batch = ["code-reviewer", "planner", "worker"].map((name) =>
 			resolveSubagentRoute(snapshot, { name, model: undefined, modelProfile: undefined }));
 		expect(probes).toBe(1);
@@ -194,12 +198,12 @@ describe("subagent model routing adapter", () => {
 			"desktop-vllm/glm-5.3-flash-hyperflare-tp2-v17",
 		]);
 
-		const plain = await buildRoutingSnapshot({ policy: policy(), digest: "d" }, undefined, source);
+		const plain = await buildRoutingSnapshot({ policy: policy(), digest: "d" }, undefined, source, NO_CHOICE, () => NO_BACKEND_OBSERVATION);
 		expect(probes).toBe(1);
 		expect(plain.served).toBeUndefined();
 	});
 
-	it("observes logins only for a policy with a firstAvailable list, and only those it needs", async () => {
+	it("checks the logins of what the rules, the user and a task name, and no others", async () => {
 		const source: ServedModelSource = {
 			baseUrl: () => "http://desktop:8000/v1",
 			apiKey: async () => "key",
@@ -212,8 +216,8 @@ describe("subagent model routing adapter", () => {
 			return NO_BACKEND_OBSERVATION;
 		};
 		const parent = parentBinding({ provider: "openai-codex", id: "gpt" }, "high");
-		const plain = await buildRoutingSnapshot({ policy: policy(), digest: "d" }, parent, source, observe);
-		expect([asked, plain.backends]).toEqual([[], undefined]);
+		const plain = await buildRoutingSnapshot({ policy: policy(), digest: "d" }, parent, source, NO_CHOICE, observe);
+		expect([asked.splice(0), plain.served]).toEqual([[["openai-codex"]], undefined]);
 
 		const listed = parseModelRoutingPolicy({
 			schemaVersion: 1,
@@ -223,8 +227,11 @@ describe("subagent model routing adapter", () => {
 			rules: [{ id: "all", when: {}, use: { kind: "named", target: "list" } }],
 		});
 		if (!listed.ok) throw new Error(listed.error.join("\n"));
-		const snapshot = await buildRoutingSnapshot({ policy: listed.value, digest: "d" }, parent, source, observe);
-		expect(asked).toEqual([["openai-codex"]]);
+		const model = parseModelReference("xai/grok");
+		if (!model.ok) throw new Error(model.error);
+		const session = parseSessionBackends('{"off":[],"everything":null,"work":{"review":{"only":true,"backends":[{"model":"github-copilot/gpt","thinkingLevel":"high"}]}},"agents":{}}');
+		const snapshot = await buildRoutingSnapshot({ policy: listed.value, digest: "d" }, parent, source, { session, asked: [{ kind: "model", model: model.value, thinkingLevel: "high" }] }, observe);
+		expect(asked).toEqual([["github-copilot", "openai-codex", "xai"]]);
 		expect(Object.keys(snapshot.served ?? {})).toEqual(["desktop-vllm"]);
 	});
 

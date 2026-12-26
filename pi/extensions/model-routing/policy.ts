@@ -1,26 +1,28 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import {
+	canonicalModel,
+	isThinkingLevel,
+	parseModelReference,
+	type ModelBinding,
+	type ModelReference,
+} from "./model-reference.js";
+import {
+	chosenBackends,
+	chosenName,
+	layeredEntries,
+	NO_SESSION_BACKENDS,
+	picksFor,
+	type ChosenBackend,
+	type SessionBackends,
+	type WorkKind,
+} from "./session-backends.js";
 
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const MODEL_PATTERN = /^[^/\s]+\/(?:\*|[^\s*]+)$/;
-const MODEL_REFERENCE = /^[^/\s]+\/[^\s*]+$/;
 const PROVIDER = /^[^/\s*]+$/;
 
 export type Result<T, E> =
 	| Readonly<{ ok: true; value: T }>
 	| Readonly<{ ok: false; error: E }>;
-
-const MODEL_REFERENCE_BRAND: unique symbol = Symbol("ModelReference");
-
-export type ModelReference = Readonly<{
-	provider: string;
-	id: string;
-	readonly [MODEL_REFERENCE_BRAND]: true;
-}>;
-
-export type ModelBinding = Readonly<{
-	model: ModelReference;
-	thinkingLevel?: ModelThinkingLevel;
-}>;
 
 /** A fixed model: always this provider/id. */
 export type ExactTarget = Readonly<{
@@ -48,6 +50,12 @@ export const PARENT_ENTRY = "parent";
 /** One backend of a `firstAvailable` list: the name the policy gives it, and what it stands for. */
 export type BackendEntry = Readonly<{ name: string; use: Readonly<{ kind: "parent" }> | SingleTarget }>;
 
+/**
+ * A backend a launch may try: one the policy writes, or one the user chose for this session.
+ * `unlisted` is a chosen name the policy gives no backend; it is kept to be refused by name, not dropped.
+ */
+export type TriedEntry = BackendEntry | Readonly<{ name: string; use: Readonly<{ kind: "unlisted" }> }>;
+
 /** Backends to try in order: the first one that is available takes the launch. */
 export type FirstAvailableTarget = Readonly<{
 	kind: "first-available";
@@ -58,9 +66,6 @@ export type PolicyTarget = SingleTarget | FirstAvailableTarget;
 
 /** Why a provider is being skipped, and the instant (epoch milliseconds) it is tried again. */
 export type BackendOutage = Readonly<{ reason: string; until: number }>;
-
-/** The operator's choice for this session, by entry name: the one to try first, and the ones to leave out. */
-export type SessionBackends = Readonly<{ first: string | null; off: readonly string[] }>;
 
 /**
  * What the shell observed about backends (backends.ts). A provider missing from
@@ -74,8 +79,6 @@ export type BackendObservation = Readonly<{
 	/** Providers that already failed the task being routed, and how: the launcher's own record of one task, which nothing observes. */
 	failed?: Readonly<Record<string, string>>;
 }>;
-
-export const NO_SESSION_BACKENDS: SessionBackends = Object.freeze({ first: null, off: Object.freeze([]) });
 
 /** Nothing observed: no login proven, no outage known, no session choice. */
 export const NO_BACKEND_OBSERVATION: BackendObservation = Object.freeze({
@@ -94,7 +97,7 @@ export type BackendChoice = Readonly<{ entry: string; skipped: readonly SkippedB
  * Programs that do a whole task themselves instead of serving a model to Pi. Loom runs them, and names
  * the same two (its `core/cli-backend.ts`). As a provider in a target, each means that program.
  */
-const CLI_BACKENDS = ["agy", "claude"] as const;
+export const CLI_BACKENDS = ["agy", "claude"] as const;
 export type CliBackend = (typeof CLI_BACKENDS)[number];
 
 export const isCliBackend = (provider: string): provider is CliBackend => CLI_BACKENDS.some((backend) => backend === provider);
@@ -135,9 +138,13 @@ export type RoutingRequest = Readonly<{
 	workload: string;
 	profile?: string;
 	agent?: string;
-	/** What the shell probed for each provider in servedProviders(policy, parent). */
+	/** The kind of work the agent does, which the user may have chosen backends for. Absent is none of the kinds. */
+	work?: WorkKind;
+	/** The backend this one task was asked to run on. It goes first, within what the user's choice allows. */
+	asked?: ChosenBackend;
+	/** What the shell probed for each served provider of providersToObserve(policy, parent, session). */
 	served?: ServedModels;
-	/** What the shell observed for `firstAvailable` lists. Absent is nothing observed: no login is proven. */
+	/** What the shell observed about backends, with the user's choice. Absent is nothing observed: no login is proven. */
 	backends?: BackendObservation;
 	/** Why each CLI backend cannot do this work, null where it can. Absent is no Loom to run them. */
 	cliRefusals?: CliRefusals;
@@ -173,47 +180,15 @@ export type RoutingError =
 	| Readonly<{ kind: "served-model-unknown"; ruleId: string; provider: string; reason: string }>
 	/** The rule names one CLI backend, and that program cannot do this work. */
 	| Readonly<{ kind: "backend-unfit"; ruleId: string; provider: string; reason: string }>
-	| Readonly<{ kind: "no-backend-available"; ruleId: string; target: string; skipped: readonly SkippedBackend[] }>;
+	| Readonly<{ kind: "no-backend-available"; origin: ListOrigin; skipped: readonly SkippedBackend[] }>
+	/** The task was asked to run on a backend the user's choice leaves out. */
+	| Readonly<{ kind: "backend-not-allowed"; backend: string; allowed: readonly string[] }>;
+
+/** Who named the list a launch tries: the policy's rule, or the user's choice for this session. */
+type ListOrigin = "policy" | "session";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
-
-const isThinkingLevel = (value: unknown): value is ModelThinkingLevel =>
-	typeof value === "string" && (THINKING_LEVELS as readonly string[]).includes(value);
-
-export const canonicalModel = ({ provider, id }: ModelReference): string => `${provider}/${id}`;
-
-export function formatModelBinding(binding: ModelBinding): string {
-	const model = canonicalModel(binding.model);
-	return binding.thinkingLevel ? `${model}:${binding.thinkingLevel}` : model;
-}
-
-export function parseModelReference(raw: string): Result<ModelReference, string> {
-	if (!MODEL_REFERENCE.test(raw)) return { ok: false, error: `invalid model reference ${JSON.stringify(raw)}` };
-	const separator = raw.indexOf("/");
-	return {
-		ok: true,
-		value: Object.freeze({
-			provider: raw.slice(0, separator),
-			id: raw.slice(separator + 1),
-			[MODEL_REFERENCE_BRAND]: true as const,
-		}),
-	};
-}
-
-export function parseModelBinding(raw: string): Result<ModelBinding, string> {
-	const match = raw.match(/^([^/\s]+)\/((?!\*)[^\s:]+)(?::(off|minimal|low|medium|high|xhigh|max))?$/);
-	if (!match) return { ok: false, error: `invalid model binding ${JSON.stringify(raw)}` };
-	const model = parseModelReference(`${match[1]}/${match[2]}`);
-	if (!model.ok) return model;
-	return {
-		ok: true,
-		value: Object.freeze({
-			model: model.value,
-			...(match[3] ? { thinkingLevel: match[3] as ModelThinkingLevel } : {}),
-		}),
-	};
-}
 
 function matchesModel(pattern: string, model: ModelReference): boolean {
 	return pattern.endsWith("/*")
@@ -569,52 +544,96 @@ function targetBinding(
 const isServedProvider = (policy: ModelRoutingPolicy, provider: string): boolean =>
 	Object.values(policy.targets).some((target) => target.kind === "served" && target.provider === provider);
 
-/** The provider an entry launches on; undefined for `parent` without a parent model. */
-const entryProvider = ({ use }: BackendEntry, parent: ModelBinding | undefined): string | undefined => {
+/** The provider an entry launches on; undefined for `parent` without a parent model, and for a name that is no backend. */
+const entryProvider = ({ use }: TriedEntry, parent: ModelBinding | undefined): string | undefined => {
+	if (use.kind === "unlisted") return undefined;
 	if (use.kind === "parent") return parent?.model.provider;
 	return use.kind === "served" ? use.provider : use.model.provider;
 };
 
-/** Every entry of the `firstAvailable` lists `rules` use, one per name, in the order written. */
-function listedEntries(policy: ModelRoutingPolicy, rules: readonly RoutingRule[]): readonly BackendEntry[] {
-	const entries = new Map<string, BackendEntry>();
-	for (const { use } of rules) {
-		const target = use.kind === "named" ? policy.targets[use.target] : undefined;
-		if (target?.kind !== "first-available") continue;
-		for (const entry of target.entries) if (!entries.has(entry.name)) entries.set(entry.name, entry);
-	}
-	return Object.freeze([...entries.values()]);
+const PARENT: BackendEntry = Object.freeze({ name: PARENT_ENTRY, use: Object.freeze({ kind: "parent" }) });
+
+/** One entry per name, each where its name comes first. */
+const byName = <Entry extends TriedEntry>(entries: readonly Entry[]): readonly Entry[] =>
+	entries.filter(({ name }, index) => entries.findIndex((entry) => entry.name === name) === index);
+
+/** What a chosen backend stands for under this policy. */
+function chosenEntry(policy: ModelRoutingPolicy, backend: ChosenBackend): TriedEntry {
+	const name = chosenName(backend);
+	if (backend.kind === "model") return Object.freeze({ name, use: Object.freeze({ kind: "exact", model: backend.model, thinkingLevel: backend.thinkingLevel }) });
+	if (name === PARENT_ENTRY) return PARENT;
+	const target = ownEntry(policy.targets, name);
+	return target === undefined || target.kind === "first-available"
+		? Object.freeze({ name, use: Object.freeze({ kind: "unlisted" }) })
+		: Object.freeze({ name, use: target });
 }
 
-export const backendEntries = (policy: ModelRoutingPolicy): readonly BackendEntry[] => listedEntries(policy, policy.rules);
+/** The entries of the list a rule names, or none when it names no list. */
+function listOf({ use }: RoutingRule, policy: ModelRoutingPolicy): readonly BackendEntry[] {
+	const target = use.kind === "named" ? policy.targets[use.target] : undefined;
+	return target?.kind === "first-available" ? target.entries : [];
+}
 
-/** The entries a session on `parent` can use: only rules that match that parent decide its subagents. */
-export function sessionBackendEntries(policy: ModelRoutingPolicy, parent: ModelBinding | undefined): readonly BackendEntry[] {
+/** What a rule routes to by itself: its list, or its one route. None for one that keeps the declared model. */
+function routeEntries(rule: RoutingRule, policy: ModelRoutingPolicy): readonly BackendEntry[] {
+	const { use } = rule;
+	if (use.kind === "declared") return [];
+	if (use.kind === "parent") return [PARENT];
+	const target = policy.targets[use.target];
+	return target.kind === "first-available" ? listOf(rule, policy) : [Object.freeze({ name: use.target, use: target })];
+}
+
+/** The entries of every list that a rule for this parent names. */
+function parentEntries(policy: ModelRoutingPolicy, parent: ModelBinding | undefined): readonly BackendEntry[] {
 	const classified = parent ? classifyModel(policy, parent.model) : undefined;
 	const parentClass = classified?.ok ? classified.value : undefined;
-	return listedEntries(policy, policy.rules.filter((rule) => ruleMatchesParent(rule, parent, parentClass)));
+	return byName(policy.rules.filter((rule) => ruleMatchesParent(rule, parent, parentClass)).flatMap((rule) => listOf(rule, policy)));
 }
 
-/** Providers whose served model some rule depends on: the shell probes exactly these. */
-export function servedProviders(policy: ModelRoutingPolicy, parent?: ModelBinding): readonly string[] {
-	const providers = new Set<string>();
-	for (const { use } of policy.rules) {
-		const target = use.kind === "named" ? policy.targets[use.target] : undefined;
-		if (target?.kind === "served") providers.add(target.provider);
-	}
-	for (const entry of backendEntries(policy)) {
-		const provider = entryProvider(entry, parent);
-		if (provider !== undefined && isServedProvider(policy, provider)) providers.add(provider);
-	}
-	return Object.freeze([...providers].sort());
+/**
+ * The entries a rule gives a child once the user has chosen something for it. A list is as written.
+ * A rule with one route has that route first and then what this parent's lists hold, so that a
+ * choice always has something below it.
+ */
+function ruledEntries(rule: RoutingRule, policy: ModelRoutingPolicy, parent: ModelBinding): readonly BackendEntry[] {
+	const own = routeEntries(rule, policy);
+	const isList = listOf(rule, policy).length > 0;
+	return isList || own.length === 0 ? own : byName([...own, ...parentEntries(policy, parent)]);
 }
 
-/** Providers some `firstAvailable` list needs a saved login for: the shell checks exactly these. */
-export function loginProviders(policy: ModelRoutingPolicy, parent?: ModelBinding): readonly string[] {
-	const providers = backendEntries(policy)
-		.map((entry) => entryProvider(entry, parent))
-		.filter((provider): provider is string => provider !== undefined && !isServedProvider(policy, provider));
-	return Object.freeze([...new Set(providers)].sort());
+/**
+ * Every backend a session on `parent` could use, one per name: first what its lists hold, then the
+ * parent, the policy's other targets, and what the user chose.
+ */
+export function backendEntries(
+	policy: ModelRoutingPolicy,
+	parent: ModelBinding | undefined,
+	session: SessionBackends,
+): readonly TriedEntry[] {
+	const targets = Object.entries(policy.targets).flatMap(([name, target]): BackendEntry[] =>
+		(target.kind === "first-available" || name === PARENT_ENTRY ? [] : [{ name, use: target }]));
+	const chosen = chosenBackends(session).map((backend) => chosenEntry(policy, backend));
+	return byName<TriedEntry>([...parentEntries(policy, parent), PARENT, ...targets, ...chosen]);
+}
+
+/**
+ * The providers whose state a launch may need, split by how it is observed: a live listing, or a
+ * saved login. They are those the rules route to, the parent's, and those of every backend the user
+ * chose or that is `asked` about: a target that nothing uses costs no probe.
+ */
+export function providersToObserve(
+	policy: ModelRoutingPolicy,
+	parent: ModelBinding | undefined,
+	session: SessionBackends = NO_SESSION_BACKENDS,
+	asked: readonly ChosenBackend[] = [],
+): Readonly<{ served: readonly string[]; logins: readonly string[] }> {
+	const chosen = [...chosenBackends(session), ...asked].map((backend) => chosenEntry(policy, backend));
+	const providers = [PARENT, ...policy.rules.flatMap((rule) => routeEntries(rule, policy)), ...chosen].flatMap((entry) => entryProvider(entry, parent) ?? []);
+	const sorted = (names: readonly string[]): readonly string[] => Object.freeze([...new Set(names)].sort());
+	return Object.freeze({
+		served: sorted(providers.filter((provider) => isServedProvider(policy, provider))),
+		logins: sorted(providers.filter((provider) => !isServedProvider(policy, provider))),
+	});
 }
 
 const ownEntry = <T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined =>
@@ -674,12 +693,13 @@ export type BackendStatus = Readonly<{ entry: string }> &
 
 export function backendStatus(
 	policy: ModelRoutingPolicy,
-	entry: BackendEntry,
+	entry: TriedEntry,
 	request: Pick<RoutingRequest, "parent" | "served" | "backends" | "cliRefusals">,
 ): BackendStatus {
 	const backends = request.backends ?? NO_BACKEND_OBSERVATION;
 	const unavailable = (why: Unavailable): BackendStatus => Object.freeze({ entry: entry.name, kind: "unavailable", ...why });
 	if (backends.session.off.includes(entry.name)) return unavailable({ cause: "switched-off", reason: "switched off for this session" });
+	if (entry.use.kind === "unlisted") return unavailable(notSetUp("model-routing.json names no such backend"));
 	let binding: ModelBinding;
 	if (entry.use.kind === "parent") {
 		if (!request.parent) return unavailable(down("this session has no model"));
@@ -693,34 +713,79 @@ export function backendStatus(
 	return why === undefined ? Object.freeze({ entry: entry.name, kind: "available", binding }) : unavailable(why);
 }
 
-/**
- * The first available backend of a list, or every reason there is none. The session's preferred
- * entry is tried first and its switched-off entries never; the rest keep the order written.
- */
-function firstAvailable(
-	policy: ModelRoutingPolicy,
-	name: string,
-	entries: readonly BackendEntry[],
-	request: RoutingRequest,
-	ruleId: string,
-): Result<Readonly<{ binding: ModelBinding; backend: BackendChoice }>, RoutingError> {
-	const first = request.backends?.session.first ?? null;
-	const ordered = [...entries.filter((entry) => entry.name === first), ...entries.filter((entry) => entry.name !== first)];
-	const skipped: SkippedBackend[] = [];
-	for (const entry of ordered) {
-		const status = backendStatus(policy, entry, request);
-		if (status.kind === "available") {
-			const backend = Object.freeze({ entry: entry.name, skipped: Object.freeze(skipped) });
-			return { ok: true, value: Object.freeze({ binding: status.binding, backend }) };
-		}
-		skipped.push(Object.freeze({ entry: entry.name, reason: status.reason }));
-	}
-	return { ok: false, error: { kind: "no-backend-available", ruleId, target: name, skipped: Object.freeze(skipped) } };
-}
-
 const assertNever = (value: never): never => {
 	throw new Error(`unreachable: ${JSON.stringify(value)}`);
 };
+
+/** The first available backend of a list, or every reason there is none. An entry the user switched off is never used. */
+function firstAvailable(
+	policy: ModelRoutingPolicy,
+	entries: readonly TriedEntry[],
+	request: RoutingRequest,
+	origin: ListOrigin,
+): Result<Readonly<{ effective: ModelBinding; backend: BackendChoice }>, RoutingError> {
+	const skipped: SkippedBackend[] = [];
+	for (const entry of entries) {
+		const status = backendStatus(policy, entry, request);
+		if (status.kind === "available") {
+			const backend = Object.freeze({ entry: entry.name, skipped: Object.freeze(skipped) });
+			return { ok: true, value: Object.freeze({ effective: status.binding, backend }) };
+		}
+		skipped.push(Object.freeze({ entry: entry.name, reason: status.reason }));
+	}
+	return { ok: false, error: { kind: "no-backend-available", origin, skipped: Object.freeze(skipped) } };
+}
+
+/**
+ * The entries a launch tries because of what the user chose, or undefined when no choice bears on
+ * it and the rule's own route stands. A task's own request goes before all of them, and is refused
+ * where an `only` or a switched-off backend leaves it out.
+ */
+function chosenRoute(
+	policy: ModelRoutingPolicy,
+	rule: RoutingRule | undefined,
+	request: RoutingRequest,
+): Result<readonly TriedEntry[], RoutingError> | undefined {
+	const { parent, backends = NO_BACKEND_OBSERVATION } = request;
+	if (parent === undefined) return undefined;
+	const { session } = backends;
+	const picks = picksFor(session, request);
+	const ruled = rule === undefined ? [] : ruledEntries(rule, policy, parent);
+	const bears = picks.length > 0 || request.asked !== undefined || (session.off.length > 0 && ruled.length > 0);
+	if (!bears) return undefined;
+	const entries = layeredEntries<TriedEntry>(picks, ruled, (backend) => chosenEntry(policy, backend));
+	if (request.asked === undefined) return { ok: true, value: entries };
+	const asked = chosenEntry(policy, request.asked);
+	const others = entries.filter(({ name }) => name !== asked.name);
+	const isLeftOut = session.off.includes(asked.name) || (picks.some(({ only }) => only) && others.length === entries.length);
+	if (!isLeftOut) return { ok: true, value: [asked, ...others] };
+	const allowed = Object.freeze(entries.map(({ name }) => name).filter((name) => !session.off.includes(name)));
+	return { ok: false, error: { kind: "backend-not-allowed", backend: asked.name, allowed } };
+}
+
+/** The rule that decides a launch: the uniquely most specific one that matches it. */
+function decidingRule(
+	policy: ModelRoutingPolicy,
+	request: RoutingRequest,
+	parentClass: string | undefined,
+): Result<RoutingRule | undefined, RoutingError> {
+	const matching = policy.rules.filter((rule) => ruleMatches(rule, request, parentClass));
+	const maxSpecificity = matching.reduce((max, rule) => Math.max(max, rule.specificity), -1);
+	const winners = matching.filter((rule) => rule.specificity === maxSpecificity);
+	return winners.length > 1
+		? { ok: false, error: { kind: "ambiguous-rule", ruleIds: Object.freeze(winners.map((rule) => rule.id)) } }
+		: { ok: true, value: winners[0] };
+}
+
+/** The names a launch tries, in order, whether or not each can be used; none when it keeps the model its definition declares. */
+export function triedBackends(policy: ModelRoutingPolicy, request: RoutingRequest): readonly string[] {
+	const classification = request.parent ? classifyModel(policy, request.parent.model) : undefined;
+	const deciding = decidingRule(policy, request, classification?.ok ? classification.value : undefined);
+	const rule = deciding.ok ? deciding.value : undefined;
+	const chosen = chosenRoute(policy, rule, request);
+	if (chosen !== undefined) return chosen.ok ? chosen.value.map(({ name }) => name) : [];
+	return rule === undefined ? [] : routeEntries(rule, policy).map(({ name }) => name);
+}
 
 export function resolveModelRoute(
 	policy: ModelRoutingPolicy,
@@ -730,14 +795,20 @@ export function resolveModelRoute(
 	const classification = request.parent ? classifyModel(policy, request.parent.model) : undefined;
 	if (classification && !classification.ok) return classification;
 	const parentClass = classification?.value;
-	const matching = policy.rules.filter((rule) => ruleMatches(rule, request, parentClass));
-	const maxSpecificity = matching.reduce((max, rule) => Math.max(max, rule.specificity), -1);
-	const winners = matching.filter((rule) => rule.specificity === maxSpecificity);
-	if (winners.length > 1) {
-		return { ok: false, error: { kind: "ambiguous-rule", ruleIds: Object.freeze(winners.map((rule) => rule.id)) } };
-	}
+	const deciding = decidingRule(policy, request, parentClass);
+	if (!deciding.ok) return deciding;
+	const winner = deciding.value;
+	const override = (route: Readonly<{ effective: ModelBinding; backend?: BackendChoice }>): Result<RoutingDecision, RoutingError> => ({
+		ok: true,
+		value: Object.freeze({ kind: "override", declared: request.declared, ...route, parentClass, ruleId: winner?.id, policyDigest }),
+	});
 
-	const winner = winners[0];
+	const chosen = chosenRoute(policy, winner, request);
+	if (chosen !== undefined) {
+		if (!chosen.ok) return chosen;
+		const route = firstAvailable(policy, chosen.value, request, "session");
+		return route.ok ? override(route.value) : route;
+	}
 	if (!winner || winner.use.kind === "declared") {
 		return {
 			ok: true,
@@ -751,40 +822,19 @@ export function resolveModelRoute(
 			}),
 		};
 	}
-
-	let effective: ModelBinding;
-	let backend: BackendChoice | undefined;
 	if (winner.use.kind === "parent") {
-		if (!request.parent) return { ok: false, error: { kind: "parent-unavailable", ruleId: winner.id } };
-		effective = request.parent;
-	} else {
-		const target = policy.targets[winner.use.target];
-		if (target.kind === "first-available") {
-			const chosen = firstAvailable(policy, winner.use.target, target.entries, request, winner.id);
-			if (!chosen.ok) return chosen;
-			effective = chosen.value.binding;
-			backend = chosen.value.backend;
-		} else {
-			const provider = target.kind === "exact" ? target.model.provider : target.provider;
-			const unfit = unfitReason(provider, request);
-			if (unfit !== null) return { ok: false, error: { kind: "backend-unfit", ruleId: winner.id, provider, reason: unfit } };
-			const bound = targetBinding(target, request);
-			if (!bound.ok) return { ok: false, error: { kind: "served-model-unknown", ruleId: winner.id, ...bound.error } };
-			effective = bound.value;
-		}
+		return request.parent ? override({ effective: request.parent }) : { ok: false, error: { kind: "parent-unavailable", ruleId: winner.id } };
 	}
-	return {
-		ok: true,
-		value: Object.freeze({
-			kind: "override",
-			declared: request.declared,
-			effective,
-			...(backend ? { backend } : {}),
-			parentClass,
-			ruleId: winner.id,
-			policyDigest,
-		}),
-	};
+	const target = policy.targets[winner.use.target];
+	if (target.kind === "first-available") {
+		const route = firstAvailable(policy, target.entries, request, "policy");
+		return route.ok ? override(route.value) : route;
+	}
+	const provider = target.kind === "exact" ? target.model.provider : target.provider;
+	const unfit = unfitReason(provider, request);
+	if (unfit !== null) return { ok: false, error: { kind: "backend-unfit", ruleId: winner.id, provider, reason: unfit } };
+	const bound = targetBinding(target, request);
+	return bound.ok ? override({ effective: bound.value }) : { ok: false, error: { kind: "served-model-unknown", ruleId: winner.id, ...bound.error } };
 }
 
 export function routingErrorMessage(error: RoutingError): string {
@@ -800,7 +850,9 @@ export function routingErrorMessage(error: RoutingError): string {
 		case "backend-unfit":
 			return `routing rule ${error.ruleId} routes to ${error.provider}, which cannot do this work: ${error.reason}`;
 		case "no-backend-available":
-			return `no backend is available: ${error.skipped.map(({ entry, reason }) => `${entry}: ${reason}`).join("; ")}`;
+			return `no backend is available${error.origin === "session" ? " among those /backends leaves" : ""}: ${error.skipped.map(({ entry, reason }) => `${entry}: ${reason}`).join("; ")}`;
+		case "backend-not-allowed":
+			return `the user's /backends choice leaves out ${error.backend} for this subagent; it allows ${error.allowed.join(", ") || "none"}. Only the user can change that`;
 		default:
 			return assertNever(error);
 	}

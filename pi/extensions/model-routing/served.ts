@@ -1,4 +1,5 @@
-import { parseModelReference, type ModelReference, type Result, type ServedModels } from "./policy.js";
+import { parseModelReference, type ModelReference } from "./model-reference.js";
+import type { Result, ServedModels } from "./policy.js";
 
 /**
  * What a provider serves right now, for policy targets of the form

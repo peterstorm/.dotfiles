@@ -156,6 +156,8 @@ const run = async (config: DriverConfig): Promise<number> => {
   delete childEnvironment.PI_SESSION_FILE;
   delete childEnvironment.PI_CODING_AGENT;
   Object.assign(childEnvironment, parsedModelEnvironment.value, {
+    // A preset the operator saved with /backends must not choose this run's backends.
+    PI_BACKENDS_SESSION: "none",
     PI_SKIP_VERSION_CHECK: "1",
     PI_TELEMETRY: "0",
   });

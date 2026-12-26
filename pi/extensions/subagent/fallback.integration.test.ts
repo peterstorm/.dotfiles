@@ -10,10 +10,11 @@ import { join } from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import subagentExtension, { type SubagentDetails } from "./index";
-import { LOOM_SUBAGENT_LAUNCH_CHANNEL } from "./loom-launch-port";
+import { LOOM_EMISSION_DESCRIPTOR_MARKER, LOOM_SUBAGENT_LAUNCH_CHANNEL } from "./loom-launch-port";
 import type { Message } from "@earendil-works/pi-ai";
 import { LOOM_CLI_WORKER_CHANNEL, type CliWorkerPort, type CliWorkerRequest, type CliWorkerResult } from "./loom-cli-port";
 
+const NO_CHOICE = '{"off":[],"everything":null,"work":{},"agents":{}}';
 const LOCAL = "desktop-vllm/glm";
 const PARENT = "openai-codex/gpt";
 const GEMINI = "google/gemini-helium";
@@ -67,8 +68,8 @@ beforeEach(() => {
 	logins = { "openai-codex": true, google: true };
 	server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (serves === null ? new Response("down", { status: 503 }) : Response.json({ data: [{ id: serves }] })) });
 	mkdirSync(join(root, ".pi", "agents"), { recursive: true });
-	writeFileSync(join(root, ".pi", "agents", "fixture.md"), "---\nname: fixture\ndescription: fallback fixture\n---\nDo the task.\n");
-	writeFileSync(join(root, ".pi", "agents", "reader.md"), "---\nname: reader\ndescription: only reads\ntools: read, grep\n---\nRead.\n");
+	writeFileSync(join(root, ".pi", "agents", "fixture.md"), "---\nname: fixture\ndescription: fallback fixture\nwork: implement\n---\nDo the task.\n");
+	writeFileSync(join(root, ".pi", "agents", "reader.md"), "---\nname: reader\ndescription: only reads\nwork: plan\ntools: read, grep\n---\nRead.\n");
 	writePolicy({ gemini: { model: GEMINI, thinkingLevel: "high" } }, ["local", "parent", "gemini"]);
 	const child = join(root, "fake-pi");
 	writeFileSync(child, FAKE_PI);
@@ -77,6 +78,8 @@ beforeEach(() => {
 	process.env.PI_CODING_AGENT_DIR = root;
 	process.env.FAKE_PI_LOG = join(root, "log");
 	delete process.env.PI_BACKENDS_SESSION;
+	// A process keeps the choice it was started with; each test is a process of its own.
+	delete (globalThis as Record<symbol, unknown>)[Symbol.for("dotfiles.pi.backends.given")];
 });
 
 afterEach(async () => {
@@ -90,9 +93,10 @@ afterEach(async () => {
 });
 
 /** A session's host. `refusal` is why Loom's launch port refuses every launch it is asked about; left out, it knows of none. */
-function host(cliWorkers?: CliWorkerPort, refusal?: string) {
+function host(cliWorkers?: CliWorkerPort, refusal?: string, entries: unknown[] = []) {
 	let tool: Tool | undefined;
-	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void>; getArgumentCompletions?: (prefix: string) => readonly { value: string }[] | null }>();
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
 	const notices: string[] = [];
 	let status: string | undefined;
 	subagentExtension({
@@ -106,7 +110,8 @@ function host(cliWorkers?: CliWorkerPort, refusal?: string) {
 		registerTool: (registered: unknown) => { tool = registered as Tool; },
 		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, command),
 		sendMessage: () => {},
-		on: () => {},
+		appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
+		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<void>) => handlers.set(event, handler),
 	} as unknown as ExtensionAPI);
 	if (tool === undefined) throw new Error("the subagent tool was not registered");
 	const registered = tool;
@@ -122,11 +127,12 @@ function host(cliWorkers?: CliWorkerPort, refusal?: string) {
 		thinkingLevel: "high",
 		modelRegistry: {
 			getAll: () => [{ provider: "desktop-vllm", baseUrl: `http://127.0.0.1:${server.port}/v1` }],
+			getAvailable: () => [{ provider: "xai", id: "grok" }, { provider: "openrouter", id: "a/b" }],
 			find: () => ({}),
 			getApiKeyForProvider: async () => "k",
 			getProviderAuthStatus: (provider: string) => (logins[provider] ? { configured: true, source: "stored" } : { configured: false }),
 		},
-		sessionManager: { getSessionId: () => "session" },
+		sessionManager: { getSessionId: () => "session", getBranch: () => entries },
 	};
 	const run = (params: Record<string, unknown>, behavior: Behavior = {}, signal?: AbortSignal) => {
 		process.env.FAKE_PI_BEHAVIOR = JSON.stringify(behavior);
@@ -141,6 +147,15 @@ function host(cliWorkers?: CliWorkerPort, refusal?: string) {
 			return only;
 		},
 		backends: async (args: string) => { await commands.get("backends")?.handler(args, ctx); return notices.at(-1); },
+		/** Opens the screen as a user who takes the items at these places in each menu, then goes back. */
+		screen: async (...places: readonly number[]) => {
+			const left = [...places];
+			await commands.get("backends")?.handler("", { ...ctx, mode: "tui", ui: { ...ctx.ui, custom: async () => left.shift() } });
+			expect(left).toEqual([]);
+		},
+		completions: (prefix: string) => commands.get("backends")?.getArgumentCompletions?.(prefix)?.map(({ value }) => value),
+		start: () => handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, ctx),
+		entries,
 		rendered: (result: unknown, expanded = false) =>
 			registered.renderResult(result, { expanded }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}).render(400).join("\n"),
 		notices,
@@ -487,20 +502,17 @@ describe("a CLI backend on a firstAvailable route", () => {
 		}
 	});
 
-	it("says which subagents get which backend", async () => {
+	it("says which subagents get which backend, by what each is there for", async () => {
 		logins = { "openai-codex": true };
-		const pi = host(loom({}, ["agy"]).port);
-		const [heading, claude, local, ...rest] = (await pi.backends("use claude"))?.split("\n") ?? [];
-		expect(heading).toBe("Subagents that only read and implementers in a worktree of their own use claude; the others use parent.");
-		expect(claude).toBe("● claude  claude/claude-opus-5-6:high  only for subagents that only read and implementers in a worktree of their own");
-		expect(local).toStartWith("✗ local ");
-		expect(rest).toEqual([`● parent  ${PARENT}:high`, "✗ gemini  agy is not installed or not signed in", "Changed for this session; /backends reset undoes it."]);
-		expect(pi.status()).toBe("subagents: claude to read or implement, parent for the rest");
-		await pi.backends("off parent");
-		await pi.backends("off claude");
-		expect(pi.status()).toStartWith("subagents: no backend (local: ");
-		await pi.backends("on claude");
-		expect(pi.status()).toStartWith("subagents: claude to read or implement, no backend for the rest (local: ");
+		const { port } = loom({}, ["agy"]);
+		const pi = host({ ...port, usualRefusal: ({ tools }) => (tools === null ? "it may use every tool" : null) });
+		const lines = (await pi.backends("use claude"))?.split("\n") ?? [];
+		expect(lines).toContain("  implement   claude → local → parent → gemini  now parent");
+		expect(lines).toContain("  plan        claude → local → parent → gemini  now claude");
+		expect(lines).toContain("● claude  claude/claude-opus-5-6:high  for some of: plan");
+		expect(lines).toContain("✗ gemini  agy is not installed or not signed in");
+		// An older Loom does not tell; then each task is still refused by itself.
+		expect(await host(port).backends("status")).toContain("implement   claude → local → parent → gemini  now claude");
 	});
 
 	it("needs Loom in the session, whatever is signed in", async () => {
@@ -519,22 +531,155 @@ describe("/backends", () => {
 		await pi.backends("off local");
 		await pi.one();
 		expect(launched()).toEqual([GEMINI, PARENT]);
-		expect(pi.status()).toBe("subagents: parent (local: switched off for this session)");
+		expect(pi.status()).toBe("subagents: parent (gemini: switched off for this session)");
 		expect(await pi.backends("reset")).not.toContain("reset undoes it");
-		expect(process.env.PI_BACKENDS_SESSION).toBeUndefined();
+		// Written out, not unset: a subagent of this session must not load a preset of its own.
+		expect(process.env.PI_BACKENDS_SESSION).toBe(NO_CHOICE);
 		expect(pi.status()).toBeUndefined();
+	});
+
+	it("gives each kind of work and each agent its own, and refuses where only the named may be used", async () => {
+		const pi = host();
+		await pi.backends("only local");
+		await pi.backends("implement gemini");
+		await pi.backends("reader only parent");
+		expect(pi.status()).toBe("subagents: gemini · plan parent");
+		await pi.one({}, "fixture");
+		await pi.one({}, "reader");
+		expect(launched()).toEqual([GEMINI, PARENT]);
+		const refused = await pi.one({ [PARENT]: QUOTA }, "reader");
+		expect(launched()).toEqual([GEMINI, PARENT, PARENT]);
+		expect(refused.stderr).toContain("no backend is available among those /backends leaves: parent: usage limit reached");
+	});
+
+	it("runs a subagent on any model Pi is signed in to, and falls back from it", async () => {
+		logins = { ...logins, xai: true };
+		const pi = host();
+		await pi.backends("implement xai/grok:low");
+		await pi.one({ "xai/grok": UNREACHABLE });
+		expect(launched()).toEqual(["xai/grok", LOCAL]);
+		expect(await pi.backends("implement openrouter/a/b")).toContain("Loom cannot route");
 	});
 
 	it("reset also forgets recorded outages", async () => {
 		serves = null;
 		const pi = host();
 		await pi.one({ [PARENT]: QUOTA });
-		expect(await pi.backends("")).toMatch(/✗ parent +usage limit reached, back /);
+		expect(await pi.backends("status")).toMatch(/✗ parent +usage limit reached, back /);
 		expect(await pi.backends("reset")).toContain(`● parent  ${PARENT}:high`);
 	});
 
 	it("refuses an unknown name and changes nothing", async () => {
 		expect(await host().backends("use nothing")).toStartWith("No backend 'nothing'.");
 		expect(process.env.PI_BACKENDS_SESSION).toBeUndefined();
+	});
+
+	it("opens a screen that makes the same choices", async () => {
+		const pi = host();
+		// everything → "parent first" → back to the main menu → leave.
+		await pi.screen(0, 0);
+		await pi.one();
+		expect(launched()).toEqual([PARENT]);
+		expect(pi.status()).toBe("subagents: parent");
+	});
+});
+
+describe("the backend one task asks for", () => {
+	it("goes first for that task alone, in every kind of call", async () => {
+		const pi = host();
+		const asks = { agent: "fixture", task: "look", backend: "gemini" }, plain = { agent: "fixture", task: "look", backend: " " };
+		await pi.run(asks);
+		expect(launched().splice(0)).toEqual([GEMINI]);
+		await pi.run({ chain: [plain, asks, plain] });
+		expect(launched().slice(1)).toEqual([LOCAL, GEMINI, LOCAL]);
+		for (const pool of [undefined, true]) {
+			const { details } = await pi.run({ tasks: [plain, asks], chain: [], ...(pool ? { pool } : {}) });
+			expect(details.results.map((each) => each.routing?.backend?.entry)).toEqual(["local", "gemini"]);
+		}
+	});
+
+	it("falls back like any other, and says so", async () => {
+		const result = await host().run({ agent: "fixture", task: "look", backend: "gemini" }, { [GEMINI]: UNREACHABLE });
+		expect(launched()).toEqual([GEMINI, LOCAL]);
+		expect(result.details.results[0]?.routing?.backend?.skipped.map(({ entry }) => entry)).toEqual(["gemini"]);
+	});
+
+	it("cannot leave what the user allows", async () => {
+		const pi = host();
+		await pi.backends("only local");
+		const result = await pi.run({ agent: "fixture", task: "look", backend: "gemini" });
+		expect(result.isError).toBe(true);
+		expect(result.details.results[0]?.stderr).toContain("the user's /backends choice leaves out gemini for this subagent; it allows local.");
+		expect(launched()).toEqual([]);
+	});
+
+	it("is refused before anything starts when it is unknown, or Loom has routed the task", async () => {
+		const pi = host();
+		const text = async (params: Record<string, unknown>) => JSON.stringify((await pi.run(params)).content);
+		expect(await text({ tasks: [{ agent: "fixture", task: "look" }, { agent: "fixture", task: "look", backend: "nothing" }] })).toContain("No backend 'nothing'.");
+		expect(await text({ agent: "fixture", task: `Review.\n${LOOM_EMISSION_DESCRIPTOR_MARKER} loom_emit review v1 request-1 context schema`, backend: "gemini" })).toContain("Loom chose the route");
+		expect(launched()).toEqual([]);
+	});
+});
+
+describe("the choice a session starts with", () => {
+	it("is empty and written out, so that its subagents start with the same", async () => {
+		const pi = host();
+		await pi.start();
+		expect(process.env.PI_BACKENDS_SESSION).toBe(NO_CHOICE);
+		expect([pi.notices, pi.status()]).toEqual([[], undefined]);
+	});
+
+	it("is the default preset, in every new session but one that was given a choice", async () => {
+		const first = host();
+		await first.start();
+		await first.backends("only parent");
+		await first.backends("save default");
+		await first.backends("reset");
+		expect(await first.backends("status")).not.toContain("reset undoes it");
+
+		const next = host();
+		await next.start();
+		await next.one();
+		expect(launched()).toEqual([PARENT]);
+
+		delete (globalThis as Record<symbol, unknown>)[Symbol.for("dotfiles.pi.backends.given")];
+		process.env.PI_BACKENDS_SESSION = NO_CHOICE;
+		const given = host();
+		await given.start();
+		await given.one();
+		expect(launched()).toEqual([PARENT, LOCAL]);
+	});
+
+	it("is the one last made in it when it is resumed", async () => {
+		const pi = host();
+		await pi.start();
+		await pi.backends("only gemini");
+		await host().start();
+		expect(process.env.PI_BACKENDS_SESSION).toBe(NO_CHOICE);
+		const resumed = host(undefined, undefined, pi.entries);
+		await resumed.start();
+		await resumed.one();
+		expect(launched()).toEqual([GEMINI]);
+	});
+
+	it("loads and forgets presets by name", async () => {
+		const pi = host();
+		await pi.backends("only parent");
+		await pi.backends("save night");
+		await pi.backends("reset");
+		expect(await pi.backends("load night")).toStartWith("Subagents use parent.");
+		expect(pi.completions("load ")).toEqual(["load night"]);
+		await pi.backends("forget night");
+		expect(await pi.backends("load night")).toBe("No preset 'night'. Saved: none");
+	});
+
+	it("goes on without presets it cannot read, says so, and does not overwrite them", async () => {
+		writeFileSync(join(root, "backend-presets.json"), "{");
+		const pi = host();
+		await pi.start();
+		expect(pi.notices[0]).toStartWith(`Cannot use ${join(root, "backend-presets.json")}: `);
+		expect(await pi.backends("save night")).toStartWith("Cannot use ");
+		expect(readFileSync(join(root, "backend-presets.json"), "utf8")).toBe("{");
 	});
 });

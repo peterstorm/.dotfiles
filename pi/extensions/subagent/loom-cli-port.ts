@@ -49,6 +49,8 @@ export type CliWorkerPort = Readonly<{
 	signedIn: (backend: CliBackend) => boolean;
 	/** Why this backend cannot do the task in that folder, or null when it can. */
 	refusal: (task: CliTask, place: Readonly<{ backend: CliBackend; cwd: string }>) => string | null;
+	/** Why the backend can never do what this Agent is there for, or null when it can. An older Loom does not tell. */
+	usualRefusal?: (agent: Omit<CliTask, "task">, backend: CliBackend) => string | null;
 	/** Always resolves; a failure is a result. */
 	run: (request: CliWorkerRequest) => Promise<CliWorkerResult>;
 }>;
