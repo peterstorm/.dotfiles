@@ -22,7 +22,7 @@
 #   - the Maya server by commit (MAYA_COMMIT, in the shared checkout's history), and the tokenizer exported
 #     from the HF checkpoint by Maya's tools/ds4/pack.py (write_tokenizer). The server runs from a
 #     copy of that commit with maya-serve.patch applied (--install builds it, keyed by the commit
-#     and the patch; run-glm53-native.sh serves the same copy). Two fixes: keep-alives while tokens
+#     and the patch). Two fixes: keep-alives while tokens
 #     flow with nothing to send, so a tool call whose parameter is held back until complete (a large
 #     file write) outlasts a client's read timeout, and while a request waits in line behind other
 #     requests' answers (several agents at once: Node's fetch cuts a request after 300 s without a
@@ -455,7 +455,7 @@ echo "launched $NAME (model $SERVED_MODEL on :$PORT; loading takes a few minutes
 
 # --- back at boot once it has served -------------------------------------------------------------
 # Launched restart=no and promoted to unless-stopped only once /v1/models lists $SERVED_MODEL: the
-# profile last launched and healthy comes back with Docker at boot (as GLM's did), a stopped one
+# profile last launched and healthy comes back with Docker at boot, a stopped one
 # (--stop, or another profile's launch) stays down, and an engine that never came up cannot
 # crash-loop the next boot (a Maya build once wedged the box that way).
 deadline=$((SECONDS + ${STARTUP_TIMEOUT_SECONDS:-1800}))

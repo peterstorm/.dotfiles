@@ -56,11 +56,6 @@ contains "$PULL" 'c7d4513f12740b58f01b6903128227d02bda7f6c1d1491a50f4e38955824ea
 contains "$PULL" 'ascending-compressed-block-index'
 contains "$PULL" 'prefix_caching=disabled'
 
-if grep -Fq 'scripts/inference/glm53/' "$BUILD" "$OVERLAY/Dockerfile" "$OVERLAY/Dockerfile.topk-rebuild"; then
-  echo 'FAIL: Qwen v2 build must not depend on a GLM-owned path' >&2
-  exit 1
-fi
-
 contains "$OVERLAY/Dockerfile" 'ENV VLLM_PLE_CPU_OFFLOAD=1'
 contains "$OVERLAY/Dockerfile" 'ple-state-bounds="accepted-count-and-state-row-fail-closed"'
 contains "$OVERLAY/Dockerfile" 'large-topk-ties="deterministic-global-token-index"'

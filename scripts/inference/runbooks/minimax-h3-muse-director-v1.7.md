@@ -49,7 +49,7 @@ The workstation pins and deploys every video-listed node pack:
 
 The long-form resume checkpoint loaders are hardened to `weights_only=True`. Sol Attention is deliberately absent; the pinned Unified Loader removed it after real memory-pressure stalls.
 
-The Analyze backend is pinned to the authenticated local vision endpoint and its currently served model ID: `glm-5.3-flash-exl3-k4-vision-fp8kv-mtp-359k-v11.1`. V1.7 fails its graph contract if that serialized ID drifts.
+The Analyze backend is pinned to the authenticated local vision endpoint and the `nano` primary's model ID, `nemochonk-nano-95b-duo-tp1` (since 2026-12-26; a GLM build before): Nano reads images and serves from GPU 0 alone, so it can run beside ComfyUI on GPU 1. V1.7 fails its graph contract if that serialized ID drifts.
 
 ## Auxiliary models
 

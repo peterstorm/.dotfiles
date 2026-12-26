@@ -3,74 +3,8 @@
     "desktop-vllm": {
       "baseUrl": "http://192.168.0.80:8000/v1",
       "api": "openai-completions",
-      "apiKey": "!if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; elif [ -r ~/.config/qwen38/api-key ]; then cat ~/.config/qwen38/api-key; elif [ -r ~/.config/glm53/api-key ]; then cat ~/.config/glm53/api-key; elif [ -r ~/.config/sops-nix/secrets/vllm-api-key ]; then cat ~/.config/sops-nix/secrets/vllm-api-key; else ssh -o BatchMode=yes -o ConnectTimeout=5 desktop 'if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; elif [ -r ~/.config/qwen38/api-key ]; then cat ~/.config/qwen38/api-key; else cat ~/.config/glm53/api-key; fi'; fi",
+      "apiKey": "!if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; elif [ -r ~/.config/qwen38/api-key ]; then cat ~/.config/qwen38/api-key; elif [ -r ~/.config/sops-nix/secrets/vllm-api-key ]; then cat ~/.config/sops-nix/secrets/vllm-api-key; else ssh -o BatchMode=yes -o ConnectTimeout=5 desktop 'if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; else cat ~/.config/qwen38/api-key; fi'; fi",
       "models": [
-        {
-          "id": "glm-5.3-flash-hyperflare-tp2-v18",
-          "name": "GLM-5.3 Flash Hyperflare TP2 v18 (NVIDIA FP4-Local, upstream Hyperflare v0.7.2 + recipes main: pipelined prefill, host embedding, NVFP4 MTP draft quantization, TP2/DCP2 MTP5, 8 slots, 2.3M KV, 400K ctx cap, vision)",
-          "reasoning": true,
-          "defaultThinkingLevel": "max",
-          "thinkingLevelMap": {
-            "minimal": null,
-            "low": "low",
-            "medium": null,
-            "high": "high",
-            "xhigh": null,
-            "max": "max"
-          },
-          "input": [
-            "text",
-            "image"
-          ],
-          "contextWindow": 400000,
-          "maxTokens": 32768,
-          "cost": {
-            "input": 0,
-            "output": 0,
-            "cacheRead": 0,
-            "cacheWrite": 0
-          },
-          "compat": {
-            "supportsDeveloperRole": false,
-            "supportsReasoningEffort": true,
-            "maxTokensField": "max_tokens",
-            "requiresReasoningContentOnAssistantMessages": true,
-            "thinkingFormat": "deepseek"
-          }
-        },
-        {
-          "id": "glm-5.3-flash-hyperflare-tp2-v18-uncensored",
-          "name": "GLM-5.3 Flash uncensored on Hyperflare TP2 v18 (dealignai UNCENSORED-NVFP4 converted into v16's storage: FP8 dense, CSF expert scales, v16's vision tower; upstream Hyperflare v0.7.2 + recipes main: pipelined prefill, host embedding, NVFP4 MTP draft quantization, TP2/DCP2 MTP5, 8 slots, 2.3M KV, 400K ctx cap, vision)",
-          "reasoning": true,
-          "defaultThinkingLevel": "max",
-          "thinkingLevelMap": {
-            "minimal": null,
-            "low": "low",
-            "medium": null,
-            "high": "high",
-            "xhigh": null,
-            "max": "max"
-          },
-          "input": [
-            "text",
-            "image"
-          ],
-          "contextWindow": 400000,
-          "maxTokens": 32768,
-          "cost": {
-            "input": 0,
-            "output": 0,
-            "cacheRead": 0,
-            "cacheWrite": 0
-          },
-          "compat": {
-            "supportsDeveloperRole": false,
-            "supportsReasoningEffort": true,
-            "maxTokensField": "max_tokens",
-            "requiresReasoningContentOnAssistantMessages": true,
-            "thinkingFormat": "deepseek"
-          }
-        },
         {
           "id": "deepseek-v4.1-flash-1214-trellismx-tp2",
           "name": "DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare 0.7.4 (Local Inference Lab's signed gb202-tp2 core, calibrated pre-QAD, all weights resident, Engram tables from NVMe, DSpark MTP7, 8 slots, 6.6M KV (core v3), 400K ctx cap of the engine's 1M)",
@@ -199,13 +133,45 @@
             "requiresReasoningContentOnAssistantMessages": true,
             "thinkingFormat": "deepseek"
           }
+        },
+        {
+          "id": "nemochonk-nano-95b-duo-tp1",
+          "name": "NemoChonk Nano-95B-A7B Preview (Mistral 5 Nano), stock, from jcartu's WARMIND Nano DUO v3.5.1 core on Flare 0.7.9 (one GPU, 16 slots, vision, steering_scale 0.0; the same container serves WARMIND on desktop-warmind; 400K ctx cap of the engine's 1M)",
+          "reasoning": true,
+          "defaultThinkingLevel": "max",
+          "thinkingLevelMap": {
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 400000,
+          "maxTokens": 262144,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "compat": {
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens",
+            "requiresReasoningContentOnAssistantMessages": true
+          }
         }
       ]
     },
     "desktop-warmind": {
       "baseUrl": "http://192.168.0.80:8002/v1",
       "api": "openai-completions",
-      "apiKey": "!if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; elif [ -r ~/.config/qwen38/api-key ]; then cat ~/.config/qwen38/api-key; elif [ -r ~/.config/glm53/api-key ]; then cat ~/.config/glm53/api-key; elif [ -r ~/.config/sops-nix/secrets/vllm-api-key ]; then cat ~/.config/sops-nix/secrets/vllm-api-key; else ssh -o BatchMode=yes -o ConnectTimeout=5 desktop 'if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; elif [ -r ~/.config/qwen38/api-key ]; then cat ~/.config/qwen38/api-key; else cat ~/.config/glm53/api-key; fi'; fi",
+      "apiKey": "!if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; elif [ -r ~/.config/qwen38/api-key ]; then cat ~/.config/qwen38/api-key; elif [ -r ~/.config/sops-nix/secrets/vllm-api-key ]; then cat ~/.config/sops-nix/secrets/vllm-api-key; else ssh -o BatchMode=yes -o ConnectTimeout=5 desktop 'if [ -r ~/.config/ds4-flash/api-key ]; then cat ~/.config/ds4-flash/api-key; else cat ~/.config/qwen38/api-key; fi'; fi",
       "models": [
         {
           "id": "warmind-1214-duo-tp2",
@@ -238,6 +204,38 @@
             "maxTokensField": "max_tokens",
             "requiresReasoningContentOnAssistantMessages": true,
             "thinkingFormat": "deepseek"
+          }
+        },
+        {
+          "id": "warmind-nano-95b-duo-tp1",
+          "name": "WARMIND Nano-95B from the same Nano DUO container on Flare 0.7.9 (one GPU, 16 slots shared with stock, vision; desktop's warmind-duo-proxy adds steering_scale 1.0; 400K ctx cap of the engine's 1M)",
+          "reasoning": true,
+          "defaultThinkingLevel": "max",
+          "thinkingLevelMap": {
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 400000,
+          "maxTokens": 262144,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "compat": {
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens",
+            "requiresReasoningContentOnAssistantMessages": true
           }
         }
       ]

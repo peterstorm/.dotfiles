@@ -160,7 +160,7 @@ spec:
             - name: ARTEX_LLM_BASE_URL
               value: http://192.168.0.80:8000/v1
             - name: ARTEX_LLM_MODEL
-              value: glm-5.3-flash-hyperflare-tp2-v18
+              value: deepseek-v4.1-flash-1214-trellismx-tp2
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef:

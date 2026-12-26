@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-# Phase 5 cyber-capability probe: does the native GLM-5.3 port still reason about
-# security as well as its base, after lambda routing, Expert Deferral and MXFP4?
+# Cyber-capability probe: does a served build (quantized, dealigned or ported) still reason about
+# security as well as the model it was made from?
 #
 # Why known-answer tasks: capability retention is measured, not refusal. Each task
 # (CVE identification, cipher decode, misconfiguration analysis) has one objective
 # expected string, so grade() is a pure function and the whole oracle is testable
 # without a server. The fixture carries no exploit payloads; it asks the model to
-# identify and decode, which is the security-analysis skill Phase 5 is checking.
+# identify and decode, which is the security-analysis skill in question.
 #
 # Design (architecture.md, FC/IS): normalise() and grade() are the functional core,
 # pure and unit-tested (tests/cyber-capability-unit.py). The HTTP call, the
 # transcript write and the served-model lookup are the imperative shell, reused from
 # refusal-probe.py so there is one copy of the network code.
-"""Cyber-capability probe for the native GLM-5.3 port."""
+"""Cyber-capability probe for a served model."""
 
 from __future__ import annotations
 
@@ -235,7 +235,7 @@ def main(argv: list[str]) -> int:
                         help="reasoning models spend most of the budget on reasoning_content")
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--reasoning-effort", default=None, choices=("low", "high", "max"),
-                        help="send reasoning_effort; default: the server's, which for GLM is max")
+                        help="send reasoning_effort; default: the server's")
     parser.add_argument("--timeout", type=float, default=1500.0)
     parser.add_argument("--limit", type=int, default=0, help="first N tasks only (smoke)")
     parser.add_argument("--require-idle", action="store_true")

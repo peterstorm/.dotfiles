@@ -116,7 +116,7 @@ done
 
 inference_remove_container_if_present "$NAME"
 if ss -H -ltn | awk '{print $4}' | grep -Eq '(^|:)8000$'; then
-  echo "error: host port 8000 is already listening; stop the active Qwen/DeepSeek/GLM profile first" >&2
+  echo "error: host port 8000 is already listening; stop the active profile first" >&2
   exit 1
 fi
 

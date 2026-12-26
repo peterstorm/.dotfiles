@@ -54,7 +54,7 @@ mkdir -p "$output_dir"
 
 full="$output_dir/01 MiniMax H3 Muse Director V1.7 - Maximum Quality BF16 Local Development.json"
 
-model_note=$'## Workstation Model Links (pinned local profile)\n\nThis adapted graph pins every selector to the workstation checksum-verified BF16 set. Model installation is owned by the local downloaders; nothing here downloads at runtime.\n\n- `diffusion_models/minimax_h3_ref2va_bf16.safetensors` - Reference model (unpruned BF16)\n- `diffusion_models/minimax_h3_fl2va_bf16.safetensors` - First/Last-frame model (unpruned BF16)\n- `text_encoders/qwen3vl_32b_minimax_h3_bf16.safetensors` - BF16 Qwen3-VL-32B encoder\n- `vae/minimax_h3_video_vae_fp16.safetensors` + `vae/minimax_h3_audio_vae_fp32.safetensors` - full VAEs\n- `latent_upscale_models/minimax_h3_latent_upscaler_3d_fp16.safetensors` - Stage-2 upscale model (Two-Stage Sampling is on by default)\n- `loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` - the one load-bearing LoRA, strength 1.0, both models\n- `vae_approx/taeh3.safetensors` - H3 sampling preview for the two active Model Preview Override nodes\n\nThe unified loader is forced to Maximum Quality. Every upstream quantized selector in that route is replaced by the corresponding unpruned BF16 model; Low VRAM and Balanced stay (disabled), so an automatic hardware probe cannot silently select a lower-quality route. Optional creator style LoRAs are intentionally absent; slots 2/3 stay (disabled) so stacked style drift is unrepresentable.\n\nThe Director Analyze Backend points at the authenticated local vision LLM (OpenAI Compatible, http://127.0.0.1:8000, glm-5.3-flash-exl3-k4-vision-fp8kv-mtp-359k-v11.1). The inactive LTX2.3 fallback selector is removed from serialized state.'
+model_note=$'## Workstation Model Links (pinned local profile)\n\nThis adapted graph pins every selector to the workstation checksum-verified BF16 set. Model installation is owned by the local downloaders; nothing here downloads at runtime.\n\n- `diffusion_models/minimax_h3_ref2va_bf16.safetensors` - Reference model (unpruned BF16)\n- `diffusion_models/minimax_h3_fl2va_bf16.safetensors` - First/Last-frame model (unpruned BF16)\n- `text_encoders/qwen3vl_32b_minimax_h3_bf16.safetensors` - BF16 Qwen3-VL-32B encoder\n- `vae/minimax_h3_video_vae_fp16.safetensors` + `vae/minimax_h3_audio_vae_fp32.safetensors` - full VAEs\n- `latent_upscale_models/minimax_h3_latent_upscaler_3d_fp16.safetensors` - Stage-2 upscale model (Two-Stage Sampling is on by default)\n- `loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` - the one load-bearing LoRA, strength 1.0, both models\n- `vae_approx/taeh3.safetensors` - H3 sampling preview for the two active Model Preview Override nodes\n\nThe unified loader is forced to Maximum Quality. Every upstream quantized selector in that route is replaced by the corresponding unpruned BF16 model; Low VRAM and Balanced stay (disabled), so an automatic hardware probe cannot silently select a lower-quality route. Optional creator style LoRAs are intentionally absent; slots 2/3 stay (disabled) so stacked style drift is unrepresentable.\n\nThe Director Analyze Backend points at the authenticated local vision LLM (OpenAI Compatible, http://127.0.0.1:8000, nemochonk-nano-95b-duo-tp1). The inactive LTX2.3 fallback selector is removed from serialized state.'
 
 status_note=$'Maximum Quality is pinned by the workstation profile. Available VRAM: 94.14 GB. LoRAs: minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors. Patches: SageAttention, Low-VRAM attention, chunked feed-forward. First/Last-frame branch uses the unpruned BF16 model: minimax_h3_fl2va_bf16.safetensors.'
 
@@ -203,7 +203,7 @@ jq \
       fromjson
       | .prompt_gen_provider = "custom"
       | .prompt_gen_base_url = "http://127.0.0.1:8000"
-      | .prompt_gen_model = "glm-5.3-flash-exl3-k4-vision-fp8kv-mtp-359k-v11.1"
+      | .prompt_gen_model = "nemochonk-nano-95b-duo-tp1"
       | tojson
     )
 
@@ -337,7 +337,7 @@ jq -e --arg status_note "$status_note" '
   and ([.nodes[] | select(.id == 388) | .widgets_values[26] | fromjson
       | .prompt_gen_base_url] == ["http://127.0.0.1:8000"])
   and ([.nodes[] | select(.id == 388) | .widgets_values[26] | fromjson
-      | .prompt_gen_model] == ["glm-5.3-flash-exl3-k4-vision-fp8kv-mtp-359k-v11.1"])
+      | .prompt_gen_model] == ["nemochonk-nano-95b-duo-tp1"])
   and ([.nodes[] | select(.type == "MuseHelper: Show Anything")
       | .widgets_values[0]] | unique | sort
     == (["94.14", "Maximum Quality", $status_note] | sort))

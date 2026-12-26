@@ -1,48 +1,39 @@
 #!/usr/bin/env bash
-# Switch desktop's primary model. The primaries are five served models on three
-# engines, one engine on both GPUs at a time:
-#   glm                glm-5.3-flash-hyperflare-tp2-v18             NVIDIA Hyperflare v18  (glm53/switch-glm53-hyperflare-tp2-v18.sh, VARIANT=v16: nvidia's FP4-Local)
-#   uncensored         glm-5.3-flash-hyperflare-tp2-v18-uncensored  NVIDIA Hyperflare v18  (same switcher, VARIANT=uncensored: dealignai's UNCENSORED build in v16's storage)
+# Switch desktop's primary model: seven served models on two engines, one container at a time.
 #   deepseek           deepseek-v4.1-flash-1214-trellismx-tp2       Flare 0.7.5  (deepseek/ds41-1214-trellismx/switch-ds41-1214-trellismx.sh: 1214's 2.35 bpw TrellisMX package)
 #   deepseek-1214      deepseek-v4.1-flash-1214-native              ds4-native + Maya  (deepseek/ds41-1214-native/run-ds41-1214-native.sh: built from 1214's own Checkpoint)
 #   warmind            warmind-1214-native                          ds4-native + Maya  (same launcher, WEIGHTS=warmind: jcartu's WARMIND-1214 Backbone)
 #   duo                deepseek-v4.1-flash-1214-duo-tp2             Flare  (deepseek/ds41-1214-duo/switch-ds41-1214-duo.sh: jcartu's WARMIND-1214 DUO core, stock by default)
 #   duo-warmind        warmind-1214-duo-tp2 on :8002                the same container, through warmind-duo-proxy (steering_scale 1.0)
+#   nano               nemochonk-nano-95b-duo-tp1                   Flare, GPU 0 only  (mistral/nemochonk-nano-duo/switch-nemochonk-nano-duo.sh: jcartu's WARMIND NemoChonk Nano-95B DUO core, stock by default)
+#   nano-warmind       warmind-nano-95b-duo-tp1 on :8002            the same container, through warmind-duo-proxy (steering_scale 1.0)
 #
-# duo and duo-warmind are one container serving both models at once: a DUO core steers per
-# request (core_parameters.steering_scale), and machines/desktop/warmind-duo-proxy.nix serves the
-# steered model on :8002 for clients that cannot send the parameter (ARTEX, Pi). So between the
-# two nothing on desktop changes: asking for either while the DUO container serves is a no-op,
-# and what moves is the client (Pi's model, ARTEX's profile). Toggle is refused on DUO here,
+# duo and duo-warmind are one container serving both models at once, and so are nano and
+# nano-warmind: a DUO core steers per request (core_parameters.steering_scale), and
+# machines/desktop/warmind-duo-proxy.nix serves the steered model of whichever DUO core is up on
+# :8002, for clients that cannot send the parameter (ARTEX, Pi). So between the two of a pair
+# nothing on desktop changes: asking for either while its container serves is a no-op, and what
+# moves is the client (Pi's model, ARTEX's profile). Toggle is refused on a DUO container here,
 # since which of the two a client uses is the client's state, not desktop's; Pi's /switch
-# resolves it from the session's model. While the DUO switcher is missing, both are refused
-# before anything stops (the profile's status: docs/plans/2026-12-18-warmind-duo-switching.md).
+# resolves it from the session's model. While a DUO switcher is missing, its pair is refused
+# before anything stops (docs/plans/2026-12-18-warmind-duo-switching.md).
 #
-# The GLM pair moved from v16 (the AzallazA fork) to v17 (upstream Hyperflare v0.5.0, pipelined
-# prefill) on 2026-12-01, and to v18 (Hyperflare v0.7.2, every core exported with the NVFP4 MTP
-# draft quantization) on 2026-12-08. v16's and v17's switchers remain as catalog profiles, but
-# their exported cores were deleted on 2026-12-14, so they start again only after a new export
-# (INDEX.md). The GLM-5.3 full primaries on ds4-native (glm-native,
-# uncensored-native, cyber-native) were retired on 2026-12-08 with their model stores.
-# TrellisMX joined on 2026-12-13 after the paired task bench found no quality gap to
-# `deepseek` at 0.21x its wall-clock per task (its runbook, ds41-trellismx-flare-runbook).
-# DeepSeek-V4.1-Flash-1214 joined on 2026-12-15 as deepseek-1214, in its own container on
-# ds4-native (ds41-1214-native-runbook). On 2026-12-16 every 1017 primary retired (warmind, the
-# 1017 native deepseek, the 1017 TrellisMX trellis): `deepseek` is now 1214's TrellisMX package
-# on Flare (ds41-1214-trellismx-flare-runbook). Their launchers stay as catalog profiles: one
-# that holds the GPUs is refused like any other, so stop it by hand before switching.
-# `warmind` came back on 2026-12-17 as 1214's own derivative, WARMIND-1214: deepseek-1214's
-# launcher with jcartu's Backbone (WEIGHTS=warmind), in its own container, toggling with
-# deepseek-1214 as the 1017 pair did.
+# Every primary takes :8000, so Nano never serves beside another primary even though it leaves
+# GPU 1 free (for ComfyUI, say).
+#
+# Retired: every GLM-5.3 primary (glm and uncensored on Hyperflare, 2026-12-26, with their weights,
+# images and scripts; the ds4-native ones on 2026-12-08) and the 1017 primaries (2026-12-16; their
+# launchers stay as catalog profiles: one that holds the GPUs is refused like any other, so stop
+# it by hand before switching). `deepseek` has been 1214's TrellisMX package since 2026-12-16, and
+# `warmind` 1214's own derivative since 2026-12-17.
 #
 # Usage: switch-primary.sh [toggle|PRIMARY|status]   (default: toggle)
-#   toggle    stock <-> uncensored on the engine that serves: GLM <-> uncensored (Hyperflare),
-#             deepseek-1214 <-> warmind (ds4-native); refused on `deepseek` (Flare), which has no
-#             uncensored build, and on duo/duo-warmind, which one container serves at once (name
-#             one, or toggle from Pi, which resolves it from the session's model); with nothing
-#             running, bring back whichever primary stopped last
-#   PRIMARY   glm, uncensored, deepseek, deepseek-1214, warmind, duo or duo-warmind: make that one
-#             the primary (no-op if its container already serves it)
+#   toggle    stock <-> uncensored on ds4-native: deepseek-1214 <-> warmind; refused on
+#             `deepseek`, which has no uncensored build, and on a DUO pair, which one container
+#             serves at once (name one, or toggle from Pi, which resolves it from the session's
+#             model); with nothing running, bring back whichever primary stopped last
+#   PRIMARY   deepseek, deepseek-1214, warmind, duo, duo-warmind, nano or nano-warmind: make that
+#             one the primary (no-op if its container already serves it)
 #   status    what serves now, and what toggle would do
 #
 # Run anywhere: off desktop it re-runs itself there over ssh. Each engine keeps
@@ -55,20 +46,18 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GLM_CONTAINER="glm53-flash-hyperflare-tp2-v18"
-UNCENSORED_CONTAINER="glm53-flash-hyperflare-tp2-v18-uncensored"
 DEEPSEEK_CONTAINER="ds41-1214-flash-trellismx-tp2"
 DS41_1214_CONTAINER="ds41-1214-native"
 WARMIND_CONTAINER="ds41-1214-warmind-native"
 DUO_CONTAINER="ds41-1214-flash-duo-tp2"
+NANO_CONTAINER="nemochonk-nano-duo-tp1"
 # Every container that can be a primary; the catalog's other profiles are foreign to the switcher.
-PRIMARY_CONTAINERS=("$GLM_CONTAINER" "$UNCENSORED_CONTAINER" "$DEEPSEEK_CONTAINER" "$DS41_1214_CONTAINER" "$WARMIND_CONTAINER" "$DUO_CONTAINER")
-# The Hyperflare primaries share one switcher; it serves the variant it is given.
-GLM_SWITCH="$SCRIPT_DIR/glm53/switch-glm53-hyperflare-tp2-v18.sh"
+PRIMARY_CONTAINERS=("$DEEPSEEK_CONTAINER" "$DS41_1214_CONTAINER" "$WARMIND_CONTAINER" "$DUO_CONTAINER" "$NANO_CONTAINER")
 DEEPSEEK_SWITCH="$SCRIPT_DIR/deepseek/ds41-1214-trellismx/switch-ds41-1214-trellismx.sh"
 DS41_1214_RUN="$SCRIPT_DIR/deepseek/ds41-1214-native/run-ds41-1214-native.sh"
-# preflight_primary refuses both DUO primaries while this switcher is missing.
+# preflight_primary refuses a DUO pair while its switcher is missing.
 DUO_SWITCH="$SCRIPT_DIR/deepseek/ds41-1214-duo/switch-ds41-1214-duo.sh"
+NANO_SWITCH="$SCRIPT_DIR/mistral/nemochonk-nano-duo/switch-nemochonk-nano-duo.sh"
 SERVING_HOST="desktop"
 
 # --- functional core -------------------------------------------------------
@@ -76,82 +65,79 @@ SERVING_HOST="desktop"
 # served model id -> primary name, and back. Unknown ids map to nothing.
 primary_of_served() {
   case "$1" in
-    glm-5.3-flash-hyperflare-tp2-v18) echo glm ;;
-    glm-5.3-flash-hyperflare-tp2-v18-uncensored) echo uncensored ;;
     deepseek-v4.1-flash-1214-trellismx-tp2) echo deepseek ;;
     deepseek-v4.1-flash-1214-native) echo deepseek-1214 ;;
     warmind-1214-native) echo warmind ;;
     deepseek-v4.1-flash-1214-duo-tp2) echo duo ;;
     warmind-1214-duo-tp2) echo duo-warmind ;;
+    nemochonk-nano-95b-duo-tp1) echo nano ;;
+    warmind-nano-95b-duo-tp1) echo nano-warmind ;;
     *) echo "" ;;
   esac
 }
 served_of_primary() {
   case "$1" in
-    glm) echo glm-5.3-flash-hyperflare-tp2-v18 ;;
-    uncensored) echo glm-5.3-flash-hyperflare-tp2-v18-uncensored ;;
     deepseek) echo deepseek-v4.1-flash-1214-trellismx-tp2 ;;
     deepseek-1214) echo deepseek-v4.1-flash-1214-native ;;
     warmind) echo warmind-1214-native ;;
     duo) echo deepseek-v4.1-flash-1214-duo-tp2 ;;
     duo-warmind) echo warmind-1214-duo-tp2 ;;
+    nano) echo nemochonk-nano-95b-duo-tp1 ;;
+    nano-warmind) echo warmind-nano-95b-duo-tp1 ;;
   esac
 }
 
-# Where a primary is served, and the provider pi/models.json lists it under: duo-warmind is the
-# proxy's port (machines/desktop/warmind-duo-proxy.nix), every other primary the engine's :8000.
+# Where a primary is served, and the provider pi/models.json lists it under: the steered model of a
+# DUO pair is on the proxy's port (machines/desktop/warmind-duo-proxy.nix), every other primary on
+# the engine's :8000.
 port_of_primary() {
   case "$1" in
-    duo-warmind) echo 8002 ;;
+    duo-warmind | nano-warmind) echo 8002 ;;
     *) echo 8000 ;;
   esac
 }
 provider_of_primary() {
   case "$1" in
-    duo-warmind) echo desktop-warmind ;;
+    duo-warmind | nano-warmind) echo desktop-warmind ;;
     *) echo desktop-vllm ;;
   esac
 }
 
 # Whether a name is a primary: the one list every decision below checks against.
-PRIMARY_NAMES="glm, uncensored, deepseek, deepseek-1214, warmind, duo or duo-warmind"
+PRIMARY_NAMES="deepseek, deepseek-1214, warmind, duo, duo-warmind, nano or nano-warmind"
 is_primary() {
   case "$1" in
-    glm | uncensored | deepseek | deepseek-1214 | warmind | duo | duo-warmind) return 0 ;;
+    deepseek | deepseek-1214 | warmind | duo | duo-warmind | nano | nano-warmind) return 0 ;;
     *) return 1 ;;
   esac
 }
 
-# The container that serves a primary: one each, except the two DUO primaries, which share one.
+# The container that serves a primary: one each, except that the two of a DUO pair share theirs.
 container_of_primary() {
   case "$1" in
-    glm) echo "$GLM_CONTAINER" ;;
-    uncensored) echo "$UNCENSORED_CONTAINER" ;;
     deepseek) echo "$DEEPSEEK_CONTAINER" ;;
     deepseek-1214) echo "$DS41_1214_CONTAINER" ;;
     warmind) echo "$WARMIND_CONTAINER" ;;
     duo | duo-warmind) echo "$DUO_CONTAINER" ;;
+    nano | nano-warmind) echo "$NANO_CONTAINER" ;;
   esac
 }
 
-# The Hyperflare variant a Hyperflare primary serves (hyperflare-variants.sh names it; v18's
-# pins.sh derives its container and id); empty for the others.
-variant_of_primary() {
+# The two primaries a DUO container serves at once, as a refusal names them; empty for every other
+# primary, whose container serves it alone.
+duo_pair_of() {
   case "$1" in
-    glm) echo v16 ;;
-    uncensored) echo uncensored ;;
+    duo | duo-warmind) echo "duo or duo-warmind" ;;
+    nano | nano-warmind) echo "nano or nano-warmind" ;;
   esac
 }
 
-# A primary's counterpart: the same model on the same engine, stock <-> uncensored (dealignai's
-# GLM builds, jcartu's WARMIND). Toggle's whole graph (operator choice, 2026-11-19; the 1017
-# WARMIND pair retired on 2026-12-16, the 1214 one joined on 2026-12-17). Empty for `deepseek`
-# (Flare), which has no uncensored build, for the DUO pair (one container serves both, so there is
-# nothing to toggle on desktop; primary_decide says so), and for what is not a primary.
+# A primary's counterpart: the same model on the same engine, stock <-> uncensored, in another
+# container. Toggle's whole graph (operator choice, 2026-11-19). Empty for `deepseek`, which has no
+# uncensored build, for a DUO pair (one container serves both, so there is nothing to toggle on
+# desktop; primary_decide says so), and for what is not a primary.
 counterpart_of() {
   case "$1" in
-    glm) echo uncensored ;;
-    uncensored) echo glm ;;
     deepseek-1214) echo warmind ;;
     warmind) echo deepseek-1214 ;;
   esac
@@ -164,7 +150,7 @@ counterpart_of() {
 #   LAST       <primary> | none   (the primary that stopped most recently)
 # Toggle goes to the active primary's counterpart, so it stays on the engine that serves and
 # two toggles return to where they began; a primary without one refuses it; with nothing active
-# it brings back LAST. A request whose container already serves is a no-op: for the DUO pair
+# it brings back LAST. A request whose container already serves is a no-op: for a DUO pair
 # that is either of the two. Total over its inputs: every combination yields one of the three forms.
 primary_decide() {
   local request="$1" active="$2" last="$3"
@@ -183,17 +169,18 @@ primary_decide() {
       fi
       return
     fi
-    local counterpart
+    local counterpart pair
     counterpart="$(counterpart_of "$active")"
+    pair="$(duo_pair_of "$active")"
     if [ -n "$counterpart" ]; then
       echo "start:$counterpart"
-    elif [ "$(container_of_primary "$active")" = "$DUO_CONTAINER" ]; then
-      echo "error:the DUO container serves stock and WARMIND at once (:8000 and :8002); name duo or duo-warmind"
+    elif [ -n "$pair" ]; then
+      echo "error:the DUO container serves stock and WARMIND at once (:8000 and :8002); name $pair"
     else
       echo "error:$active has no uncensored counterpart on its engine to toggle to; name one: $PRIMARY_NAMES"
     fi
   elif is_primary "$request"; then
-    # Already served when its container serves: for the DUO pair, either name. (active is a
+    # Already served when its container serves: for a DUO pair, either name. (active is a
     # primary or none here; none has no container, so it never matches.)
     if [ "$(container_of_primary "$active")" = "$(container_of_primary "$request")" ]; then
       echo "noop:$request"
@@ -245,17 +232,16 @@ read_active() {
   echo none
 }
 
-# The primary a primary container serves: one fixed primary per container. The DUO container
-# serves duo-warmind too; it reads as duo, its stock model on :8000 (primary_decide treats either
-# DUO request as already served).
+# The primary a primary container serves: one fixed primary per container. A DUO container serves
+# its steered model too; it reads as its stock one on :8000 (primary_decide treats either request
+# as already served).
 primary_of_container() {
   case "$1" in
-    "$GLM_CONTAINER") echo glm ;;
-    "$UNCENSORED_CONTAINER") echo uncensored ;;
     "$DEEPSEEK_CONTAINER") echo deepseek ;;
     "$DS41_1214_CONTAINER") echo deepseek-1214 ;;
     "$WARMIND_CONTAINER") echo warmind ;;
     "$DUO_CONTAINER") echo duo ;;
+    "$NANO_CONTAINER") echo nano ;;
   esac
 }
 
@@ -293,70 +279,57 @@ wait_for_free_gpus() {
   return 1
 }
 
-# What a Hyperflare primary serves beyond its variant, fixed here so nothing inherited from the
-# caller's environment can pick it: the pipelined core (the default mode, and the only one
-# exported at the current pins), with the PCIe performance preflight bypassed. Desktop fails one
-# of `flare doctor`'s checks (NVreg_EnablePCIERelaxedOrderingMode=0); v16 ran at the same
-# setting and every v17 number was measured with the bypass (v17 runbook, "PCIe performance
-# preflight"). The container carries the choice as a label.
-HYPERFLARE_PREFILL=pipelined
-HYPERFLARE_PCIE_PERF_CHECK=bypass
-
-# deepseek (1214's TrellisMX on Flare) serves at its launcher's defaults (8 slots, disk Engram
-# tables, 32G row cache, 16G prefix cache, balanced scheduler, the package's own dataset), with
-# the same PCIe bypass as
-# Hyperflare: its knobs are cleared, so none inherited from the caller's environment can
-# change what the primary is (TRELLISMX_PROFILE included, though the 1214 switch sets its own).
-# The switcher gates, quiesces, accepts and rolls back by itself.
+# The Flare primaries (deepseek and the DUO pairs) serve at their launcher's defaults, their pins'
+# slot count and tables among them: its knobs are cleared, so none inherited from the caller's
+# environment can change what the primary is (TRELLISMX_PROFILE included, though each profile's
+# wrapper sets its own). The PCIe performance preflight is bypassed: desktop fails one of
+# `flare doctor`'s checks (NVreg_EnablePCIERelaxedOrderingMode=0), every number was measured with
+# the bypass, and the container carries the choice as a label. The switchers gate, quiesce, accept
+# and roll back by themselves.
 TRELLISMX_ENV=(-u MAX_CONCURRENCY -u EMBEDDING_TABLES -u ROW_CACHE -u PREFIX_CACHE -u SCHEDULER -u TRELLISMX_ROOT
-  -u TRELLISMX_PROFILE "PCIE_PERF_CHECK=$HYPERFLARE_PCIE_PERF_CHECK")
+  -u TRELLISMX_PROFILE PCIE_PERF_CHECK=bypass)
 
 stop_primary() {
   case "$1" in
-    glm | uncensored)
-      VARIANT="$(variant_of_primary "$1")" PREFILL="$HYPERFLARE_PREFILL" PCIE_PERF_CHECK="$HYPERFLARE_PCIE_PERF_CHECK" \
-        "$GLM_SWITCH" stop ;;
     deepseek) env "${TRELLISMX_ENV[@]}" "$DEEPSEEK_SWITCH" stop ;;
     # The 1214 launcher serves both ds4-native primaries: WEIGHTS is always explicit, so none
     # inherited from the caller's environment can pick the other container or Backbone.
     deepseek-1214) WEIGHTS=deepseek "$DS41_1214_RUN" --stop ;;
     warmind) WEIGHTS=warmind "$DS41_1214_RUN" --stop ;;
-    # One container for both: the DUO switcher (the shared TrellisMX transaction, its own
-    # TRELLISMX_PROFILE) at the same cleared knobs and PCIe bypass as deepseek.
+    # One container for a DUO pair: its switcher is the shared Flare transaction with its own
+    # TRELLISMX_PROFILE.
     duo | duo-warmind) env "${TRELLISMX_ENV[@]}" "$DUO_SWITCH" stop ;;
+    nano | nano-warmind) env "${TRELLISMX_ENV[@]}" "$NANO_SWITCH" stop ;;
     none) ;;
   esac
 }
 
 start_primary() {
   case "$1" in
-    # The Hyperflare switcher quiesces whatever serves (idle-gated) and restores it if
-    # the variant's acceptance fails. VARIANT, PREFILL and PCIE_PERF_CHECK are always
-    # explicit, so none inherited from the caller's environment can pick the wrong core.
-    glm | uncensored)
-      VARIANT="$(variant_of_primary "$1")" PREFILL="$HYPERFLARE_PREFILL" PCIE_PERF_CHECK="$HYPERFLARE_PCIE_PERF_CHECK" \
-        "$GLM_SWITCH" start ;;
+    # A Flare switcher quiesces whatever serves (idle-gated) and restores it if acceptance fails.
     deepseek) env "${TRELLISMX_ENV[@]}" "$DEEPSEEK_SWITCH" start ;;
     deepseek-1214) WEIGHTS=deepseek "$DS41_1214_RUN" --launch ;;
     warmind) WEIGHTS=warmind "$DS41_1214_RUN" --launch ;;
     duo | duo-warmind) env "${TRELLISMX_ENV[@]}" "$DUO_SWITCH" start ;;
+    nano | nano-warmind) env "${TRELLISMX_ENV[@]}" "$NANO_SWITCH" start ;;
   esac
 }
 
 # A target's own preflight, run by switch_to before anything stops, so a target that cannot start
 # is refused while the current primary keeps serving, rather than stopped and then restored. For
-# ds4-native: every pin and build mark (no GPU). For DUO: that its switcher exists; past that, the
-# TrellisMX transaction runs its own preflight before it stops anything.
+# ds4-native: every pin and build mark (no GPU). For a DUO pair: that its switcher exists; past
+# that, the Flare transaction runs its own preflight before it stops anything.
 preflight_primary() {
   case "$1" in
     deepseek-1214) WEIGHTS=deepseek "$DS41_1214_RUN" --preflight ;;
     warmind) WEIGHTS=warmind "$DS41_1214_RUN" --preflight ;;
-    duo | duo-warmind)
-      [ -x "$DUO_SWITCH" ] || {
-        echo "error: the WARMIND-1214 DUO profile has no switcher ($DUO_SWITCH is absent; see docs/plans/2026-12-18-warmind-duo-switching.md)" >&2
-        return 1
-      } ;;
+    duo | duo-warmind) require_switcher "$DUO_SWITCH" ;;
+    nano | nano-warmind) require_switcher "$NANO_SWITCH" ;;
   esac
+}
+
+require_switcher() {
+  [ -x "$1" ] || { echo "error: this DUO profile has no switcher ($1 is absent)" >&2; return 1; }
 }
 
 # report PRIMARY [noop]: the one report format callers parse (pi's /switch reads
@@ -375,14 +348,8 @@ report() {
 switch_to() {
   local target="$1" active="$2"
   case "$target" in
-    glm | uncensored | deepseek)
-      # The Hyperflare and TrellisMX switchers gate, quiesce, accept and roll back by themselves.
-      start_primary "$target" || return 1
-      report "$target" || return 1
-      return 0
-      ;;
-    duo | duo-warmind)
-      # The same TrellisMX transaction, once the profile exists.
+    deepseek | duo | duo-warmind | nano | nano-warmind)
+      # The Flare switchers gate, quiesce, accept and roll back by themselves.
       preflight_primary "$target" || { echo "error: $target fails its preflight; $active keeps serving" >&2; return 1; }
       start_primary "$target" || return 1
       report "$target" || return 1

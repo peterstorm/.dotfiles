@@ -44,13 +44,13 @@ const catalogWindows = (providerName: string): ReadonlyMap<string, number> =>
 	);
 
 const SERVED: Readonly<Record<Primary, string>> = {
-	glm: "glm-5.3-flash-hyperflare-tp2-v18",
-	uncensored: "glm-5.3-flash-hyperflare-tp2-v18-uncensored",
 	deepseek: "deepseek-v4.1-flash-1214-trellismx-tp2",
 	"deepseek-1214": "deepseek-v4.1-flash-1214-native",
 	warmind: "warmind-1214-native",
 	duo: "deepseek-v4.1-flash-1214-duo-tp2",
 	"duo-warmind": "warmind-1214-duo-tp2",
+	nano: "nemochonk-nano-95b-duo-tp1",
+	"nano-warmind": "warmind-nano-95b-duo-tp1",
 };
 
 /** A primary's catalog window, from its own provider's entries. */
@@ -68,10 +68,10 @@ describe("the engines, against their launchers", () => {
 		const script = read("scripts/inference/switch-primary.sh");
 		const body = /^start_primary\(\) \{\n([\s\S]*?)\n\}/m.exec(script)?.[1] ?? "";
 		const launchers: Readonly<Record<string, Engine>> = {
-			GLM_SWITCH: "hyperflare",
 			DEEPSEEK_SWITCH: "flare",
 			DS41_1214_RUN: "ds4-native",
 			DUO_SWITCH: "flare-duo",
+			NANO_SWITCH: "flare-nano",
 		};
 		const fromScript = new Map<string, Engine>();
 		// An arm may continue over lines; its launcher is the last "$NAME" before the arm's `;;`.
@@ -85,15 +85,8 @@ describe("the engines, against their launchers", () => {
 		// The one ds4-native primary is 1214's (the 1017 launcher retired with its primaries).
 		const ds41of1214 = read("scripts/inference/deepseek/ds41-1214-native/run-ds41-1214-native.sh");
 		expect(Number(/^LANES="\$\{LANES:-(\d+)\}"$/m.exec(ds41of1214)?.[1])).toBe(ENGINE_LANES["ds4-native"]);
-		// Hyperflare's slots are the core's: the prefill mode switch-primary.sh serves, looked up in
-		// v18's capacity table ("VISION CONC" per mode).
-		const mode = /^HYPERFLARE_PREFILL=(\w+)$/m.exec(read("scripts/inference/switch-primary.sh"))?.[1];
-		expect(mode).toBe("pipelined");
-		const capacity = read("scripts/inference/glm53/glm53-v18-hyperflare/pins.sh");
-		const slots = new RegExp(`^\\s+(?:[a-z]+ \\| )*${mode}(?: \\| [a-z]+)*\\) echo "[01] (\\d+)" ;;$`, "m").exec(capacity)?.[1];
-		expect(Number(slots)).toBe(ENGINE_LANES.hyperflare);
 		// Flare's slots are the shared TrellisMX launcher's default, its pins' TRELLISMX_DEFAULT_CONCURRENCY
-		// (the 1214 pins inherit 1017's; the DUO pins set their own), which switch-primary.sh keeps by
+		// (the 1214 pins inherit 1017's; each DUO core's pins set their own), which switch-primary.sh keeps by
 		// clearing MAX_CONCURRENCY from the switcher's environment.
 		const trellis = read("scripts/inference/deepseek/ds41-trellismx/run-ds41-trellismx.sh");
 		expect(trellis).toMatch(/^MAX_CONCURRENCY="\$\(trellismx_resolve_concurrency "\$\{MAX_CONCURRENCY:-\$TRELLISMX_DEFAULT_CONCURRENCY\}"\)"/m);
@@ -101,6 +94,7 @@ describe("the engines, against their launchers", () => {
 		expect(read("scripts/inference/deepseek/ds41-1214-trellismx/pins.sh")).not.toMatch(/^TRELLISMX_DEFAULT_CONCURRENCY=/m);
 		expect(defaultSlots("scripts/inference/deepseek/ds41-trellismx/pins.sh")).toBe(ENGINE_LANES.flare);
 		expect(defaultSlots("scripts/inference/deepseek/ds41-1214-duo/pins.sh")).toBe(ENGINE_LANES["flare-duo"]);
+		expect(defaultSlots("scripts/inference/mistral/nemochonk-nano-duo/pins.sh")).toBe(ENGINE_LANES["flare-nano"]);
 		expect(read("scripts/inference/switch-primary.sh")).toMatch(/^TRELLISMX_ENV=\(-u MAX_CONCURRENCY /m);
 	});
 
@@ -148,8 +142,8 @@ describe("the agent shape an engine allows", () => {
 	it("is ARTEX's narrowest shape on a single Lane, and wider on the engines that batch", () => {
 		expect(agentShapeFor(1)).toEqual({ workers: 1, tasks: 1 });
 		expect(agentShapeFor(ENGINE_LANES["ds4-native"])).toEqual({ workers: 3, tasks: 1 });
-		expect(agentShapeFor(ENGINE_LANES.hyperflare)).toEqual({ workers: 3, tasks: 2 });
 		expect(agentShapeFor(ENGINE_LANES.flare)).toEqual({ workers: 3, tasks: 2 });
+		expect(agentShapeFor(ENGINE_LANES["flare-nano"])).toEqual({ workers: 3, tasks: 4 });
 	});
 
 	it("hands ARTEX DeepSeek-1214 the ds4-native shape and its 262K context", () => {
@@ -175,6 +169,16 @@ describe("the agent shape an engine allows", () => {
 			shape: { workers: 3, tasks: 2 },
 		});
 		expect(targetFor("duo-warmind")).toEqual({ ...targetFor("duo"), model: "warmind-1214-duo-tp2" });
+	});
+
+	it("hands ARTEX either Nano model on the one Nano container's shape: they share its 16 slots", () => {
+		expect(targetFor("nano")).toEqual({
+			model: "nemochonk-nano-95b-duo-tp1",
+			baseUrl: BASE,
+			contextWindowK: 400,
+			shape: { workers: 3, tasks: 4 },
+		});
+		expect(targetFor("nano-warmind")).toEqual({ ...targetFor("nano"), model: "warmind-nano-95b-duo-tp1" });
 	});
 
 	it("hands ARTEX deepseek's (1214 TrellisMX) 400K catalog cap, not Flare's 1M engine context", () => {
@@ -247,7 +251,7 @@ describe("parsing ARTEX's replies", () => {
 
 	it("round-trips a profile through the adapter's body, ARTEX's storage and the parser", () => {
 		const fake = fakeArtex();
-		const fields = profileFields(targetFor("uncensored"));
+		const fields = profileFields(targetFor("deepseek"));
 		fake.saveProfile(profileBody({ kind: "create", fields, apiKey: "k" }));
 		const parsed = parseProfiles(fake.listProfiles());
 		expect(parsed).toEqual({ ok: true, value: [{ id: pid(1), ...fields, active: false }] });
@@ -255,14 +259,14 @@ describe("parsing ARTEX's replies", () => {
 });
 
 describe("planning a sync", () => {
-	// The uncensored primary on Hyperflare: 3 workers a task, 2 tasks at once, a 400K window.
+	// The deepseek primary on Flare: 3 workers a task, 2 tasks at once, a 400K window.
 	const settings = { workers: 3, taskLimit: { kind: "limited", tasks: 2 } } as const;
-	const target = () => targetFor("uncensored");
+	const target = () => targetFor("deepseek");
 	const managed = (extra: Partial<ArtexProfile> = {}): ArtexProfile => ({
 		id: pid(4),
 		name: MANAGED_PROFILE,
 		format: "openai",
-		model: SERVED.uncensored,
+		model: SERVED.deepseek,
 		baseUrl: BASE,
 		contextWindowK: 400,
 		active: true,
@@ -280,7 +284,7 @@ describe("planning a sync", () => {
 			settings: { workers: 1, taskLimit: { kind: "unlimited" } },
 		});
 		expect(plan.ok && plan.value.drift).toEqual([
-			`${MANAGED_PROFILE} model warmind-1017-native → ${SERVED.uncensored}`,
+			`${MANAGED_PROFILE} model warmind-1017-native → ${SERVED.deepseek}`,
 			`${MANAGED_PROFILE} context 256K → 400K`,
 			`activate ${MANAGED_PROFILE} (was other)`,
 			"workers 1 → 3",
@@ -299,13 +303,13 @@ describe("planning a sync", () => {
 function initialStates(): ReadonlyArray<Readonly<{ rows: readonly FakeRow[]; settings: FakeSettings }>> {
 	const others: ReadonlyArray<readonly FakeRow[]> = [
 		[],
-		[desktopRow(1, "default", "glm-5.3-flash-hyperflare-tp2-v18-uncensored"), desktopRow(3, "warmind-1017-native", "warmind-1017-native", { is_default: true })],
+		[desktopRow(1, "default", "deepseek-v4.1-flash-1214-trellismx-tp2"), desktopRow(3, "warmind-1017-native", "warmind-1017-native", { is_default: true })],
 	];
 	const managedRows: ReadonlyArray<FakeRow | undefined> = [
 		undefined,
 		desktopRow(4, MANAGED_PROFILE, "deepseek-v4.1-flash-native", { context_window_k: 64 }),
-		desktopRow(4, MANAGED_PROFILE, "glm-5.3-flash-hyperflare-tp2-v18-uncensored", { context_window_k: 400, is_default: true }),
-		desktopRow(4, MANAGED_PROFILE, "glm-5.3-flash-hyperflare-tp2-v18-uncensored", { context_window_k: 400, base_url: "" }),
+		desktopRow(4, MANAGED_PROFILE, "deepseek-v4.1-flash-1214-trellismx-tp2", { context_window_k: 400, is_default: true }),
+		desktopRow(4, MANAGED_PROFILE, "deepseek-v4.1-flash-1214-trellismx-tp2", { context_window_k: 400, base_url: "" }),
 		desktopRow(4, MANAGED_PROFILE, "warmind-1017-native", { format: "anthropic", is_default: true }),
 	];
 	const settings: readonly FakeSettings[] = [1, 3, 5].flatMap((workers) =>
@@ -355,9 +359,9 @@ describe("syncing ARTEX (model-based, over every starting point and primary)", (
 	it("checks without writing, and predicts exactly what an apply changes", async () => {
 		for (const start of starts) {
 			const fake = fakeArtex(start);
-			const checked = await syncArtex(targetFor("glm"), fakeArtexPort(fake), "check");
+			const checked = await syncArtex(targetFor("duo"), fakeArtexPort(fake), "check");
 			expect(fake.writes).toEqual([]);
-			const applied = await syncArtex(targetFor("glm"), fakeArtexPort(fake), "apply");
+			const applied = await syncArtex(targetFor("duo"), fakeArtexPort(fake), "apply");
 			expect(checked.kind === "checked" && applied.kind === "synced" && checked.drift).toEqual(applied.kind === "synced" ? applied.changes : []);
 		}
 	});
@@ -404,7 +408,7 @@ describe("syncing ARTEX when calls misbehave", () => {
 
 	it("fails on an unreadable ARTEX before writing anything", async () => {
 		const fake = fresh();
-		const sync = await syncArtex(targetFor("glm"), fakeArtexPort(fake, { faults: [{ call: "read settings", how: "refuse" }] }), "apply");
+		const sync = await syncArtex(targetFor("duo"), fakeArtexPort(fake, { faults: [{ call: "read settings", how: "refuse" }] }), "apply");
 		expect(sync).toEqual({ kind: "failed", error: { kind: "request", call: "read settings", detail: "read settings refused" } });
 		expect(fake.writes).toEqual([]);
 	});
@@ -412,7 +416,7 @@ describe("syncing ARTEX when calls misbehave", () => {
 	it("fails without writing when a new profile has no key to carry", async () => {
 		const fake = fresh();
 		const port = fakeArtexPort(fake, { key: async () => { throw new Error("no API key for desktop-vllm"); } });
-		const sync = await syncArtex(targetFor("glm"), port, "apply");
+		const sync = await syncArtex(targetFor("duo"), port, "apply");
 		expect(sync).toEqual({ kind: "failed", error: { kind: "request", call: "save profile", detail: "no API key for desktop-vllm" } });
 		expect(fake.writes).toEqual([]);
 	});
@@ -420,7 +424,7 @@ describe("syncing ARTEX when calls misbehave", () => {
 	it("maps a reply that does not parse to a reply error, writing nothing", async () => {
 		const profiles = fresh();
 		const badProfiles: ArtexPort = { ...fakeArtexPort(profiles), readProfiles: async () => ({ profiles: "x" }) };
-		expect(await syncArtex(targetFor("glm"), badProfiles, "apply")).toEqual({
+		expect(await syncArtex(targetFor("duo"), badProfiles, "apply")).toEqual({
 			kind: "failed",
 			error: { kind: "reply", call: "read profiles", detail: "no profiles list" },
 		});
@@ -428,7 +432,7 @@ describe("syncing ARTEX when calls misbehave", () => {
 
 		const settings = fresh();
 		const badSettings: ArtexPort = { ...fakeArtexPort(settings), readSettings: async () => ({ workers: 0 }) };
-		expect(await syncArtex(targetFor("glm"), badSettings, "apply")).toEqual({
+		expect(await syncArtex(targetFor("duo"), badSettings, "apply")).toEqual({
 			kind: "failed",
 			error: { kind: "reply", call: "read settings", detail: "no positive workers count" },
 		});
@@ -439,7 +443,7 @@ describe("syncing ARTEX when calls misbehave", () => {
 		const fake = fakeArtex({
 			rows: [desktopRow(4, MANAGED_PROFILE, "deepseek-v4.1-flash-native"), desktopRow(5, MANAGED_PROFILE, "warmind-1017-native")],
 		});
-		expect(await syncArtex(targetFor("glm"), fakeArtexPort(fake), "apply")).toEqual({
+		expect(await syncArtex(targetFor("duo"), fakeArtexPort(fake), "apply")).toEqual({
 			kind: "failed",
 			error: { kind: "ambiguous", count: 2 },
 		});
@@ -448,20 +452,20 @@ describe("syncing ARTEX when calls misbehave", () => {
 });
 
 describe("describing a sync", () => {
-	const target = (): ArtexTarget => targetFor("uncensored");
+	const target = (): ArtexTarget => targetFor("deepseek");
 	/** Singular wording needs a one-Lane engine, which no primary is any more: built explicitly. */
 	const narrow = (): ArtexTarget => ({ ...target(), shape: agentShapeFor(1) });
 
 	it("says what changed, and that running tasks keep their workers", () => {
 		const sync: ArtexSync = { kind: "synced", target: narrow(), changes: ["workers 3 → 1", "tasks at once unlimited → 1"] };
 		expect(describeArtexSync(sync)).toBe(
-			"ARTEX now on glm-5.3-flash-hyperflare-tp2-v18-uncensored (400K), 1 worker a task, 1 task at once (workers 3 → 1; tasks at once unlimited → 1). Running tasks keep their workers.",
+			"ARTEX now on deepseek-v4.1-flash-1214-trellismx-tp2 (400K), 1 worker a task, 1 task at once (workers 3 → 1; tasks at once unlimited → 1). Running tasks keep their workers.",
 		);
 	});
 
 	it("says when nothing changed, and plural shapes read right", () => {
-		expect(describeArtexSync({ kind: "synced", target: targetFor("glm"), changes: [] })).toBe(
-			"ARTEX already on glm-5.3-flash-hyperflare-tp2-v18 (400K), 3 workers a task, 2 tasks at once.",
+		expect(describeArtexSync({ kind: "synced", target: targetFor("duo"), changes: [] })).toBe(
+			"ARTEX already on deepseek-v4.1-flash-1214-duo-tp2 (400K), 3 workers a task, 2 tasks at once.",
 		);
 	});
 

@@ -52,6 +52,12 @@ class FamilyTest(unittest.TestCase):
                                               "qwen3.8-27b", "muse-glimmer-30b", "warmind-1017-native", "glm-5.3-uncensored-native"]}
         self.assertEqual(ids, {"deepseek-v4-flash", "deepseek-v4.1-flash", "qwen3.8", "muse-glimmer", "warmind", "glm-5.3-native"})
 
+    def test_both_nano_models_are_one_family_not_warminds(self):
+        nano = ("nemochonk-nano", "NemoChonk Nano")
+        self.assertEqual({page.family_of(n) for n in ["nemochonk-nano-95b-duo-tp1", "warmind-nano-95b-duo-tp1"]}, {nano})
+        self.assertEqual(page.family_of("warmind-1214-duo-tp2")[0], "warmind")
+        self.assertEqual(page.variant_of("nemochonk-nano-95b-duo-tp1", "nemochonk-nano"), "95b-duo-tp1")
+
     def test_the_pre_tracking_aggregate_is_its_own_family(self):
         self.assertEqual(page.family_of(page.LEGACY_MODEL), page.LEGACY_FAMILY)
 

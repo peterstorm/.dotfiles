@@ -41,7 +41,7 @@ Each port lists one id, so that invariant holds unchanged.
 
 ### The proxy
 
-`scripts/inference/deepseek/ds41-1214-duo/warmind_duo_proxy.py`, modelled on jcartu's
+`scripts/inference/deepseek/ds41-1214-duo/warmind_duo_proxy.py` (now `scripts/inference/shared/`), modelled on jcartu's
 `serve/scale_proxy.py` (`jcartu/WARMIND@d162906f`, stdlib only): adds
 `core_parameters.steering_scale` to POSTs on `/v1/chat/completions`, `/v1/completions`,
 `/v1/responses` and `/v1/messages` unless the caller set it, streams SSE through, passes

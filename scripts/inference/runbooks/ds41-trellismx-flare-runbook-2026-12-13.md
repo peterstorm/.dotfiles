@@ -224,7 +224,7 @@ shrink the pool all 8 slots share, so the cap lives in the client.
 | `deepseek/ds41-trellismx/download-ds41-trellismx.sh` | `--plan` (space), `--detach`/`--wait` (download the closure only), `--verify` (hash all, write marker) |
 | `deepseek/ds41-trellismx/Dockerfile`, `build-ds41-trellismx-image.sh` | the pinned Flare 0.7.4 image, with uid 1000's home mapped; checks labels, passwd and `flare --version` |
 | `deepseek/ds41-trellismx/run-ds41-trellismx.sh` | `--preflight`, `--identity`, `--launch` |
-| `deepseek/ds41-trellismx/switch-ds41-trellismx.sh` | `status`/`start`/`stop` through `glm53/hyperflare-switch.sh` |
+| `deepseek/ds41-trellismx/switch-ds41-trellismx.sh` | `status`/`start`/`stop` through `shared/hyperflare-switch.sh` |
 | `tests/ds41-trellismx-contract.sh`, `tests/ds41-trellismx-unit.sh` | static contract; unit and property checks (seeded, deterministic) |
 | `benchmarks/paired-task-bench/` | the paired A/B against the `deepseek` primary |
 

@@ -2,7 +2,7 @@
 # Safely start/stop the DS4 Vision Karmic Kraken v1 profile.
 # v1 is the upstream versioned Karmic Kraken beta image with PROFILE=ds4-vision
 # (TP2/DCP1, DSpark K3, benchmark-arm memory contract); the rollback target is
-# whatever profile set was running before — GLM v14 (or DS4 Vision r21) stays
+# whatever profile set was running before, which stays
 # untouched until this switch is used deliberately. Launch remains transactional
 # at restart=no; only a fully accepted boot is promoted to restart=unless-stopped.
 set -euo pipefail
