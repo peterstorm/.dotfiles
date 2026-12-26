@@ -35,7 +35,7 @@
 # RTX PRO 6000s, comfyui stopped, port 8000 free).
 #
 # Modes:
-#   --preflight   check every pin and built file without touching the GPUs
+#   --preflight   check every pin and built file, and that ComfyUI is off, without touching the GPUs
 #   --install     build the pinned engine and its tools, the tokenizer and the server (once per
 #                 commit; GPUs not needed); build-ds41-1214-native.sh uses the tools
 #   --launch      start the server container (default); returns once it serves, set to restart at boot
@@ -51,6 +51,8 @@ source "$SCRIPT_DIR/../../shared/inference-profile-catalog.sh"
 source "$SCRIPT_DIR/../../shared/inference-store-replicas.sh"
 # shellcheck source=scripts/inference/shared/inference-gpu-session.sh
 source "$SCRIPT_DIR/../../shared/inference-gpu-session.sh"
+# shellcheck source=scripts/inference/shared/comfyui-gpu.sh
+source "$SCRIPT_DIR/../../shared/comfyui-gpu.sh"
 # shellcheck source=scripts/inference/deepseek/ds41-1214-native/pins.sh
 source "$SCRIPT_DIR/pins.sh"
 
@@ -245,6 +247,9 @@ grep -aqF -- '--checkpoint-dir DIR --engram-layout FILE' "$ENGINE" || die "engin
 ((${#INFERENCE_STORE_REPLICAS[@]} == 0)) || inference_engine_reads_replicas "$ENGINE" ||
   die "engine $C12 predates Store replicas: set STORE_REPLICAS="
 
+# In both modes: switch-primary.sh preflights before it stops what serves.
+inference_require_comfyui_off 0,1 || exit 1
+
 if [ "$MODE" = --preflight ]; then
   if [ -n "$engram" ]; then
     [ -x "$ENGRAM_TOOL" ] || die "the Engram copy tool $ENGRAM_TOOL is not installed: ${0##*/} --install"
@@ -257,9 +262,6 @@ if [ "$MODE" = --preflight ]; then
 fi
 
 # --- workstation gates ------------------------------------------------------------------------
-if systemctl is-active --quiet comfyui.service 2>/dev/null; then
-  die "comfyui.service is active; stop it before reserving both GPUs"
-fi
 mapfile -t gpu_rows < <(nvidia-smi --query-gpu=index,name,memory.used --format=csv,noheader,nounits)
 [ "${#gpu_rows[@]}" -eq 2 ] || die "this profile requires exactly two GPUs; found ${#gpu_rows[@]}"
 for row in "${gpu_rows[@]}"; do

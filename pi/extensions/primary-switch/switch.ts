@@ -21,7 +21,7 @@ export const PRIMARY_PROVIDER = "desktop-vllm";
 export const DUO_WARMIND_PROVIDER = "desktop-warmind";
 
 /** The primaries switch-primary.sh can report (it owns which served id each has). */
-export const PRIMARIES = ["deepseek", "deepseek-1214", "warmind", "duo", "duo-warmind", "nano", "nano-warmind"] as const;
+export const PRIMARIES = ["deepseek", "deepseek-1214", "warmind", "duo", "duo-warmind", "nano", "nano-warmind", "glimmer", "glimmer-warmind"] as const;
 export type Primary = (typeof PRIMARIES)[number];
 
 /** The script's vocabulary (`switch-primary.sh [toggle|PRIMARY|status]`). */
@@ -37,13 +37,15 @@ export const PROVIDER_OF: Readonly<Record<Primary, string>> = Object.freeze({
 	"duo-warmind": DUO_WARMIND_PROVIDER,
 	nano: PRIMARY_PROVIDER,
 	"nano-warmind": DUO_WARMIND_PROVIDER,
+	glimmer: PRIMARY_PROVIDER,
+	"glimmer-warmind": DUO_WARMIND_PROVIDER,
 });
 
 // --- the DUO pairs -----------------------------------------------------------------
-// A DUO container serves its stock model (duo, nano: :8000) and WARMIND (duo-warmind,
-// nano-warmind: :8002) at once, so moving between the two changes only the client. Desktop cannot
-// toggle them (switch-primary.sh refuses): which of the two a client uses is the client's state.
-// So Pi resolves toggle from its session, while that session's container serves.
+// A DUO container serves its stock model (duo, nano, glimmer: :8000) and WARMIND (duo-warmind,
+// nano-warmind, glimmer-warmind: :8002) at once, so moving between the two changes only the client.
+// Desktop cannot toggle them (switch-primary.sh refuses): which of the two a client uses is the
+// client's state. So Pi resolves toggle from its session, while that session's container serves.
 
 /** Every DUO primary and its served id (switch-primary.sh's served_of_primary, held equal by switch.test.ts). */
 export const DUO_SERVED = Object.freeze({
@@ -51,6 +53,8 @@ export const DUO_SERVED = Object.freeze({
 	"duo-warmind": "warmind-1214-duo-tp2",
 	nano: "nemochonk-nano-95b-duo-tp1",
 	"nano-warmind": "warmind-nano-95b-duo-tp1",
+	glimmer: "muse-glimmer-1.5-30b-duo-tp1",
+	"glimmer-warmind": "warmind-glimmer-30b-duo-tp1",
 } as const satisfies Partial<Record<Primary, string>>);
 
 export type DuoPrimary = keyof typeof DUO_SERVED;
@@ -63,6 +67,8 @@ const DUO_COUNTERPART: Readonly<Record<DuoPrimary, DuoPrimary>> = Object.freeze(
 	"duo-warmind": "duo",
 	nano: "nano-warmind",
 	"nano-warmind": "nano",
+	glimmer: "glimmer-warmind",
+	"glimmer-warmind": "glimmer",
 });
 
 /** Whether the container serving `active` is the one that serves this DUO primary. */
@@ -98,7 +104,7 @@ export const statusTarget = (active: ServedPrimary, sessionDuo: DuoPrimary | und
 const isPrimary = (word: string): word is Primary => (PRIMARIES as readonly string[]).includes(word);
 
 const REQUEST_HELP: Readonly<Record<SwitchRequest, string>> = {
-	toggle: "stock <-> uncensored: deepseek-1214 <-> warmind (none on deepseek); duo <-> duo-warmind and nano <-> nano-warmind only from a session on one of the two, while its container serves",
+	toggle: "stock <-> uncensored: deepseek-1214 <-> warmind (none on deepseek); duo <-> duo-warmind, nano <-> nano-warmind and glimmer <-> glimmer-warmind only from a session on one of the two, while its container serves",
 	deepseek: "DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare (8 slots, 400K context cap)",
 	"deepseek-1214": "stock DeepSeek-V4.1-Flash-1214 on ds4-native (exact MXFP4), built from its own Checkpoint",
 	warmind: "WARMIND-1214 (jcartu's abliterated 1214) on ds4-native: deepseek-1214 with WARMIND's Backbone",
@@ -106,6 +112,8 @@ const REQUEST_HELP: Readonly<Record<SwitchRequest, string>> = {
 	"duo-warmind": "WARMIND-1214 from the same DUO container, steered by desktop's proxy (:8002; instant to and from duo)",
 	nano: "stock NemoChonk Nano-95B (Mistral 5 Nano preview) from jcartu's WARMIND Nano DUO core on Flare, one GPU, vision (:8000; instant to and from nano-warmind)",
 	"nano-warmind": "WARMIND Nano-95B from the same container, steered by desktop's proxy (:8002; instant to and from nano)",
+	glimmer: "stock Muse Glimmer 1.5 30B (Meta's NVFP4) from jcartu's WARMIND Glimmer DUO core on Flare, one GPU, vision (:8000; instant to and from glimmer-warmind)",
+	"glimmer-warmind": "WARMIND Glimmer 30B from the same container, steered by desktop's proxy (:8002; instant to and from glimmer)",
 	status: "what serves now, what toggle would do, and whether ARTEX matches",
 };
 

@@ -1,4 +1,4 @@
-# The WARMIND endpoint of the DUO primaries (duo, nano): :8002 in front of Flare on :8000.
+# The WARMIND endpoint of the DUO primaries (duo, nano, glimmer): :8002 in front of Flare on :8000.
 #
 # A DUO core serves a stock model and its WARMIND variant from one set of weights, chosen per
 # request by `core_parameters.steering_scale` (absent or 0.0 = stock, 1.0 = WARMIND).
@@ -34,6 +34,7 @@
         "--upstream 127.0.0.1:8000"
         "--model deepseek-v4.1-flash-1214-duo-tp2=warmind-1214-duo-tp2"
         "--model nemochonk-nano-95b-duo-tp1=warmind-nano-95b-duo-tp1"
+        "--model muse-glimmer-1.5-30b-duo-tp1=warmind-glimmer-30b-duo-tp1"
         "--steering-scale 1.0"
       ];
       Restart = "always";

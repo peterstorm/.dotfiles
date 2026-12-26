@@ -35,6 +35,8 @@ const DUO = "deepseek-v4.1-flash-1214-duo-tp2";
 const DUO_WARMIND = "warmind-1214-duo-tp2";
 const NANO = "nemochonk-nano-95b-duo-tp1";
 const NANO_WARMIND = "warmind-nano-95b-duo-tp1";
+const GLIMMER = "muse-glimmer-1.5-30b-duo-tp1";
+const GLIMMER_WARMIND = "warmind-glimmer-30b-duo-tp1";
 /** Every primary's served id; the Record type makes a new primary a compile error until it is listed. */
 const SERVED: Readonly<Record<Primary, string>> = {
 	deepseek: DEEPSEEK,
@@ -44,6 +46,8 @@ const SERVED: Readonly<Record<Primary, string>> = {
 	"duo-warmind": DUO_WARMIND,
 	nano: NANO,
 	"nano-warmind": NANO_WARMIND,
+	glimmer: GLIMMER,
+	"glimmer-warmind": GLIMMER_WARMIND,
 };
 /** Sessions on each DUO container's two models, and one on another primary. */
 const ON_DUO: SessionModel = { provider: PRIMARY_PROVIDER, id: DUO };
@@ -58,7 +62,7 @@ const ON_WARMIND: SessionModel = { provider: PRIMARY_PROVIDER, id: WARMIND };
  */
 const RETIRED = ["glm", "uncensored", "glm-native", "uncensored-native", "cyber-native", "trellis"] as const;
 /** The DUO containers' pairs, stock then steered, and every primary in one. */
-const PAIRS = [["duo", "duo-warmind"], ["nano", "nano-warmind"]] as const;
+const PAIRS = [["duo", "duo-warmind"], ["nano", "nano-warmind"], ["glimmer", "glimmer-warmind"]] as const;
 const DUO_PRIMARIES = PAIRS.flat();
 const served = (primary: Primary) => ({ primary, servedId: SERVED[primary] });
 const SCRIPT = join(import.meta.dir, "../../../scripts/inference/switch-primary.sh");
@@ -157,7 +161,8 @@ describe("parsing the /switch request", () => {
 
 	it("completes request words by prefix, each with a description", () => {
 		expect(switchCompletions("").map((item) => item.value)).toEqual([...SWITCH_REQUESTS]);
-		expect(switchCompletions("g")).toEqual([]);
+		expect(switchCompletions("g").map((item) => item.value)).toEqual(["glimmer", "glimmer-warmind"]);
+		expect(switchCompletions("glm")).toEqual([]);
 		expect(switchCompletions("u")).toEqual([]);
 		expect(switchCompletions("n").map((item) => item.value)).toEqual(["nano", "nano-warmind"]);
 		expect(switchCompletions("d").map((item) => item.value)).toEqual(["deepseek", "deepseek-1214", "duo", "duo-warmind"]);
@@ -227,7 +232,7 @@ describe("parsing the switch-primary.sh report", () => {
 		// `model` stage ("is served but missing from pi/models.json"); catch that here.
 		for (const primary of PRIMARIES) expect(catalogModelIds(PROVIDER_OF[primary])).toContain(SERVED[primary]);
 		// desktop-warmind is the proxy's port and offers only the steered models, one served at a time.
-		expect(catalogModelIds(DUO_WARMIND_PROVIDER)).toEqual([DUO_WARMIND, NANO_WARMIND]);
+		expect(catalogModelIds(DUO_WARMIND_PROVIDER)).toEqual(PAIRS.map(([, steered]) => SERVED[steered]));
 	});
 
 	it("agrees with the script on each primary's provider and port, and on every DUO primary's id", () => {
@@ -284,6 +289,8 @@ describe("the DUO pairs", () => {
 		expect(duoPrimaryOf(ON_DUO_WARMIND)).toBe("duo-warmind");
 		expect(duoPrimaryOf(ON_NANO)).toBe("nano");
 		expect(duoPrimaryOf(ON_NANO_WARMIND)).toBe("nano-warmind");
+		expect(duoPrimaryOf({ provider: PRIMARY_PROVIDER, id: GLIMMER })).toBe("glimmer");
+		expect(duoPrimaryOf({ provider: DUO_WARMIND_PROVIDER, id: GLIMMER_WARMIND })).toBe("glimmer-warmind");
 		expect(duoPrimaryOf(ON_WARMIND)).toBeUndefined();
 		expect(duoPrimaryOf(undefined)).toBeUndefined();
 		// The right id under the wrong provider is not the DUO model (and the reverse).

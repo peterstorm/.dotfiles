@@ -108,6 +108,8 @@ esac
 EOF
 printf '#!/bin/sh\nexit 0\n' >"$stubs/git"
 printf '#!/bin/sh\nexit 0\n' >"$stubs/mountpoint"
+# systemctl is-active --quiet UNIT: only STUB_COMFYUI runs.
+printf '#!/bin/sh\n[ "$3" = "${STUB_COMFYUI:-none}" ]\n' >"$stubs/systemctl"
 # df --output=avail -B1 PATH: STUB_FREE bytes on every file system.
 printf '#!/bin/sh\necho Avail\necho "${STUB_FREE:-999999999999999}"\n' >"$stubs/df"
 # bun hf-backbone/cli.ts plan|download ...: the download writes a Backbone naming STUB_SOURCE.
@@ -265,6 +267,11 @@ launch_passes -- --preflight
 launch_passes ENGRAM= -- --preflight
 [[ "$out" == *"Engram rows from the Checkpoint"* && -z "$runs" ]] || fail "preflight without a copy: $out $runs"
 launch_dies "does not check against" STUB_CHECK_STATUS=1 -- --preflight
+# ComfyUI on GPU 1 is known before anything stops: the preflight switch-primary.sh runs refuses it.
+for unit in comfyui.service comfyui-qwen21.service; do
+  launch_dies "$unit is active; stop it before reserving GPU 1" STUB_COMFYUI="$unit" -- --preflight
+  [ -z "$runs" ] || fail "a refused preflight ran a container: $runs"
+done
 launch_dies "ENGRAM is an absolute path" ENGRAM=relative -- --preflight
 launch_dies "is the file $native/experts.ds4n is" ENGRAM="$native/experts.ds4n" -- --preflight
 
