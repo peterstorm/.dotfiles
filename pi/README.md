@@ -577,7 +577,7 @@ instead of a fixed id:
 | desktop-vllm model (any primary, even one that is not the served one) | The model desktop-vllm serves now, at `max` (`local-desktop-children-use-served`). Refused while the desktop is down: such a parent has no other model |
 | Any other local model (e.g. `llama.cpp/*`) | The local parent itself (`other-local-children-inherit-parent`): desktop-vllm's served model says nothing about it |
 | Cloud model, agent `worker` | The cloud parent itself (`cloud-workers-use-parent`) |
-| Any other cloud or unknown model | The model desktop-vllm serves now, at `max`; while the desktop is down the cloud parent itself, and after it `claude` and `agy` for a subagent that only reads (`cloud-children-use-served`) |
+| Any other cloud or unknown model | The model desktop-vllm serves now, at `max`; while the desktop is down the cloud parent itself, and after it `claude` and `agy` for a subagent that only reads, and `claude` for an implementer in a worktree of its own (`cloud-children-use-served`) |
 
 ```json
 {
@@ -633,8 +633,10 @@ that subscription. The subagent looks like any other: its reads appear as they h
 shown the same way. Three limits:
 
 - Only a subagent whose `tools` are all `read`, `grep`, `find` or `ls` runs there, and two of Loom's
-  verifiers. Any other goes to the next backend, or is refused with the reason.
-- Loom runs them (its ADR-0183), so its package must be loaded in the session.
+  verifiers. `claude` also takes Loom's implementers when the project gives each attempt a worktree of its own
+  (`attemptWorktrees`): Loom then judges its every tool call as it does a Pi child's. That needs `bun` on
+  `PATH`. Any other subagent goes to the next backend, or is refused with the reason.
+- Loom runs them (its ADR-0183 and ADR-0184), so its package must be loaded in the session.
 - Once subagents find 80% of your Claude week used, `claude` counts as out until the week resets, so the
   rest is yours. For another share, set `PI_CLAUDE_WEEKLY_SHARE` (1 to 100) before you start Pi. If
   `claude` is already out because of the share, also run `/backends reset`.
@@ -655,7 +657,7 @@ once when a backend goes down or comes back, and a result that fell back says so
 
 A choice lasts until Pi exits. Outages are shared by every session through
 `~/.pi/agent/cache/backend-outages.json`, each until the reset time the provider gave (15 minutes for a
-usage limit without one, 5 for a refused login, 1 or 2 for the rest). Pi has retried a request for about
+usage limit without one, 5 for a refused login or a `claude` that ended before it worked, 1 or 2 for the rest). Pi has retried a request for about
 20 seconds before it reports such an error, so one dropped connection records nothing. When the time
 is over the backend is tried again; if it still fails, that costs one failed launch. A `subagent` call that
 is already running keeps the outages it met itself, also after `/backends reset`.

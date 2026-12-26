@@ -139,9 +139,15 @@ export type RoutingRequest = Readonly<{
 	served?: ServedModels;
 	/** What the shell observed for `firstAvailable` lists. Absent is nothing observed: no login is proven. */
 	backends?: BackendObservation;
-	/** Why no CLI backend can do this work, null when they can. Absent is no Loom to run them. */
-	cliRefusal?: string | null;
+	/** Why each CLI backend cannot do this work, null where it can. Absent is no Loom to run them. */
+	cliRefusals?: CliRefusals;
 }>;
+
+export type CliRefusals = Readonly<Record<CliBackend, string | null>>;
+
+/** What `refusal` says of each CLI backend. */
+export const cliRefusalsBy = (refusal: (backend: CliBackend) => string | null): CliRefusals =>
+	Object.freeze({ agy: refusal("agy"), claude: refusal("claude") });
 
 /**
  * provider -> the model it serves now, or why that could not be determined.
@@ -634,14 +640,16 @@ const down = (reason: string): Unavailable => Object.freeze({ cause: "down", rea
 const notSetUp = (reason: string): Unavailable => Object.freeze({ cause: "not-set-up", reason });
 
 /** Why `provider` can never take this work, or null when it can: only a CLI backend is limited so. */
-const unfitReason = (provider: string, { cliRefusal = "Loom, which runs it, is not loaded" }: Pick<RoutingRequest, "cliRefusal">): string | null =>
-	isCliBackend(provider) ? cliRefusal : null;
+const unfitReason = (provider: string, { cliRefusals }: Pick<RoutingRequest, "cliRefusals">): string | null => {
+	if (!isCliBackend(provider)) return null;
+	return cliRefusals === undefined ? "Loom, which runs it, is not loaded" : cliRefusals[provider];
+};
 
 /** Why `provider` cannot take a launch of `id` now, or undefined when it can. */
 function unavailability(
 	policy: ModelRoutingPolicy,
 	{ provider, id }: ModelReference,
-	request: Pick<RoutingRequest, "served" | "cliRefusal">,
+	request: Pick<RoutingRequest, "served" | "cliRefusals">,
 	{ logins, outages, failed }: BackendObservation,
 ): Unavailable | undefined {
 	const unfit = unfitReason(provider, request);
@@ -667,7 +675,7 @@ export type BackendStatus = Readonly<{ entry: string }> &
 export function backendStatus(
 	policy: ModelRoutingPolicy,
 	entry: BackendEntry,
-	request: Pick<RoutingRequest, "parent" | "served" | "backends" | "cliRefusal">,
+	request: Pick<RoutingRequest, "parent" | "served" | "backends" | "cliRefusals">,
 ): BackendStatus {
 	const backends = request.backends ?? NO_BACKEND_OBSERVATION;
 	const unavailable = (why: Unavailable): BackendStatus => Object.freeze({ entry: entry.name, kind: "unavailable", ...why });
