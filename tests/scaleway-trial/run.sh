@@ -7,6 +7,8 @@
 #   tests/scaleway-trial/run.sh ready      wait for that again, if "up" gave up
 #   tests/scaleway-trial/run.sh egress     what each pod can and cannot connect to
 #   tests/scaleway-trial/run.sh rollout    a changed setting rolls the server, and no request fails
+#   tests/scaleway-trial/run.sh release IMAGE    another version, newer or older: its migrations run, it replaces the
+#                                                one that runs, and no request fails
 #   tests/scaleway-trial/run.sh reboot     the site comes back by itself
 #   tests/scaleway-trial/run.sh ssh ...    a command on the node (or a shell)
 #   tests/scaleway-trial/run.sh down       stop it; its files stay in $TRIAL until you delete them
@@ -159,25 +161,57 @@ egress() {
   expect "any other pod of the namespace" chatbot app=other
 }
 
-rollout() { # three times, each under load: what goes wrong takes a fraction of a second
-  local before after bad load round log=$TRIAL/rollout.log
-  trap 'node rm -f /run/load; wait' EXIT # also when a step below fails
+# under_load COMMAND...: visitors keep asking for the widget while it runs, and none may be refused. What goes wrong
+# in a rollout takes a fraction of a second.
+under_load() {
+  local bad load log=$TRIAL/load.log
+  trap 'node rm -f /run/load; wait' EXIT # also when the command fails
   node touch /run/load # it runs for as long as this file is there: killing ssh would leave it running
   node "ip netns exec outside sh -c 'for i in 1 2 3 4; do while [ -e /run/load ]; do curl -sk -o /dev/null -w \"%{http_code}\n\" --max-time 10 --resolve $HOST:443:$NODE https://$HOST/widget/chatbot.js; sleep 0.05; done & done; wait'" >"$log" &
   load=$!
-  replaced() { after=$(node kubectl -n chatbot get pods -l app=chatbot -o name) && [ -n "$after" ] && [ "$after" != "$before" ] && [ "$(wc -l <<<"$after")" -eq 1 ]; }
-  for round in 1 2 3; do
-    before=$(node kubectl -n chatbot get pods -l app=chatbot -o name)
-    sed -i "s/^CHAT_DAILY_COST_ALERT_USD=.*/CHAT_DAILY_COST_ALERT_USD=0.4$RANDOM/" "$work/$APP/settings.env"
-    push "another warning level"
-    node kubectl -n argocd annotate application chatbot argocd.argoproj.io/refresh=normal --overwrite >/dev/null
-    wait_for 600 "the new server has replaced the old one ($round of 3)" replaced
-  done
+  "$@"
   sleep 3; node rm /run/load; wait "$load"; trap - EXIT
   bad=$(grep -vc '^200$' "$log" || true)
   [ "$(wc -l <"$log")" -gt 200 ] || fail "too few requests to say anything"
-  [ "$bad" -eq 0 ] || fail "$bad of $(wc -l <"$log") requests failed during the rollouts: $(sort "$log" | uniq -c | tr '\n' ' ')"
-  say "$(wc -l <"$log") requests during them, none failed"
+  [ "$bad" -eq 0 ] || fail "$bad of $(wc -l <"$log") requests failed meanwhile: $(sort "$log" | uniq -c | tr '\n' ' ')"
+  say "$(wc -l <"$log") requests meanwhile, none failed"
+}
+refresh() { node kubectl -n argocd annotate application chatbot argocd.argoproj.io/refresh=normal --overwrite >/dev/null; }
+server() { node kubectl -n chatbot get pods -l app=chatbot -o name; }
+
+rollout() { under_load three_rollouts; }
+three_rollouts() {
+  local before after round
+  replaced() { after=$(server) && [ -n "$after" ] && [ "$after" != "$before" ] && [ "$(wc -l <<<"$after")" -eq 1 ]; }
+  for round in 1 2 3; do
+    before=$(server)
+    sed -i "s/^CHAT_DAILY_COST_ALERT_USD=.*/CHAT_DAILY_COST_ALERT_USD=0.4$RANDOM/" "$work/$APP/settings.env"
+    push "another warning level"
+    refresh
+    wait_for 600 "the new server has replaced the old one ($round of 3)" replaced
+  done
+}
+
+release() { # the runbook's steps 6 to 8, for a newer image or an older one
+  local image=${1:?which image?} tag
+  tag=trial-$(docker image inspect "$image" --format '{{.Id}}' | cut -d: -f2 | cut -c1-12) || fail "no image $image"
+  docker tag "$image" "ghcr.io/peterstorm/chatbot:$tag"
+  docker save "ghcr.io/peterstorm/chatbot:$tag" -o "$TRIAL/$tag.tar"
+  node k3s ctr images import "/trial/$tag.tar" >/dev/null
+  rm "$TRIAL/$tag.tar"
+  under_load deploy "$tag"
+}
+deploy() {
+  local tag=$1
+  runs() { # one server and it is the new one; otherwise what stands in the way
+    local pods; pods=$(node "kubectl -n chatbot get pods -l 'app in (chatbot, chatbot-migrate)' --no-headers -o custom-columns=:.metadata.name,:.spec.containers[0].image,:.status.phase,:.status.containerStatuses[0].ready,:.status.containerStatuses[0].restartCount")
+    [ "$(grep -v '^chatbot-migrate' <<<"$pods" | awk '{print $2, $3, $4}')" = "ghcr.io/peterstorm/chatbot:$tag Running true" ] || { printf '%s\n' "$pods"; return 1; }
+  }
+  yq -i ".images[0].newTag = \"$tag\"" "$work/$APP/kustomization.yaml"
+  push "$tag"
+  refresh
+  wait_for "${RELEASE_WAIT:-600}" "$tag has replaced the other version" runs
+  wait_for 120 "the chatbot: synced and healthy" synced chatbot
 }
 
 reboot() {
@@ -198,7 +232,7 @@ down() {
 
 command=${1:-}; [ $# -eq 0 ] || shift
 case $command in
-  up | ready | egress | rollout | reboot | down) "$command" "$@" ;;
+  up | ready | egress | rollout | release | reboot | down) "$command" "$@" ;;
   ssh) node "$@" ;;
-  *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
