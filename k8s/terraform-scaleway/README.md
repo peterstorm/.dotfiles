@@ -184,8 +184,8 @@ reinstall, replace the server, which keeps the old disk (and its bill) until you
 On first boot k3s installs Cilium (as a bootstrap chart, on the host network: there is no pod
 network before it), then Argo CD, then the root ApplicationSet, which deploys every directory of
 `k8s/argocd-scaleway` from `main` on GitHub. Only what is on `main` is deployed. The
-first sync can take three minutes: the ApplicationSet controller tries before the repo server is up,
-then waits that long to retry.
+first sync can take three minutes: the ApplicationSet controller tries before the repo server is up, or before
+Argo CD has made its project `default`, then waits that long to retry.
 
 Check:
 
@@ -251,14 +251,15 @@ timed out. `tests/scaleway-chatbot-egress-contract.sh` holds the rules to the wo
 
 **Try a change before it goes to `main`** with `tests/scaleway-trial/run.sh`: this node in a local VM, with the
 real image and stand-ins for the database, Let's Encrypt and GitHub. Its header lists the steps: from nothing to
-a page over HTTPS, what each pod can reach, a rollout without a failed request, and a reboot.
+a page over HTTPS, what each pod can reach, a rollout without a failed request, another version of the chatbot
+(newer, or older for a rollback), and a reboot.
 
-What a failure looks like, each tried in a local VM of this node on 2026-12-25:
+What a failure looks like, each tried in a local VM of this node, last on 2026-12-27:
 
 | What fails | What happens |
 |---|---|
 | A migration | The old server keeps answering. The migrations before the failed one stay applied, and unless one of them extended the list of audit events (the runbook's "Rollback"), the old server can restart. Argo CD retries five times, each time with the newest commit |
-| A setting or key the server refuses | The new pod restarts with the reason in its log, the old one keeps answering |
+| A setting or key the server refuses, or a version that cannot start | The new pod restarts with the reason in its log, the old one keeps answering. The next commit replaces it |
 | The node reboots | The site is back after about two and a half minutes. The server restarts a few times until Redis answers |
 
 After five failed retries Argo CD waits for the next commit; an empty one will do
