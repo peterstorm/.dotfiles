@@ -17,8 +17,9 @@ done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # Fixtures, not credentials.
-CLAUDE=sk-ant-fixture-claude-0001 RESEND=re_fixture_resend_0001 GITHUB=ghp_fixtureGithub0001 PASSWORD='p@ss/w:rd#1'
-good="$CLAUDE"$'\n'"$RESEND"$'\n'"$GITHUB"$'\n'
+CLAUDE=sk-ant-fixture-claude-0001 RESEND=re_fixture_resend_0001 GITHUB=ghp_fixtureGithub0001 PASSWORD='p@ss/w:rd#1' ALERTS=operator+chat@example.test
+keys="$CLAUDE"$'\n'"$RESEND"$'\n'"$GITHUB"$'\n'
+good="$keys$ALERTS"$'\n'
 mkdir "$tmp/bin"
 for t in curl jq sops; do ln -s "$ROOT/tests/fixtures/fake-chatbot-tools.sh" "$tmp/bin/$t"; done
 ln -s "$ROOT/tests/fixtures/fake-scaleway-terraform.sh" "$tmp/bin/terraform"
@@ -48,7 +49,7 @@ seal() { # seal STDIN [ENV=value ...]
   RC=0
   OUT=$(printf '%s' "$stdin" | env PATH="$tmp/bin:$PATH" CURL="$tmp/bin/curl" FAKE_SENT="$tmp/sent" TERRAFORM="$tmp/bin/terraform" FAKE_ARGV="$tmp/argv" "$@" \
     sh "$repo/scripts/seal-scaleway-chatbot.sh" 2>&1) || RC=$?
-  for secret in "$CLAUDE" "$RESEND" "$GITHUB" "$PASSWORD"; do
+  for secret in "$CLAUDE" "$RESEND" "$GITHUB" "$PASSWORD" "$ALERTS"; do
     case "$OUT" in *"$secret"*) fail "a secret was printed" ;; esac
     if grep -qF -- "$secret" "$tmp/argv"; then fail "a secret reached argv"; fi
     if [ -e "$sealed" ] && grep -qF -- "$secret" "$sealed"; then fail "a secret is in the sealed file in plaintext"; fi
@@ -62,6 +63,7 @@ build() { kustomize build --enable-alpha-plugins --enable-exec "$repo/$APP"; }
 fresh
 seal "$good"; sealed_ok "a first run"
 [ "$(env_of CLAUDE_API_KEY)|$(env_of RESEND_API_KEY)" = "$CLAUDE|$RESEND" ] || fail "the API keys"
+[ "$(env_of ALERT_EMAIL_TO)" = "$ALERTS" ] || fail "the address for alerts"
 [ "$(env_of DATABASE_URL)" = 'postgres://chatbot:p%40ss%2Fw%3Ard%231@172.16.32.7:5432/chatbot?sslmode=verify-full' ] || fail "DATABASE_URL: $(env_of DATABASE_URL)"
 env_of APP_ENCRYPTION_KEY | jq -e '.current.key_id == "v1" and (.current.key | test("^[A-Za-z0-9+/]{43}=$")) and .retired == []' >/dev/null || fail "APP_ENCRYPTION_KEY"
 [ "$(generated | sort -u | wc -l)" -eq 4 ] || fail "the four generated secrets must differ"
@@ -171,8 +173,9 @@ seal "$good" FAKE_DB_PORT=5433;                 kept 1 "a database port that the
 seal "$good" FAKE_CA=nonsense;                  kept 1 "a CA that is not PEM"
 seal "$good" FAKE_RESEND=200;                   sealed_ok "a Resend key with full access"
 copy=$(cat "$sealed")
-for bad in "" "$CLAUDE"$'\n' "$RESEND"$'\n'"$CLAUDE"$'\n'"$GITHUB"$'\n' "$CLAUDE"$'\n'"$RESEND"$'\n'"github_pat_x"$'\n' \
-  "$CLAUDE\""$'\n'"$RESEND"$'\n'"$GITHUB"$'\n'; do
+for bad in "" "$CLAUDE"$'\n' "$RESEND"$'\n'"$CLAUDE"$'\n'"$GITHUB"$'\n'"$ALERTS" "$CLAUDE"$'\n'"$RESEND"$'\n'"github_pat_x"$'\n'"$ALERTS" \
+  "$CLAUDE\""$'\n'"$RESEND"$'\n'"$GITHUB"$'\n'"$ALERTS" "$keys" "$keys"operator "$keys"@example.test "$keys"operator@example \
+  "$keys"a@b@example.test "$keys"a@example.test,b@example.test "$keys"'a b@example.test' "$keys"a@example.test.; do
   seal "$bad"; kept 2 "malformed input"
   [ ! -s "$tmp/argv" ] || fail "malformed input still made a request"
 done
