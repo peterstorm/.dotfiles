@@ -26,7 +26,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       # The pause before the stop (below), then a shutdown that drains chats and jobs for up to 28 seconds
-      # and closes its connections.
+      # and closes its connections, and up to 3 more to email an alert that is still waiting.
       terminationGracePeriodSeconds: 45
       imagePullSecrets:
         - name: ghcr

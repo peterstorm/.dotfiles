@@ -4,11 +4,15 @@
 # again to change a key. Needs an operator's age key: the database password comes from
 # secrets/hosts/scaleway/postgres.yaml.
 #
-# zsh (prompts for all three, so nothing has to be edited into the command line):
+# zsh (prompts for all four, so nothing has to be edited into the command line):
 #   read -rs 'C?Claude API key: ' && echo && read -rs 'R?Resend API key: ' && echo \
 #     && read -rs 'G?GitHub token (classic, read:packages only): ' && echo \
-#     && printf '%s\n%s\n%s\n' "$C" "$R" "$G" | scripts/seal-scaleway-chatbot.sh
-#   unset C R G
+#     && read -r 'A?Email address for alerts: ' \
+#     && printf '%s\n%s\n%s\n%s\n' "$C" "$R" "$G" "$A" | scripts/seal-scaleway-chatbot.sh
+#   unset C R G A
+#
+# The address gets an email when something goes wrong on the server. It is sealed because this repository
+# is public; nothing prints it.
 #
 # The app's own four secrets (the two session secrets, the email HMAC secret and the encryption key) are
 # generated on the first run and KEPT on every later one. Replacing them would log everyone out, cut the
@@ -35,22 +39,29 @@ owner=peterstorm
 package=$owner/chatbot
 
 usage() {
-  printf '%s\n' "usage: three lines on stdin (Claude key, Resend key, GitHub token) | $0" >&2
+  printf '%s\n' "usage: four lines on stdin (Claude key, Resend key, GitHub token, email address for alerts) | $0" >&2
   exit 2
 }
 
 CLAUDE=
 RESEND=
 GITHUB=
+ALERTS=
 IFS= read -r CLAUDE || true
 IFS= read -r RESEND || true
 IFS= read -r GITHUB || true
+IFS= read -r ALERTS || true
 # No quote, backslash or space either: the values go into a quoted curl config.
 for value in "$CLAUDE" "$RESEND" "$GITHUB"; do
   case $value in '' | *[!A-Za-z0-9_-]*) usage ;; esac
 done
 case $CLAUDE in sk-ant-*) ;; *) echo "the Claude key should start with sk-ant-; were the lines swapped?" >&2; usage ;; esac
 case $RESEND in re_*) ;; *) echo "the Resend key should start with re_; were the lines swapped?" >&2; usage ;; esac
+case $ALERTS in
+  '' | *[!A-Za-z0-9._%+@-]* | *@*@* | @* | *@ | *@.* | *. ) echo "the fourth line should be one email address, for alerts" >&2; usage ;;
+  *@*.*) ;;
+  *) echo "the fourth line should be one email address, for alerts" >&2; usage ;;
+esac
 case $GITHUB in ghp_*) ;; *) echo "the GitHub token should be a classic one (ghp_): ghcr.io takes no other kind" >&2; usage ;; esac
 
 read_database_endpoint
@@ -104,13 +115,14 @@ echo "ok: the token can pull $package"
 # One List, so that one file holds three Secrets. needs-hash puts a hash of the content in the name of the
 # two the server reads, so a new value rolls it. How Argo CD treats them is in kustomization.yaml.
 G="$generated" C="$CLAUDE" R="$RESEND" P="$db_password" H="$db_host" T="$db_port" CA="$db_ca" \
-  U="$owner" K="$GITHUB" jq -n '
+  U="$owner" K="$GITHUB" A="$ALERTS" jq -n '
   def secret(name; hash): {apiVersion: "v1", kind: "Secret", metadata: ({name: name}
     + if hash then {annotations: {"kustomize.config.k8s.io/needs-hash": "true"}} else {} end)};
   {apiVersion: "v1", kind: "List", items: [
     secret("chatbot-env"; true) + {type: "Opaque", stringData: ((env.G | fromjson) + {
       CLAUDE_API_KEY: env.C,
       RESEND_API_KEY: env.R,
+      ALERT_EMAIL_TO: env.A,
       DATABASE_URL: "postgres://chatbot:\(env.P | @uri)@\(env.H):\(env.T)/chatbot?sslmode=verify-full"})},
     secret("chatbot-database-ca"; true) + {type: "Opaque", stringData: {"database-ca.crt": env.CA}},
     secret("ghcr"; false) + {type: "kubernetes.io/dockerconfigjson", stringData: {".dockerconfigjson":

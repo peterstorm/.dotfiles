@@ -137,13 +137,16 @@ and CA, the token that pulls the image, and four secrets the script generates it
 
 - **Claude API key**;
 - **Resend API key** with sending access only;
-- **GitHub token**, a classic one with `read:packages` and nothing else (ghcr.io takes no other kind).
+- **GitHub token**, a classic one with `read:packages` and nothing else (ghcr.io takes no other kind);
+- **email address for alerts**: who hears that something is wrong on the server. Sealed too, because this
+  repository is public.
 
 ```zsh
 read -rs 'C?Claude API key: ' && echo && read -rs 'R?Resend API key: ' && echo \
   && read -rs 'G?GitHub token (classic, read:packages only): ' && echo \
-  && printf '%s\n%s\n%s\n' "$C" "$R" "$G" | scripts/seal-scaleway-chatbot.sh
-unset C R G
+  && read -r 'A?Email address for alerts: ' \
+  && printf '%s\n%s\n%s\n%s\n' "$C" "$R" "$G" "$A" | scripts/seal-scaleway-chatbot.sh
+unset C R G A
 ```
 
 Run it again to change a key; the server rolls when the file is on `main` (a new GitHub token rolls
