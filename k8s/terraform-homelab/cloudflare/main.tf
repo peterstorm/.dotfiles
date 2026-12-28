@@ -62,6 +62,17 @@ resource "cloudflare_dns_record" "dotslash_dev_www" {
   ttl     = 1
 }
 
+# The chatbot on the Scaleway node (k8s/terraform-scaleway, output server_ip). Not proxied: the node gets
+# its own certificate from Let's Encrypt, and the chatbot trusts one proxy, its own ingress, to say who the visitor is.
+resource "cloudflare_dns_record" "dotslash_dev_chat" {
+  zone_id = var.cloudflare_dotslash_zone_id
+  name    = "chat"
+  content = "51.15.46.88"
+  type    = "A"
+  proxied = false
+  ttl     = 300
+}
+
 # What other mail servers should do with mail that claims to be from dotslash.dev but is not.
 # p=none only asks for reports. Tighten to quarantine once DKIM is set up and the reports show
 # that our own mail passes.
