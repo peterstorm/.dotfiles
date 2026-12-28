@@ -235,6 +235,11 @@ describe("subagent model routing adapter", () => {
 		expect(Object.keys(snapshot.served ?? {})).toEqual(["desktop-vllm"]);
 	});
 
+	it("keeps a parent's id with a slash whole, and takes no provider with one for another", () => {
+		expect(parentBinding({ provider: "openrouter", id: "qwen/qwen4" }, undefined)?.model).toMatchObject({ provider: "openrouter", id: "qwen/qwen4" });
+		expect(parentBinding({ provider: "my/llm", id: "x" }, undefined)).toBeUndefined();
+	});
+
 	it("does not parse an opaque declaration before applying a local override", () => {
 		const routed = resolveSubagentRoute(
 			{

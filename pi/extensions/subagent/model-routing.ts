@@ -88,7 +88,8 @@ export function parentBinding(
 ): ModelBinding | undefined {
 	if (!model) return undefined;
 	const parsed = parseModelReference(`${model.provider}/${model.id}`);
-	if (!parsed.ok) return undefined;
+	// The name is cut at its first slash, so a provider with one in it would be another.
+	if (!parsed.ok || parsed.value.provider !== model.provider) return undefined;
 	return Object.freeze({
 		model: parsed.value,
 		...(thinkingLevel ? { thinkingLevel } : {}),
