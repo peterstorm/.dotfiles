@@ -299,5 +299,4 @@ Redis's volume survives a mistaken `terraform destroy`; delete the volume by han
 
 ## Not here yet
 
-- The chatbot's image: `kustomization.yaml` names a digest of zeros until the first one is published.
 - The DNS record, made by hand.
