@@ -23,7 +23,7 @@
 #      to record them). A new one fails. A managed Kubernetes Secret, or the decrypted contents of a
 #      data "sops_file" that are not identifiers, fail too.
 #   5. No value read from an ephemeral sops file appears in ANY terraform.tfstate* file, backups
-#      included. Anything that would make this search nothing (a missing or key-less file, a
+#      included; identifiers (*_id) may, as providers record them on every resource. Anything that would make this search nothing (a missing or key-less file, a
 #      decrypt that fails for any reason but "no usable age key", a search that errors) is a
 #      violation; the only skip is a visible "no usable age key".
 #
@@ -47,7 +47,7 @@ MIN_SOPS_PROVIDER=1.3.0
 ALLOWED_STATE_SECRETS='cloudflare_zero_trust_access_service_token.client_secret'
 ALLOWED_OUTPUT_SECRETS='output.ssh_access_client_secrets output.vllm_access_client_secret'
 # The one definition of an identifier KEY in a sops file (zone_id, account_id): the static check
-# greps with it and the state check receives it as a jq argument.
+# greps with it, the state check receives it as a jq argument, and the search of state skips it.
 ID_KEY_RE='_id$'
 
 failures=0
@@ -362,6 +362,7 @@ else
         continue
       fi
       for key in $keys; do
+        if printf '%s\n' "$key" | grep -qE "$ID_KEY_RE"; then continue; fi
         rc=0
         val="$(sops -d --extract "[\"$key\"]" "$file" 2>"$tmp/sops.err")" || rc=$?
         case "$rc" in
