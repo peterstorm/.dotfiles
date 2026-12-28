@@ -51,6 +51,8 @@ const savedEnv = new Map(ENV.map((key) => [key, process.env[key]]));
 let root: string;
 let server: ReturnType<typeof Bun.serve>;
 let serves: string | null;
+/** How often the server was asked what it serves. */
+let probes: number;
 let logins: Record<string, boolean>;
 
 const writePolicy = (targets: Record<string, unknown>, firstAvailable: readonly string[]): void =>
@@ -65,8 +67,9 @@ const writePolicy = (targets: Record<string, unknown>, firstAvailable: readonly 
 beforeEach(() => {
 	root = mkdtempSync(join(tmpdir(), "subagent-fallback-"));
 	serves = "glm";
+	probes = 0;
 	logins = { "openai-codex": true, google: true };
-	server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (serves === null ? new Response("down", { status: 503 }) : Response.json({ data: [{ id: serves }] })) });
+	server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (probes++, serves === null ? new Response("down", { status: 503 }) : Response.json({ data: [{ id: serves }] })) });
 	mkdirSync(join(root, ".pi", "agents"), { recursive: true });
 	writeFileSync(join(root, ".pi", "agents", "fixture.md"), "---\nname: fixture\ndescription: fallback fixture\nwork: implement\n---\nDo the task.\n");
 	writeFileSync(join(root, ".pi", "agents", "reader.md"), "---\nname: reader\ndescription: only reads\nwork: plan\ntools: read, grep\n---\nRead.\n");
@@ -146,7 +149,7 @@ function host(cliWorkers?: CliWorkerPort, refusal?: string, entries: unknown[] =
 			if (only === undefined) throw new Error("no result");
 			return only;
 		},
-		backends: async (args: string) => { await commands.get("backends")?.handler(args, ctx); return notices.at(-1); },
+		backends: async (args: string, where: Readonly<{ hasUI?: boolean }> = {}) => { await commands.get("backends")?.handler(args, { ...ctx, ...where }); return notices.at(-1); },
 		/** Opens the screen as a user who takes the items at these places in each menu, then goes back. */
 		screen: async (...places: readonly (number | (() => number))[]) => {
 			const left = [...places];
@@ -252,6 +255,54 @@ describe("a subagent on a firstAvailable route", () => {
 		const result = await host().run({ agent: "fixture", task }, { [PARENT]: { stderr: "No API key found for openai-codex.\n" } });
 		expect(launched()).toEqual([PARENT, GEMINI]);
 		expect(result.details.results[0]?.exitCode).toBe(0);
+	});
+
+	it("records an outage also where the policy gives one route, for the lists of others", async () => {
+		writeFileSync(join(root, "model-routing.json"), JSON.stringify({
+			schemaVersion: 1, defaultClass: "cloud", modelClasses: { local: ["desktop-vllm/*"] }, targets: {},
+			rules: [{ id: "cloud", when: { parentClass: "cloud" }, use: { kind: "parent" } }],
+		}));
+		expect((await host().one({ [PARENT]: QUOTA })).stopReason).toBe("error");
+		expect(launched()).toEqual([PARENT]);
+		expect(Object.keys(JSON.parse(readFileSync(outageFile(), "utf8")).outages)).toEqual(["openai-codex"]);
+	});
+
+	it("shows the user why a task failed, in every kind of call and view", async () => {
+		const pi = host();
+		const crash = { [LOCAL]: { stderr: `${"noise\n".repeat(30)}Error: no such extension\n` } };
+		const step = { agent: "fixture", task: "look" }, unknown = { agent: "nobody", task: "look" };
+		for (const [params, reason] of [
+			[step, "Error: no such extension"], [{ tasks: [step] }, "Error: no such extension"], [{ chain: [step] }, "Error: no such extension"],
+			[unknown, 'Error: Unknown agent: "nobody"'], [{ tasks: [unknown] }, 'Error: Unknown agent: "nobody"'], [{ chain: [unknown] }, 'Error: Unknown agent: "nobody"'],
+		] as const) {
+			const result = await pi.run(params, crash);
+			for (const expanded of [false, true]) {
+				const text = pi.rendered(result, expanded);
+				expect(text).toContain(reason);
+				expect(text.match(/noise/g)?.length ?? 0).toBeLessThan(10);
+				expect(text).not.toContain("Error: Error:");
+				if (!expanded) expect(text).not.toContain("(no output)");
+			}
+		}
+	});
+
+	it("hands over what the steps before the failed one of a chain found, and says how long the chain was", async () => {
+		const pi = host();
+		const step = { agent: "fixture", task: "look" };
+		const result = await pi.run({ chain: [step, { ...step, agent: "nobody" }, step] });
+		expect(result.isError).toBe(true);
+		const [content] = result.content;
+		expect(content?.type === "text" ? content.text : "").toMatch(/^Chain stopped at step 2 \(nobody\): Unknown agent[^]*## Step 1 \[fixture\] completed\n\nanswered by desktop-vllm\/glm$/);
+		expect(pi.rendered(result)).toMatch(/^✗ chain 1\/3 steps/);
+	});
+
+	it("shows a subagent before it says anything, also on the backend it goes on to", async () => {
+		const pi = host();
+		const updates: string[] = [];
+		await pi.run({ agent: "fixture", task: "look" }, { [LOCAL]: { stderr: "No API key found for desktop-vllm.\n" } }, undefined, (update) => updates.push(pi.rendered(update)));
+		expect(updates.length).toBe(3);
+		expect(updates[0]).toMatch(/^⏳ fixture[^]*\(running\.\.\.\)[^]*desktop-vllm\/glm:max \d+s/);
+		expect(updates[1]).toMatch(/^⏳ fixture[^]*\(running\.\.\.\)[^]*openai-codex\/gpt:high \d+s ↪ parent \(local: login refused/);
 	});
 
 	it("tells the caller of a parallel call why a task failed", async () => {
@@ -371,7 +422,7 @@ describe("a CLI backend on a firstAvailable route", () => {
 		// Loom reads these three by name.
 		expect(result.details.results[0]).toMatchObject({ backend: "claude", evidence: "claude-result", outcome: "success", exitCode: 0, usage: { input: 7, turns: 2 } });
 		for (const expanded of [false, true]) {
-			expect(pi.rendered(result, expanded)).toMatch(/✓ reader[^]*→ read \/repo\/a\.ts[^]*answered by claude[^]*2 turns ↑7 ↓3 .*claude\/claude-opus-5-6:high ↪ claude \(local: /);
+			expect(pi.rendered(result, expanded)).toMatch(/✓ reader[^]*→ read \/repo\/a\.ts[^]*answered by claude[^]*2 turns ↑7 ↓3 .*claude\/claude-opus-5-6:high \d+s ↪ claude \(local: /);
 		}
 	});
 
@@ -394,7 +445,7 @@ describe("a CLI backend on a firstAvailable route", () => {
 		expect(beside.updates[0]).toContain("⏳ parallel 0/2 done, 2 running");
 		for (const text of beside.updates) expect(text).not.toContain("✗");
 		const chain = await shown({ chain: [step, step] });
-		expect(chain.updates[0]).toMatch(/^⏳ chain 0\/1 steps[^]*Step 1: \S+ ⏳/);
+		expect(chain.updates[0]).toMatch(/^⏳ chain 0\/2 steps[^]*Step 1: \S+ ⏳/);
 		expect(chain.updates.at(-1)).toMatch(/^⏳ chain 1\/2 steps[^]*Step 1: \S+ ✓[^]*Step 2: \S+ ⏳/);
 		for (const text of [alone, beside, chain].flatMap(({ end }) => end)) {
 			expect(text).toMatch(/^✓/);
@@ -594,6 +645,25 @@ describe("/backends", () => {
 		await pi.one({ [PARENT]: QUOTA });
 		expect(await pi.backends("status")).toMatch(/✗ parent +usage limit reached, back /);
 		expect(await pi.backends("reset")).toContain(`● parent  ${PARENT}:high`);
+	});
+
+	it("answers on stderr where there are no notices", async () => {
+		const written: string[] = [];
+		const write = process.stderr.write;
+		process.stderr.write = ((text: string) => { written.push(text); return true; }) as typeof process.stderr.write;
+		try {
+			await host().backends("status", { hasUI: false });
+			await host().backends("use nobody", { hasUI: false });
+		} finally {
+			process.stderr.write = write;
+		}
+		expect(written.map((text) => text.split("\n")[0])).toEqual(["Subagents use local.", expect.stringMatching(/^No backend 'nobody'/)]);
+	});
+
+	it("asks a server once for the whole screen, whatever is opened in it", async () => {
+		const pi = host();
+		await pi.screen(0, () => { expect(probes).toBe(1); return -1; });
+		expect(probes).toBe(1);
 	});
 
 	it("refuses an unknown name and changes nothing", async () => {

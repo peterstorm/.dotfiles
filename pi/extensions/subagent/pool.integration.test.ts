@@ -42,6 +42,9 @@ log({ kind: "spawn", pid: process.pid, at: Date.now() });
 const task = args[args.length - 1] || "";
 const sleepMatch = /sleep=(\\d+)/.exec(task);
 const sleepMs = sleepMatch ? Number(sleepMatch[1]) : 10;
+if (task.includes("speak")) {
+  process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "so far" }], model: "deepseek-v4-flash" } }) + "\\n");
+}
 if (task.includes("hang")) {
   const grandchild = spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: "ignore" });
   log({ kind: "grandchild", pid: grandchild.pid });
@@ -142,6 +145,7 @@ type Host = Readonly<{
 	sent: readonly Readonly<{ content: string; options: Record<string, unknown> | undefined }>[];
 	/** Event handlers captured from pi.on, by event name. */
 	eventHandlers: ReadonlyMap<string, (payload?: unknown) => unknown>;
+	commands: ReadonlyMap<string, (args: string, ctx: unknown) => Promise<void>>;
 }>;
 
 function host(): Host {
@@ -149,12 +153,13 @@ function host(): Host {
 	const messages: string[] = [];
 	const sent: Array<{ content: string; options: Record<string, unknown> | undefined }> = [];
 	const eventHandlers = new Map<string, (payload?: unknown) => unknown>();
+	const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
 	const pi = {
 		events: { emit: () => {}, on: () => () => {} },
 		registerTool: (tool: { execute: unknown }) => {
 			execute = tool.execute as unknown as ToolExecute;
 		},
-		registerCommand: () => {},
+		registerCommand: (name: string, { handler }: { handler: (args: string, ctx: unknown) => Promise<void> }) => { commands.set(name, handler); },
 		sendMessage: (message: { content?: unknown }, options?: unknown) => {
 			if (typeof message.content === "string") {
 				messages.push(message.content);
@@ -168,7 +173,7 @@ function host(): Host {
 	} as unknown as ExtensionAPI;
 	subagentExtension(pi);
 	if (execute === undefined) throw new Error("subagent tool was not registered");
-	return { execute, messages, sent, eventHandlers };
+	return { execute, messages, sent, eventHandlers, commands };
 }
 
 function context(projectDir: string): Record<string, unknown> {
@@ -345,6 +350,61 @@ describe("subagent pool", () => {
 			expect(completion?.options).toEqual({ deliverAs: "steer", triggerTurn: true });
 		});
 	});
+
+	it("shows each task as it ends, and those without a slot as waiting", async () => {
+		await withFixture({ PI_SUBAGENT_POOL_CONCURRENCY: "1" }, async (fixture) => {
+			const { execute } = host();
+			const updates: string[] = [];
+			await execute("call-progress", taskParams(["p0 sleep=5", "p1 sleep=5"], true), undefined, (update) => {
+				const [content] = update.content;
+				if (content?.type === "text") updates.push(content.text);
+			}, context(fixture.projectDir));
+			expect([...new Set(updates)]).toEqual([
+				"Pool: 0/2 done, 1 running, 1 waiting", "Pool: 1/2 done, 0 running, 1 waiting", "Pool: 1/2 done, 1 running", "Pool: all done",
+			]);
+		});
+	});
+
+	it("runs the single task of a call that also carries an empty list", async () => {
+		await withFixture({}, async (fixture) => {
+			const { execute } = host();
+			const result = await execute("call-empty", { agent: "fixture", task: "e0", tasks: [], agentScope: "project", pool: true }, undefined, undefined, context(fixture.projectDir));
+			expect(result.content).toEqual([{ type: "text", text: expect.stringContaining("done:Task: e0") }]);
+		});
+	});
+
+	it("reports a background task that was cancelled before it got a slot", async () => {
+		await withFixture({ PI_SUBAGENT_POOL_CONCURRENCY: "1" }, async (fixture) => {
+			const { execute, messages, commands } = host();
+			await execute("call-cancel", taskParams(["c0 sleep=200", "c1"], { background: true }), undefined, undefined, context(fixture.projectDir));
+			await commands.get("pool")?.("cancel call-cancel#1", { hasUI: true, ui: { notify: () => {} } });
+			await waitFor(() => messages.some((message) => message.includes("drained")));
+			expect(messages.join("\n")).toMatch(/task 2: aborted[^]*task 1: completed|task 1: completed[^]*task 2: aborted/);
+		});
+	});
+
+	it("asks for no new turn when the session ends with background work left", async () => {
+		await withFixture({ PI_SUBAGENT_POOL_CONCURRENCY: "1" }, async (fixture) => {
+			const { execute, messages, eventHandlers } = host();
+			await execute("call-left", taskParams(["l0 sleep=60000", "l1"], { background: true }), undefined, undefined, context(fixture.projectDir));
+			await waitFor(() => readLog(fixture.logPath).length > 0);
+			await eventHandlers.get("session_shutdown")?.();
+			expect(messages).toEqual([]);
+		});
+	}, 20_000);
+
+	it("keeps what a task had said, and spent, when it is aborted", async () => {
+		await withFixture({}, async (fixture) => {
+			const { execute } = host();
+			const controller = new AbortController();
+			const result = await execute("call-kept", taskParams(["speak first, then hang"], true), controller.signal, (update) => {
+				if ((update.details.results[0]?.messages.length ?? 0) > 0) controller.abort();
+			}, context(fixture.projectDir));
+			expect(result.details.results[0]).toMatchObject({ stopReason: "aborted", usage: { turns: 1 }, messages: [{ role: "assistant" }] });
+			expect(JSON.stringify(result.content)).toContain("Aborted: 0/1 completed before abort");
+			expect(JSON.stringify(result.content)).toContain("so far");
+		});
+	}, 20_000);
 
 	it("retries a process-level failure once and returns the successful attempt", async () => {
 		await withFixture({}, async (fixture) => {

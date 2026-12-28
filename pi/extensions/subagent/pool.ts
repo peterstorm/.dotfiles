@@ -39,7 +39,9 @@ export type PoolOutcome<R> =
 	| Readonly<{ kind: "failed"; result: R; retryable: boolean }>
 	/** Cancel semantics. `reason` is present only when a launch effect itself failed — a crash in the
 	 *  launch path must stay distinguishable from a user cancellation. */
-	| Readonly<{ kind: "aborted"; reason?: string }>;
+	| Readonly<{ kind: "aborted"; reason?: string }>
+	/** The same for a task that was running, with what it had done by then. */
+	| Readonly<{ kind: "aborted"; result: R }>;
 
 export type EntryPhase = "queued" | "running" | "settled";
 
@@ -274,7 +276,7 @@ export function classifyPoolAttempt<R extends AttemptResult, A>(
 	signalAborted: boolean,
 	isFailure: (result: R) => boolean,
 ): PoolOutcome<R> {
-	if (signalAborted && result.stopReason === "aborted") return Object.freeze({ kind: "aborted" as const });
+	if (signalAborted && result.stopReason === "aborted") return Object.freeze({ kind: "aborted" as const, result });
 	if (!isFailure(result)) return Object.freeze({ kind: "completed" as const, result });
 	const processLevel = result.exitCode !== 0 && result.stopReason !== "aborted";
 	const retryable = entry.retryable && !signalAborted && processLevel && entry.attempts < entry.maxAttempts;
@@ -354,9 +356,19 @@ export function createDispatcher<A, R>(deps: DispatcherDeps<A, R>): Dispatcher<A
 		safeNotify(() => deps.onCallDrained?.(callId, entries));
 	}
 
+	/** Takes over a pool in which queued entries were dropped, and reports each of them: no launch will. */
+	function dropQueued(next: PoolState<A, R>): void {
+		const queued = new Set(pool.entries.filter((entry) => entry.phase === "queued").map((entry) => entry.id));
+		pool = next;
+		for (const entry of next.entries) {
+			const { outcome } = entry;
+			if (outcome !== null && queued.has(entry.id)) safeNotify(() => deps.onSettle?.(entry, outcome));
+		}
+	}
+
 	/** Drop a call's queued work and abort its running tasks; their launch promises settle as aborted. */
 	function abortCall(callId: string): void {
-		pool = abortQueued(pool, callId);
+		dropQueued(abortQueued(pool, callId));
 		for (const entry of callEntries(pool, callId)) {
 			if (entry.phase === "running") controllers.get(entry.id)?.abort();
 		}
@@ -447,7 +459,7 @@ export function createDispatcher<A, R>(deps: DispatcherDeps<A, R>): Dispatcher<A
 			if (entry.phase === "queued") {
 				const cancelled = cancelQueued(pool, id);
 				if (!cancelled.ok) return cancelled;
-				pool = cancelled.value;
+				dropQueued(cancelled.value);
 				finalize(entry.callId);
 				pump();
 				return ok(true);
@@ -461,11 +473,9 @@ export function createDispatcher<A, R>(deps: DispatcherDeps<A, R>): Dispatcher<A
 		cancelCall: abortCall,
 		cancelAll: () => {
 			for (const controller of controllers.values()) controller.abort();
-			for (const callId of new Set(pool.entries.map((entry) => entry.callId))) {
-				pool = abortQueued(pool, callId);
-			}
-			pump();
-			for (const callId of new Set(pool.entries.map((entry) => entry.callId))) finalize(callId);
+			const callIds = new Set(pool.entries.map((entry) => entry.callId));
+			for (const callId of callIds) dropQueued(abortQueued(pool, callId));
+			for (const callId of callIds) finalize(callId);
 		},
 		entries: () => pool.entries,
 	});

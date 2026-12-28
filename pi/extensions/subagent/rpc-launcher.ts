@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import type { Message } from "@earendil-works/pi-ai";
-import { GROUP_KILL_GRACE_MS, killProcessGroup, spawnDetachedOptions } from "./process-group.js";
+import { appendStderr, lineReader, MAX_LINE_BYTES } from "./child-output.js";
+import { endWithChild, spawnDetachedOptions } from "./process-group.js";
 import {
 	LOOM_EMISSION_READINESS_COMMAND,
 	type EmissionRpcDirective,
@@ -12,7 +13,8 @@ import {
 // A real Pi child can spend 20s reaching get_state while loading the whole Loom graph.
 // Bound the full startup gate at 45s to leave headroom for discovery, readiness, and model binding.
 const DEFAULT_READINESS_TIMEOUT_MS = 45_000;
-const MAX_RPC_LINE_BYTES = 1024 * 1024;
+/** The largest command sent to a child, which holds one task. What a child sends is bounded by `MAX_LINE_BYTES`. */
+const MAX_COMMAND_BYTES = 1024 * 1024;
 // RPC-mode children stream every event — including per-delta envelopes for
 // thinking-heavy models. Two budgets, not one: the transcript adapter only
 // consumes message_end/tool_result_end (plus response, entry_appended,
@@ -34,7 +36,6 @@ const CONSUMED_RPC_TYPES: ReadonlySet<string> = new Set([
 	"agent_settled",
 ]);
 const rpcTypeIsConsumed = (typeKey: string): boolean => CONSUMED_RPC_TYPES.has(typeKey);
-const MAX_STDERR_BYTES = 64 * 1024;
 const STREAM_ACCOUNTING_TOP = 5;
 
 /**
@@ -43,7 +44,7 @@ const STREAM_ACCOUNTING_TOP = 5;
  * The cap kills runaway children without telling the operator WHERE the bytes
  * went, and the transcript that could have shown it is discarded with the
  * process. Accounting at the parsed-record boundary (parsed lines only — the
- * final unterminated chunk is bounded by MAX_RPC_LINE_BYTES and excluded)
+ * final unterminated chunk is bounded by MAX_LINE_BYTES and excluded)
  * turns a bare "exceeded" into an attributable diagnosis: which event types,
  * how many records, how many bytes. Pure formatter over the map; the map is
  * only written in the transport path and only read when the transport fails.
@@ -157,13 +158,6 @@ function failure(
 	});
 }
 
-function boundedAppend(current: string, addition: string, maxBytes: number): string {
-	const combined = current + addition;
-	const bytes = Buffer.byteLength(combined);
-	if (bytes <= maxBytes) return combined;
-	return Buffer.from(combined).subarray(bytes - maxBytes).toString("utf8");
-}
-
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		const timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
@@ -225,7 +219,7 @@ export async function runRpcAgent(input: RpcLaunchInput): Promise<RpcLaunchOutco
 	const protocolErrors: string[] = [];
 	let totalBytes = 0;
 	const streamAccounting = new Map<string, StreamTypeAccounting>();
-	let stdoutBuffer = Buffer.alloc(0);
+	const stdout = lineReader();
 	let requestCounter = 0;
 	let intentionalShutdown = false;
 	let readinessInvocations = 0;
@@ -264,6 +258,7 @@ export async function runRpcAgent(input: RpcLaunchInput): Promise<RpcLaunchOutco
 		return failure("spawn", failurePhase(), `Failed to spawn subagent process: ${errorMessage(error)}`, stderr);
 	}
 
+	const child = endWithChild(proc);
 	let fatalError: Error | null = null;
 	const cancelReadinessEntryWait = (error: Error): void => {
 		if (!pendingReadinessEntry) return;
@@ -296,10 +291,6 @@ export async function runRpcAgent(input: RpcLaunchInput): Promise<RpcLaunchOutco
 	};
 
 	const handleRecord = (line: Buffer): void => {
-		if (line.length > MAX_RPC_LINE_BYTES) {
-			failTransport(new Error(`RPC record exceeded ${MAX_RPC_LINE_BYTES} bytes`));
-			return;
-		}
 		const normalized = line.length > 0 && line[line.length - 1] === 0x0d ? line.subarray(0, -1) : line;
 		if (normalized.length === 0) return;
 		const text = normalized.toString("utf8");
@@ -374,26 +365,22 @@ export async function runRpcAgent(input: RpcLaunchInput): Promise<RpcLaunchOutco
 			));
 			return;
 		}
-		stdoutBuffer = Buffer.concat([stdoutBuffer, bytes]);
-		while (true) {
-			const newline = stdoutBuffer.indexOf(0x0a);
-			if (newline < 0) break;
-			const line = stdoutBuffer.subarray(0, newline);
-			stdoutBuffer = stdoutBuffer.subarray(newline + 1);
+		const { lines, isTooLong } = stdout.read(bytes);
+		for (const line of lines) {
 			handleRecord(line);
 			if (fatalError) return;
 		}
-		if (stdoutBuffer.length > MAX_RPC_LINE_BYTES) {
-			failTransport(new Error(`RPC record exceeded ${MAX_RPC_LINE_BYTES} bytes`));
-		}
+		if (isTooLong) failTransport(new Error(`RPC record exceeded ${MAX_LINE_BYTES} bytes`));
 	});
-	proc.stderr.on("data", (chunk: Buffer | string) => {
-		stderr = boundedAppend(stderr, chunk.toString(), MAX_STDERR_BYTES);
+	proc.stderr.setEncoding("utf8");
+	proc.stderr.on("data", (chunk: string) => {
+		stderr = appendStderr(stderr, chunk);
 	});
 	proc.on("error", (error) => failTransport(new Error(`Failed to spawn subagent process: ${error.message}`)));
 	proc.on("close", (code, childSignal) => {
-		if (stdoutBuffer.length > 0 && !fatalError) {
-			failTransport(new Error("RPC output ended with an unterminated JSON record"), stdoutBuffer.toString("utf8"));
+		const rest = stdout.rest();
+		if (rest.length > 0 && !fatalError) {
+			failTransport(new Error("RPC output ended with an unterminated JSON record"), rest.toString("utf8"));
 		}
 		settleWith(resolveExit, "exit", Object.freeze({ code, signal: childSignal }));
 		if (!intentionalShutdown && !fatalError) {
@@ -406,12 +393,16 @@ export async function runRpcAgent(input: RpcLaunchInput): Promise<RpcLaunchOutco
 	});
 
 	const abortError = new Error("Subagent was aborted");
+	/** The call's other tasks share its signal, so nothing of this one stays on it. */
+	const ended = new AbortController();
 	const abortPromise = new Promise<never>((_resolve, reject) => {
 		if (!input.signal) return;
 		const abort = () => reject(abortError);
 		if (input.signal.aborted) abort();
-		else input.signal.addEventListener("abort", abort, { once: true });
+		else input.signal.addEventListener("abort", abort, { once: true, signal: ended.signal });
 	});
+	// It can come while a failed run is being stopped, when nobody waits for it any more.
+	void abortPromise.catch(() => {});
 
 	const request = (
 		command: string,
@@ -421,8 +412,8 @@ export async function runRpcAgent(input: RpcLaunchInput): Promise<RpcLaunchOutco
 		if (fatalError) return Promise.reject(fatalError);
 		const id = `subagent-${++requestCounter}`;
 		const payload = JSON.stringify({ id, type: command, ...fields });
-		if (Buffer.byteLength(payload) > MAX_RPC_LINE_BYTES) {
-			return Promise.reject(new Error(`RPC command exceeded ${MAX_RPC_LINE_BYTES} bytes`));
+		if (Buffer.byteLength(payload) > MAX_COMMAND_BYTES) {
+			return Promise.reject(new Error(`RPC command exceeded ${MAX_COMMAND_BYTES} bytes`));
 		}
 		return new Promise<RpcRecord>((resolve, reject) => {
 			pending.set(id, { command, resolve, reject });
@@ -471,18 +462,8 @@ export async function runRpcAgent(input: RpcLaunchInput): Promise<RpcLaunchOutco
 
 	const stopChild = async (): Promise<void> => {
 		intentionalShutdown = true;
-		if (proc.exitCode !== null || proc.signalCode !== null) {
-			await exited;
-			return;
-		}
-		killProcessGroup(proc, "SIGTERM");
-		// Same escalation contract as the JSON path (index.ts): fire unconditionally at the grace
-		// deadline. A group whose members are all gone makes the kill a no-op; gating on the direct
-		// child's liveness would strand a SIGTERM-ignoring descendant the moment the child exits.
-		const force = setTimeout(() => killProcessGroup(proc, "SIGKILL"), GROUP_KILL_GRACE_MS);
-		force.unref?.();
+		if (proc.exitCode === null && proc.signalCode === null) child.stop();
 		await exited;
-		clearTimeout(force);
 	};
 
 	try {
@@ -540,5 +521,7 @@ export async function runRpcAgent(input: RpcLaunchInput): Promise<RpcLaunchOutco
 			return failure("child", phase, reason, stderr, protocolErrors);
 		}
 		return failure("readiness", phase, reason, stderr, protocolErrors);
+	} finally {
+		ended.abort();
 	}
 }

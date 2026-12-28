@@ -58,7 +58,25 @@ const args = process.argv.slice(2);
 const log = (record) => fs.appendFileSync(process.env.FAKE_PI_LOG, JSON.stringify(record) + "\\n");
 const mode = args[args.indexOf("--mode") + 1];
 log({ kind: "spawn", pid: process.pid, cwd: process.cwd(), args, binding: process.env.LOOM_EMISSION_BINDING ?? null, at: Date.now() });
+// Leaves a process behind that ignores SIGTERM and, when it holds them, keeps this one's pipes open.
+const leaveBehind = (holds) => {
+  const left = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); console.error('ready'); setInterval(() => {}, 1000)"], { stdio: ["ignore", holds ? "inherit" : "ignore", holds ? "inherit" : "ignore"] });
+  log({ kind: "left", pid: left.pid });
+};
 if (mode === "json") {
+  if (process.env.FAKE_RPC_BEHAVIOR === "leftovers") leaveBehind(true);
+  if (process.env.FAKE_RPC_BEHAVIOR === "endless-line") {
+    const more = () => process.stdout.write("x".repeat(1024 * 1024), more);
+    more();
+    return;
+  }
+  if (process.env.FAKE_RPC_BEHAVIOR === "split-character") {
+    const bytes = Buffer.from(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "één ✓" }], model: "deepseek-v4-flash" } }) + "\\n");
+    const middle = bytes.indexOf(0xc3) + 1;
+    process.stdout.write(bytes.subarray(0, middle));
+    setTimeout(() => process.stdout.write(bytes.subarray(middle), () => process.exit(0)), 50);
+    return;
+  }
   process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "json-ok" }], model: "deepseek-v4-flash" } }) + "\\n");
   process.exit(0);
 }
@@ -78,7 +96,7 @@ process.stdin.on("data", (chunk) => {
     const behavior = process.env.FAKE_RPC_BEHAVIOR ?? "success";
     if (behavior === "hang" && command.type === "get_commands") continue;
     if (behavior === "oversize" && command.type === "get_commands") {
-      process.stdout.write("x".repeat(1024 * 1024 + 1));
+      process.stdout.write("x".repeat(64 * 1024 * 1024 + 1));
       continue;
     }
     if ((behavior === "refuse" || behavior === "long-refuse") && command.type === "get_commands") {
@@ -123,6 +141,11 @@ process.stdin.on("data", (chunk) => {
     }
     if (command.type === "prompt") {
       if (behavior === "task-hang") continue;
+      if (behavior === "leftovers") {
+        const dies = command.message.includes("dies");
+        leaveBehind(dies);
+        if (dies) process.exit(3);
+      }
       if (behavior === "task-refuse") {
         send({ id: command.id, type: "response", command: command.type, success: false, error: "task refused" });
         continue;
@@ -136,6 +159,7 @@ process.stdin.on("data", (chunk) => {
         }
         send({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "rpc:" + command.message }], provider: selected.provider, model: selected.id, usage: { input: 2, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 5, cost: { total: 0 } }, stopReason: "stop" } });
         send({ type: "tool_result_end", message: { role: "toolResult", toolCallId: "emission", toolName: "loom_emit", content: [{ type: "text", text: "emitted" }], isError: false, timestamp: Date.now() } });
+        if (behavior === "read-much") send({ type: "agent_end", messages: [{ role: "toolResult", content: [{ type: "text", text: "x".repeat(3 * 1024 * 1024) }] }] });
         send({ type: "agent_settled" });
       };
       setTimeout(finish, behavior === "delayed" ? 120 : 0);
@@ -263,6 +287,8 @@ async function waitFor(predicate: () => boolean, timeoutMs = 500): Promise<void>
 		await Bun.sleep(5);
 	}
 }
+
+type LaunchFixture = Parameters<typeof runSingleAgent>[10];
 
 function ordinaryLaunch() {
 	return launchPort(() => NOT_ADMITTED)({ kind: "single", index: 0 });
@@ -745,6 +771,53 @@ describe("subagent execution shell", () => {
 			expect(loggedCommands(logPath).some((command) => command.message === task)).toBe(false);
 		});
 	});
+
+	it("takes the last event of a reviewer that read much, which repeats every message", async () => {
+		await usingFakePi("read-much", async ({ dir }) => {
+			const slot = { kind: "single", index: 0 } as const;
+			const result = await runSingleAgent(
+				dir, [agent], agent.name, emissionTask(slot), undefined, undefined, undefined, undefined,
+				details, snapshot(), launchPort(() => admitted(directive("read-much")), 2_000)(slot),
+			);
+			expect([result.errorMessage, result.exitCode]).toEqual([undefined, 0]);
+		});
+	});
+
+	it("ends with its child, whatever that leaves behind", async () => {
+		await usingFakePi("leftovers", async ({ dir, logPath }) => {
+			const slot = { kind: "single", index: 0 } as const;
+			const run = (task: string, launch: LaunchFixture) => runSingleAgent(
+				dir, [agent], agent.name, task, undefined, undefined, undefined, undefined, details, snapshot(), launch,
+			);
+			// Longer than the grace: a dead child is noticed by its pipes, not by the readiness limit.
+			const rpc = () => launchPort(() => admitted(directive("leftovers")), 10_000)(slot);
+			const [died, ended, json] = await Promise.all([
+				run(emissionTask(slot, "dies"), rpc()),
+				run(emissionTask(slot, "ends"), rpc()),
+				run("json", ordinaryLaunch()),
+			]);
+			expect(died.errorMessage).toContain("exited before agent_settled (code 3)");
+			expect([ended.exitCode, json.exitCode]).toEqual([0, 0]);
+			const left = readLog(logPath).filter(({ kind }) => kind === "left").map(({ pid }) => Number(pid));
+			expect(left).toHaveLength(3);
+			const isAlive = (pid: number): boolean => existsSync(`/proc/${pid}`);
+			await waitFor(() => !left.some(isAlive), 8_000);
+		});
+	}, 20_000);
+
+	it("reads a character that arrives in two parts", async () => {
+		await usingFakePi("split-character", async ({ dir }) => {
+			const result = await runSingleAgent(dir, [agent], agent.name, "json", undefined, undefined, undefined, undefined, details, snapshot(), ordinaryLaunch());
+			expect(result.messages[0]?.content).toEqual([{ type: "text", text: "één ✓" }]);
+		});
+	});
+
+	it("stops a child that never ends its line, and says so", async () => {
+		await usingFakePi("endless-line", async ({ dir }) => {
+			const result = await runSingleAgent(dir, [agent], agent.name, "json", undefined, undefined, undefined, undefined, details, snapshot(), ordinaryLaunch());
+			expect(result.errorMessage).toBe("Subagent wrote a line of more than 67108864 bytes");
+		});
+	}, 20_000);
 
 	it("refuses a verifier that omits post-readiness model selection", async () => {
 		await usingFakePi("success", async ({ dir, logPath }) => {

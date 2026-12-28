@@ -9,6 +9,7 @@ import { chosenBackends, chosenName, hasChoice, type BackendPick, type ChosenBac
 import {
 	DEFAULT_LEVEL,
 	namedBackends,
+	parseBackendName,
 	parseBackendsRequest,
 	presetNames,
 	rowName,
@@ -17,7 +18,7 @@ import {
 	type BackendsVocabulary,
 } from "./backends-command.js";
 import { DEFAULT_PRESET } from "./backend-presets.js";
-import { isLimitedFor, rowOrder, rowReach, rowUse, switchedOff, type BackendsView, type BackendsViewRow } from "./backends-view.js";
+import { implementerNote, isLimitedFor, rowOrder, rowReach, rowUse, switchedOff, type BackendsView, type BackendsViewRow } from "./backends-view.js";
 
 export type MenuItem<T> = Readonly<{
 	label: string;
@@ -80,12 +81,13 @@ export function rowMenu(row: BackendsViewRow, { view, vocabulary }: Look): Menu<
 		const name = chosenName(backend);
 		const label = only ? `only ${name}` : `${name} first`;
 		const status = view.statuses.find(({ entry }) => entry === name);
-		const reach = rowReach(row, providerOf(status, vocabulary, name));
+		const provider = providerOf(status, vocabulary, name);
+		const reach = rowReach(row, provider);
 		if (reach.kind === "none") return { label, description: `cannot do this yet: ${reach.reason}`, value: null };
 		const limit = reach.kind === "some" ? `can do ${reach.able} of these ${reach.of} agents` : "";
 		const state = status?.kind === "unavailable" ? `now: ${status.reason}` : "";
 		const rule = only ? "or refuse" : "then the ones below";
-		return { label, description: [rule, limit, state].filter((part) => part !== "").join("; "), value: { kind: "request", request: { kind: "set", row: row.row, pick: { only, backends: [backend] } } } };
+		return { label, description: [rule, limit, implementerNote(row.uses, provider), state].filter((part) => part !== "").join("; "), value: { kind: "request", request: { kind: "set", row: row.row, pick: { only, backends: [backend] } } } };
 	}));
 	const clear: readonly MenuItem<RowAction>[] = row.isSet
 		? [{ label: "clear", description: "Back to what is set below this row", value: { kind: "request", request: { kind: "reset", row: row.row } } }]
@@ -131,7 +133,13 @@ export const orderMenu = (row: BackendsRow, backend: ChosenBackend): Menu<Backen
 
 export const switchesMenu = ({ view, vocabulary }: Look): Menu<BackendsRequest> => {
 	const models = chosenBackends(view.session).filter(({ kind }) => kind === "model");
-	const backends = [...namedBackends(vocabulary.policy).map((name) => ({ kind: "named" as const, name })), ...models];
+	const listed = [...namedBackends(vocabulary.policy).map((name) => ({ kind: "named" as const, name })), ...models];
+	// A model that was switched off and then taken out of every row is still off, and only shown here.
+	const others = view.session.off.filter((name) => !listed.some((backend) => chosenName(backend) === name)).flatMap((name) => {
+		const backend = parseBackendName(name, vocabulary);
+		return backend.ok ? [backend.value] : [];
+	});
+	const backends = [...listed, ...others];
 	return menu("Switch a backend on or off", backends.map((backend): MenuItem<BackendsRequest> => {
 		const isOff = view.session.off.includes(chosenName(backend));
 		return { label: chosenName(backend), description: isOff ? "off: switch it on" : "on: switch it off", value: { kind: isOff ? "on" : "off", backends: [backend] } };

@@ -321,6 +321,7 @@ describe("options", () => {
 		// The abort collapse: observed abort under an aborted signal is cancel semantics.
 		expect(classifyPoolAttempt(entry, { exitCode: 1, stopReason: "aborted" }, true, isFailure)).toEqual({
 			kind: "aborted",
+			result: { exitCode: 1, stopReason: "aborted" },
 		});
 		// An aborted stop reason without an aborted signal is a failed attempt, not a cancel.
 		expect(classifyPoolAttempt(entry, { exitCode: 1, stopReason: "aborted" }, false, isFailure)).toEqual({
@@ -338,14 +339,18 @@ describe("dispatcher", () => {
 		started: string[];
 		settle: (id: string, outcome: PoolOutcome<string>) => void;
 		drained: string[];
+		/** The tasks reported as settled, with how they ended, in the order they were. */
+		settled: string[];
 	}>;
 
 	function harness(cap: number): Harness {
 		const started: string[] = [];
 		const drained: string[] = [];
+		const settled: string[] = [];
 		const pending = new Map<string, (outcome: PoolOutcome<string>) => void>();
 		const dispatcher = createDispatcher<string, string>({
 			cap,
+			onSettle: (entry, outcome) => settled.push(`${entry.id} ${outcome.kind}`),
 			onCallDrained: (callId) => drained.push(callId),
 		});
 		const launch = (entry: PoolEntry<string, string>, signal: AbortSignal): Promise<PoolOutcome<string>> => {
@@ -360,6 +365,7 @@ describe("dispatcher", () => {
 			launch,
 			started,
 			drained,
+			settled,
 			settle: (id, outcome) => {
 				const resolve = pending.get(id);
 				if (resolve === undefined) throw new Error(`task ${id} not running`);
@@ -508,6 +514,7 @@ describe("dispatcher", () => {
 		expect(result.entries.map((entry) => entry.outcome)).toEqual([{ kind: "aborted" }, { kind: "aborted" }]);
 		expect(h.started).toEqual(["a0"]);
 		expect(h.drained).toEqual(["abort"]);
+		expect(h.settled.sort()).toEqual(["a0 aborted", "a1 aborted"]);
 	});
 
 	test("cancel drops a queued task and aborts a running one", async () => {
@@ -529,6 +536,7 @@ describe("dispatcher", () => {
 		const result = await call;
 		expect(result.entries.map((entry) => entry.phase)).toEqual(["settled", "settled"]);
 		expect(h.drained).toEqual(["cancel"]);
+		expect(h.settled).toEqual(["c1 aborted", "c0 aborted"]);
 	});
 
 	test("shutdown cancelAll settles queued work and aborts running work", async () => {
@@ -550,6 +558,7 @@ describe("dispatcher", () => {
 		await flush();
 		expect(h.dispatcher.snapshot()).toEqual({ cap: 1, queued: 0, running: 0, settled: 0 });
 		expect(h.drained).toEqual(["shutdown"]);
+		expect(h.settled.sort()).toEqual(["s0 aborted", "s1 aborted"]);
 	});
 
 	test("an already-aborted signal settles every entry with no launcher call", async () => {

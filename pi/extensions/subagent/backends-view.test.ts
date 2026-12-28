@@ -94,7 +94,7 @@ describe("the report", () => {
 			"",
 			"● local   desktop-vllm/glm:max",
 			"● parent  openai-codex/gpt:high",
-			"○ claude  claude/opus:high  for some of: plan, implement, verify",
+			"○ claude  claude/opus:high  for some of: plan, implement, verify; implementers only in a worktree of their own",
 		]);
 	});
 
