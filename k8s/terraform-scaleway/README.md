@@ -38,6 +38,17 @@ trusts the homelab, which runs reclaw, a prompt-injectable agent, as the user wh
 key; the desktop trusts the same key. So neither may open this node, and you install and administer it
 from the Mac or the phone (`tests/scaleway-authorized-keys-contract.sh`).
 
+The Mac's key is made for this node alone: `~/.ssh/id_ed25519_scaleway`. ssh does not try a key of that name by
+itself, so load it first; the install script and `nixos-rebuild` then use it too:
+
+```zsh
+ssh-keygen -p -f ~/.ssh/id_ed25519_scaleway   # once: give it a passphrase, so that no program can use it unasked
+ssh-add -t 4h ~/.ssh/id_ed25519_scaleway      # per session; `ssh-add -d` with the same path unloads it
+```
+
+Another computer gets a key of its own (`ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_scaleway`), and its public half
+a line in that file. Do this before `terraform apply`: later changes need a `nixos-rebuild` from a device that can log in.
+
 One path from the homelab remains: Argo CD deploys whatever is on `main` of this repository, so anyone
 who can push there can run a workload here. Protect `main` (require a pull request) before launch.
 
