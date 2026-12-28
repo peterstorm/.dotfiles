@@ -320,6 +320,19 @@ control identifiers-that-merely-look-secret c_identifier_that_looks_secret
 c_short_secret_is_noted() { printf 'api_token: short\n' | seal "$1/repo/secrets/hosts/homelab/cloudflare.yaml"; }
 control a-too-short-value-is-noted-not-searched c_short_secret_is_noted
 
+# Scaleway records the project's ID, sealed beside the API key, on every resource.
+c_identifier_beside_a_secret() {
+  printf 'api_token: %s\nproject_id: project-id-fixture-0001\n' "$TOKEN" | seal "$1/repo/secrets/hosts/homelab/cloudflare.yaml"
+  state_edit "$1" '.resources += [{"mode":"managed","type":"some_thing","name":"x","provider":"p","instances":[{"attributes":{"project_id":"project-id-fixture-0001"}}]}]'
+}
+control identifier-sealed-beside-a-secret c_identifier_beside_a_secret
+
+m_secret_beside_an_identifier() {
+  printf 'project_id: project-id-fixture-0001\napi_token: %s\n' "$TOKEN" | seal "$1/repo/secrets/hosts/homelab/cloudflare.yaml"
+  printf '{"stale":"%s"}\n' "$TOKEN" > "$1/state/terraform.tfstate.backup"
+}
+mutant secret-sealed-beside-an-identifier m_secret_beside_an_identifier 'contains the value of "api_token"'
+
 c_other_identifier_keys() { printf 'zone_id: z1\ndotslash_zone_id: z2\naccount_id: a1\ntunnel_id: t1\n' | seal "$1/repo/secrets/hosts/homelab/cloudflare-ids.yaml"; }
 control more-identifier-keys-are-fine c_other_identifier_keys
 

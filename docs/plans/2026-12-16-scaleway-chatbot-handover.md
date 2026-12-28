@@ -1,8 +1,12 @@
 # Handover: the chatbot on Scaleway (2026-12-16)
 
 Moving the chatbot (`peterstorm/chatbot`) off Hetzner to Scaleway Amsterdam. This branch
-(`feat/scaleway-node`) holds everything built so far. **Nothing exists on Scaleway yet**: no
-`terraform apply` has run (verified 2026-12-16: 0 servers, 0 databases, 0 IPs in the project).
+(`feat/scaleway-node`) holds everything built so far.
+
+**State on 2026-12-28:** `terraform apply` has run, from Peter's work Mac, which holds the only
+`terraform.tfstate`. The server runs Scaleway's Ubuntu and lets the Mac in; it reaches the database, whose
+certificate names its private address. Next: seal the backup key, then install NixOS (step 3 of
+"Bring-up sequence").
 
 **Reviewed 2026-12-23** before spending anything. The node was built and booted for the first time (a
 local 8 GB VM): k3s, Cilium, Argo CD and Redis come up in about 1.7 GB and survive a reboot. The review

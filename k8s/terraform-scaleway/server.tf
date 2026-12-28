@@ -7,6 +7,14 @@ locals {
   ]
 }
 
+# Scaleway's image writes root's authorized_keys itself at boot, from the project's keys: a file that
+# cloud-init puts there is lost. So the keys are registered with the project, before the server exists.
+resource "scaleway_iam_ssh_key" "operator" {
+  for_each   = { for key in local.authorized_keys : split(" ", key)[2] => key }
+  name       = each.key
+  public_key = each.value
+}
+
 resource "scaleway_instance_server" "chatbot" {
   name              = "scaleway"
   type              = var.server_type
@@ -22,19 +30,12 @@ resource "scaleway_instance_server" "chatbot" {
     delete_on_termination = false
   }
 
-  cloud_init = <<-EOT
-    #cloud-config
-    disable_root: false
-    write_files:
-      - path: /root/.ssh/authorized_keys
-        permissions: "0600"
-        content: |
-          ${indent(6, join("\n", local.authorized_keys))}
-  EOT
+  # The image fetches them on first boot.
+  depends_on = [scaleway_iam_ssh_key.operator]
 
   lifecycle {
-    # After install the instance runs NixOS from this flake: the bootstrap image and its
-    # cloud-init are history, and changing either must never replace the server.
+    # After install the instance runs NixOS from this flake: the bootstrap image is history, and
+    # changing it must never replace the server. cloud_init: the first instance was made with one.
     ignore_changes = [image, cloud_init]
   }
 }
