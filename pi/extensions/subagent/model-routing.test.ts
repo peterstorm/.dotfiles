@@ -138,7 +138,7 @@ describe("subagent model routing adapter", () => {
 			defaultClass: "cloud",
 			modelClasses: { local: ["desktop-vllm/*"] },
 			targets: { local: { served: "desktop-vllm" } },
-			rules: [{ id: "all-children-local", when: {}, use: { kind: "named", target: "local" } }],
+			rules: [{ id: "all-children-local", when: { parentClass: "local" }, use: { kind: "named", target: "local" } }],
 		});
 		if (!parsed.ok) throw new Error(parsed.error.join("\n"));
 		const parent = parentBinding({ provider: "desktop-vllm", id: "warmind-1017-native" }, "high");
@@ -184,11 +184,11 @@ describe("subagent model routing adapter", () => {
 			defaultClass: "cloud",
 			modelClasses: { local: ["desktop-vllm/*"] },
 			targets: { local: { served: "desktop-vllm" } },
-			rules: [{ id: "all-children-local", when: {}, use: { kind: "named", target: "local" } }],
+			rules: [{ id: "all-children-local", when: { parentClass: "cloud" }, use: { kind: "named", target: "local" } }],
 		});
 		if (!servedPolicy.ok) throw new Error(servedPolicy.error.join("\n"));
 
-		const snapshot = await buildRoutingSnapshot({ policy: servedPolicy.value, digest: "d" }, undefined, source, NO_CHOICE, () => NO_BACKEND_OBSERVATION);
+		const snapshot = await buildRoutingSnapshot({ policy: servedPolicy.value, digest: "d" }, parentBinding({ provider: "openai-codex", id: "gpt" }, undefined), source, NO_CHOICE, () => NO_BACKEND_OBSERVATION);
 		const batch = ["code-reviewer", "planner", "worker"].map((name) =>
 			resolveSubagentRoute(snapshot, { name, model: undefined, modelProfile: undefined }));
 		expect(probes).toBe(1);
@@ -224,7 +224,7 @@ describe("subagent model routing adapter", () => {
 			defaultClass: "cloud",
 			modelClasses: { local: ["desktop-vllm/*"] },
 			targets: { local: { served: "desktop-vllm" }, list: { firstAvailable: ["local", "parent"] } },
-			rules: [{ id: "all", when: {}, use: { kind: "named", target: "list" } }],
+			rules: [{ id: "all", when: { parentClass: "cloud" }, use: { kind: "named", target: "list" } }],
 		});
 		if (!listed.ok) throw new Error(listed.error.join("\n"));
 		const model = parseModelReference("xai/grok");

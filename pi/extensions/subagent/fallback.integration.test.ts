@@ -12,6 +12,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import subagentExtension, { type SubagentDetails } from "./index";
 import { LOOM_EMISSION_DESCRIPTOR_MARKER, LOOM_SUBAGENT_LAUNCH_CHANNEL } from "./loom-launch-port";
 import type { Message } from "@earendil-works/pi-ai";
+import { CHILD_END_CHANNEL } from "./child-end-port";
 import { LOOM_CLI_WORKER_CHANNEL, type CliWorkerPort, type CliWorkerRequest, type CliWorkerResult } from "./loom-cli-port";
 
 const NO_CHOICE = '{"off":[],"everything":null,"work":{},"agents":{}}';
@@ -100,6 +101,7 @@ function host(cliWorkers?: CliWorkerPort, refusal?: string, entries: unknown[] =
 	let tool: Tool | undefined;
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void>; getArgumentCompletions?: (prefix: string) => readonly { value: string }[] | null }>();
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+	const listeners = new Map<string, (event: unknown) => void>();
 	const notices: string[] = [];
 	let status: string | undefined;
 	subagentExtension({
@@ -108,7 +110,10 @@ function host(cliWorkers?: CliWorkerPort, refusal?: string, entries: unknown[] =
 				if (channel === LOOM_CLI_WORKER_CHANNEL && cliWorkers) event.respond?.(cliWorkers);
 				if (channel === LOOM_SUBAGENT_LAUNCH_CHANNEL && event.kind === "resolve" && refusal !== undefined) event.respond?.({ kind: "refused", reason: refusal });
 			},
-			on: () => () => {},
+			on: (channel: string, listener: (event: unknown) => void) => {
+				listeners.set(channel, listener);
+				return () => { if (listeners.get(channel) === listener) listeners.delete(channel); };
+			},
 		},
 		registerTool: (registered: unknown) => { tool = registered as Tool; },
 		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, command),
@@ -157,6 +162,9 @@ function host(cliWorkers?: CliWorkerPort, refusal?: string, entries: unknown[] =
 			expect(left).toEqual([]);
 		},
 		completions: (prefix: string) => commands.get("backends")?.getArgumentCompletions?.(prefix)?.map(({ value }) => value),
+		/** What another extension says on Pi's bus. */
+		hears: (channel: string, event: unknown) => listeners.get(channel)?.(event),
+		shutdown: () => handlers.get("session_shutdown")?.({ type: "session_shutdown" }, ctx),
 		start: (reason = "startup") => handlers.get("session_start")?.({ type: "session_start", reason }, ctx),
 		entries,
 		rendered: (result: unknown, expanded = false) =>
@@ -438,6 +446,56 @@ describe("a CLI backend on a firstAvailable route", () => {
 		}
 	});
 
+	it("goes on to another model of a program that is out of one, and keeps only that one for the next call", async () => {
+		writePolicy({
+			helium: { model: "agy/gemini-helium", thinkingLevel: "high" },
+			argon: { model: "agy/gemini-argon", thinkingLevel: "high" },
+		}, ["helium", "argon"]);
+		const { port, requests } = loom();
+		const spent = { ...FAILED, backendFailed: true, outage: { reason: "usage limit reached", until: Date.now() + 3_600_000, scope: "model" as const } };
+		const pi = host({ ...port, run: async (request) => ({ ...(await port.run(request)), ...(request.model === "gemini-helium" ? spent : {}) }) });
+		for (const _call of [1, 2]) expect((await pi.run({ agent: "reader", task: "look" })).isError).toBeUndefined();
+		expect(requests.map(({ model }) => model)).toEqual(["gemini-helium", "gemini-argon", "gemini-argon"]);
+		expect(JSON.parse(readFileSync(outageFile(), "utf8")).outages).toEqual({ "agy/gemini-helium": { reason: "usage limit reached", until: spent.outage.until } });
+	});
+
+	it("tries another model of a program that could not do the task, and records nothing", async () => {
+		writePolicy({
+			helium: { model: "agy/gemini-helium", thinkingLevel: "high" },
+			argon: { model: "agy/gemini-argon", thinkingLevel: "high" },
+		}, ["helium", "argon"]);
+		const { port, requests } = loom({ agy: { ...FAILED, backendFailed: true } });
+		await host(port).run({ agent: "reader", task: "look" });
+		expect(requests.map(({ model }) => model)).toEqual(["gemini-helium", "gemini-argon"]);
+		expect(existsSync(outageFile())).toBe(false);
+	});
+
+	it("passes over a backend on which an interview of Loom's met an outage, until the session ends", async () => {
+		const { port, requests } = loom();
+		const pi = host(port);
+		const end = { provider: "claude", model: "claude-opus-5-6", exitCode: 1, stderr: "", messages: [], outage: { ...NO_LOGIN, scope: "backend" } };
+		pi.hears(CHILD_END_CHANNEL, end);
+		await pi.run({ agent: "reader", task: "look" });
+		expect(requests.map(({ backend }) => backend)).toEqual(["agy"]);
+		await pi.shutdown();
+		rmSync(outageFile());
+		pi.hears(CHILD_END_CHANNEL, end);
+		expect(existsSync(outageFile())).toBe(false);
+	});
+
+	it("says so when an interview's outage cannot be recorded", async () => {
+		const written: string[] = [];
+		const write = process.stderr.write;
+		process.stderr.write = ((text: string) => { written.push(text); return true; }) as typeof process.stderr.write;
+		writeFileSync(join(root, "cache"), "");
+		try {
+			host(loom().port).hears(CHILD_END_CHANNEL, { provider: "agy", model: "gemini-helium", exitCode: 1, stderr: "", messages: [], outage: { ...NO_LOGIN, scope: "model" } });
+		} finally {
+			process.stderr.write = write;
+		}
+		expect(written.join("")).toMatch(/^subagent: the outage of agy\/gemini-helium could not be recorded: .+\n$/);
+	});
+
 	it.each([
 		["a Pi child", "fixture", "local"],
 		["claude", "reader", "claude"],
@@ -643,12 +701,14 @@ describe("/backends", () => {
 	});
 
 	it("runs a subagent on any model Pi is signed in to, and falls back from it", async () => {
-		logins = { ...logins, xai: true };
+		logins = { ...logins, xai: true, openrouter: true };
 		const pi = host();
 		await pi.backends("implement xai/grok:low");
 		await pi.one({ "xai/grok": UNREACHABLE });
 		expect(launched()).toEqual(["xai/grok", LOCAL]);
-		expect(await pi.backends("implement openrouter/a/b")).toContain("Loom cannot route");
+		await pi.backends("implement openrouter/a/b");
+		await pi.one();
+		expect(launched().at(-1)).toBe("openrouter/a/b");
 	});
 
 	it("reset also forgets recorded outages", async () => {

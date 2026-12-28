@@ -1,14 +1,16 @@
 /**
  * The launcher's side of Loom's CLI worker port: `agy` and `claude`, each run as a whole program that
- * does one task: it only reads, or it implements in an attempt's own worktree. Loom owns everything
- * about them (who may use them, whether they are signed in, how they are run) and answers with the port
- * itself; its side is `pi/cli-worker-port.ts` there.
+ * does one task. Loom owns everything about them (which tasks they may take, whether they are signed in,
+ * how they are run) and answers with the port itself; its side is `pi/cli-worker-port.ts` there.
  */
 import type { Message } from "@earendil-works/pi-ai";
-import type { BackendOutage, CliBackend } from "../model-routing/policy.js";
+import type { BackendOutage, CliBackend, OutageScope } from "../model-routing/policy.js";
 import type { SubagentLaunchEventBus } from "./loom-launch-port.js";
 
 export const LOOM_CLI_WORKER_CHANNEL = "loom:cli-worker:v1";
+
+/** An outage as Loom tells it. An older Loom does not say of what it is, and means the backend. */
+export type ReportedOutage = Readonly<BackendOutage & { scope?: OutageScope }>;
 
 /** One tool call of a CLI worker, in Pi's own names. */
 export type CliStep = Readonly<{ name: string; args: Record<string, unknown> }>;
@@ -39,8 +41,8 @@ export type CliWorkerResult = Readonly<{
 	errorMessage: string | null;
 	usage: Readonly<{ input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; contextTokens: number; turns: number }>;
 	stderr: string;
-	/** Why the backend takes no more work now, however this run ended; null when it does. */
-	outage: BackendOutage | null;
+	/** Why the backend, or this model of it, takes no more work now, however this run ended; null when it does. */
+	outage: ReportedOutage | null;
 	/** Whether the backend ended this run, and not the task or an abort, so that the task may go to the next one. */
 	backendFailed: boolean;
 }>;

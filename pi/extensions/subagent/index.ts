@@ -32,11 +32,10 @@ import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.js";
 import { callOutageBook, fileOutageBook, observeBackends, type OutageBook } from "../model-routing/backends.js";
 import { defaultAgentDir, loadModelRoutingPolicy, type LoadedModelRoutingPolicy } from "../model-routing/config.js";
-import { type CliBackend, cliRefusalsBy, isCliBackend, type ModelRoutingPolicy, type Result } from "../model-routing/policy.js";
+import { type CliBackend, cliRefusalsBy, isCliBackend, type ModelRoutingPolicy, outageKey, type Result } from "../model-routing/policy.js";
 import { askedOnce, servedModelSourceFromRegistry, type ServedModelSource } from "../model-routing/served.js";
 import {
 	hasChoice,
-	isChoosableModel,
 	NO_SESSION_BACKENDS,
 	parseSessionBackends,
 	serializeSessionBackends,
@@ -83,6 +82,7 @@ import { backendsReport, backendsStatusLine, backendsView, viewChanges, type Bac
 import { chooseInDialog } from "./menu-dialog.js";
 import { backendFailure, backendOutage, isGoodForOneChild, mayRunAgain, neverBegan } from "./failover.js";
 import { appendStderr, lineReader, MAX_LINE_BYTES } from "./child-output.js";
+import { onChildEnd } from "./child-end-port.js";
 import { runRpcAgent } from "./rpc-launcher.js";
 import { endingGroupsGone, endWithChild, spawnDetachedOptions } from "./process-group.js";
 import {
@@ -1182,8 +1182,8 @@ const addUsage = (spent: UsageStats, last: UsageStats): UsageStats => ({
 /**
  * Run `attempt` on the first available backend, and on the next one when a backend itself fails.
  * Only a `firstAvailable` route falls back, and only while the child has done nothing but read
- * (failover.ts), and never after the user aborted. A provider that failed this task is never chosen for it again,
- * however soon its outage ends, so the rounds are bounded by the list. An emission task runs once, on the route Loom admitted.
+ * (failover.ts), and never after the user aborted. What failed this task, a backend or one model of it, is never chosen
+ * for it again, however soon its outage ends, so the rounds are bounded by the list. An emission task runs once, on the route Loom admitted.
  */
 async function runOnFirstAvailable(
 	attempt: (snapshot: SubagentRoutingSnapshot) => Promise<SingleResult>,
@@ -1202,16 +1202,17 @@ async function runOnFirstAvailable(
 		const route = resolveSubagentRoute(snapshot, agent);
 		const result = await attempt(snapshot);
 		if (spent) result.usage = addUsage(spent, result.usage);
-		const provider = route.ok ? route.value.decision.effective?.model.provider : undefined;
+		const model = route.ok ? route.value.decision.effective?.model : undefined;
 		const outage = backendOutage(result, Date.now());
-		if (provider === undefined) return result;
+		if (model === undefined) return result;
 		// Also of a route without a list, which goes nowhere else: other agents' lists may hold the same backend.
-		if (outage !== undefined) outages.record(provider, outage);
+		if (outage !== undefined) outages.record(model, outage);
 		if (!route.ok || route.value.audit.backend === undefined) return result;
 		const failure = resultFailed(result) && !signal?.aborted ? backendFailure(result, outage) : undefined;
 		const isSpent = isGoodForOneChild(task) && !neverBegan(result);
 		if (singleUse || isSpent || failure === undefined || !mayRunAgain(result)) return result;
-		failed = { ...failed, [provider]: failure };
+		// A backend that names no outage could not do this task on this model; on another it may.
+		failed = { ...failed, [outageKey(model, outage?.scope ?? "model")]: failure };
 		snapshot = withOutages(snapshot, outages.current(), failed);
 		const next = resolveSubagentRoute(snapshot, agent);
 		if (!next.ok) {
@@ -1617,6 +1618,16 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	const sharedOutages = (): OutageBook => fileOutageBook(defaultAgentDir());
+	const stopHearing = onChildEnd(pi.events, ({ model, end }) => {
+		const outage = backendOutage(end, Date.now());
+		if (outage === undefined) return;
+		try {
+			sharedOutages().record(model, outage);
+		} catch (cause) {
+			// The interview counts all the same; the next start may only meet the outage again.
+			process.stderr.write(`subagent: the outage of ${outageKey(model, outage.scope)} could not be recorded: ${cause instanceof Error ? cause.message : String(cause)}\n`);
+		}
+	});
 
 	const sessionBackends = (): SessionBackends => parseSessionBackends(process.env[SESSION_BACKENDS_VARIABLE]);
 
@@ -1676,7 +1687,7 @@ export default function (pi: ExtensionAPI) {
 			policy,
 			// With those a loaded preset has a row for, so that such a row can be undone.
 			agents: [...new Set([...sessionAgents(ctx.cwd).map(({ name }) => name), ...Object.keys(sessionBackends().agents)])],
-			models: ctx.modelRegistry.getAvailable().filter(isChoosableModel),
+			models: ctx.modelRegistry.getAvailable(),
 			presets: presets.ok ? { ok: true, value: Object.keys(presets.value) } : presets,
 		};
 	};
@@ -1780,6 +1791,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async () => {
+		stopHearing();
 		// Nobody is left to read of background work, and a message would ask the model for another turn.
 		clearTimeout(poolNoticeTimer);
 		pendingPoolNotices.clear();
@@ -1860,8 +1872,8 @@ export default function (pi: ExtensionAPI) {
 			const callBook = callOutageBook(sharedOutages());
 			const outages: OutageBook = Object.freeze({
 				...callBook,
-				record: (provider, outage) => {
-					callBook.record(provider, outage);
+				record: (model, outage) => {
+					callBook.record(model, outage);
 					try {
 						// Not this call's own look: a later call may have seen a server go down since.
 						showBackends(withOutages(latestObservation ?? routingSnapshot, callBook.current()), ctx, true);

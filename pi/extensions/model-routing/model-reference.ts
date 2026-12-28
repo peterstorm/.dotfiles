@@ -21,7 +21,7 @@ export type ModelBinding = Readonly<{
 	thinkingLevel?: ModelThinkingLevel;
 }>;
 
-export const canonicalModel = ({ provider, id }: ModelReference): string => `${provider}/${id}`;
+export const canonicalModel = ({ provider, id }: Pick<ModelReference, "provider" | "id">): string => `${provider}/${id}`;
 
 export function formatModelBinding(binding: ModelBinding): string {
 	const model = canonicalModel(binding.model);

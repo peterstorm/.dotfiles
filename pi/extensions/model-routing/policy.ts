@@ -17,18 +17,19 @@ import {
 	type WorkKind,
 } from "./session-backends.js";
 
-const MODEL_PATTERN = /^[^/\s]+\/(?:\*|[^\s*]+)$/;
+/** A `*` stands for a whole provider or a whole model, never for a part of a name. */
+const MODEL_PATTERN = /^(?:\*|[^/\s*]+)\/(?:\*|[^\s*]+)$/;
 const PROVIDER = /^[^/\s*]+$/;
 
 export type Result<T, E> =
 	| Readonly<{ ok: true; value: T }>
 	| Readonly<{ ok: false; error: E }>;
 
-/** A fixed model: always this provider/id. */
+/** A fixed model: always this provider/id, at this level. */
 export type ExactTarget = Readonly<{
 	kind: "exact";
 	model: ModelReference;
-	thinkingLevel?: ModelThinkingLevel;
+	thinkingLevel: ModelThinkingLevel;
 }>;
 
 /**
@@ -64,8 +65,18 @@ export type FirstAvailableTarget = Readonly<{
 
 export type PolicyTarget = SingleTarget | FirstAvailableTarget;
 
-/** Why a provider is being skipped, and the instant (epoch milliseconds) it is tried again. */
+/** Why a backend is being skipped, and the instant (epoch milliseconds) it is tried again. */
 export type BackendOutage = Readonly<{ reason: string; until: number }>;
+
+/** What a failure is held against: the whole backend, or the one model that ran, which says nothing of its others. */
+export type OutageScope = "backend" | "model";
+
+/** An outage as a child met it. It is kept without its scope, under the key that says as much. */
+export type MetOutage = Readonly<BackendOutage & { scope: OutageScope }>;
+
+/** What an outage or a failure of `model` is kept under: its provider's name, or its own (Loom's ADR-0211). */
+export const outageKey = (model: Pick<ModelReference, "provider" | "id">, scope: OutageScope): string =>
+	scope === "backend" ? model.provider : canonicalModel(model);
 
 /**
  * What the shell observed about backends (backends.ts). A provider missing from
@@ -74,9 +85,10 @@ export type BackendOutage = Readonly<{ reason: string; until: number }>;
  */
 export type BackendObservation = Readonly<{
 	logins: Readonly<Record<string, boolean>>;
+	/** By `outageKey`. */
 	outages: Readonly<Record<string, BackendOutage>>;
 	session: SessionBackends;
-	/** Providers that already failed the task being routed, and how: the launcher's own record of one task, which nothing observes. */
+	/** What already failed the task being routed, by `outageKey`, and how: the launcher's own record of one task, which nothing observes. */
 	failed?: Readonly<Record<string, string>>;
 }>;
 
@@ -103,7 +115,7 @@ export type CliBackend = (typeof CLI_BACKENDS)[number];
 export const isCliBackend = (provider: string): provider is CliBackend => CLI_BACKENDS.some((backend) => backend === provider);
 
 export type RuleSelector = Readonly<{
-	parentClass?: string;
+	parentClass: string;
 	parentModel?: string;
 	workload?: string;
 	profile?: string;
@@ -190,19 +202,25 @@ type ListOrigin = "policy" | "session";
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** The two sides of a `MODEL_PATTERN`, cut at its first slash, since an id may hold more of them. */
+const patternSides = (pattern: string): Readonly<{ provider: string; id: string }> => {
+	const slash = pattern.indexOf("/");
+	return { provider: pattern.slice(0, slash), id: pattern.slice(slash + 1) };
+};
+
+/** One side of a pattern: a lone `*` matches any; otherwise exact. */
+const sideMatches = (pattern: string, side: string): boolean => pattern === "*" || pattern === side;
+
 function matchesModel(pattern: string, model: ModelReference): boolean {
-	return pattern.endsWith("/*")
-		? model.provider === pattern.slice(0, -2)
-		: canonicalModel(model) === pattern;
+	const { provider, id } = patternSides(pattern);
+	return sideMatches(provider, model.provider) && sideMatches(id, model.id);
 }
 
+/** Whether one model can match both; each side is a `*` or exact, so it is enough that one matches the other's. */
 function modelPatternsOverlap(first: string, second: string): boolean {
-	const firstWildcard = first.endsWith("/*");
-	const secondWildcard = second.endsWith("/*");
-	if (!firstWildcard && !secondWildcard) return first === second;
-	const firstProvider = first.slice(0, first.indexOf("/"));
-	const secondProvider = second.slice(0, second.indexOf("/"));
-	return firstProvider === secondProvider;
+	const [one, other] = [patternSides(first), patternSides(second)];
+	const meet = (a: string, b: string): boolean => sideMatches(a, b) || sideMatches(b, a);
+	return meet(one.provider, other.provider) && meet(one.id, other.id);
 }
 
 function unknownFields(record: Record<string, unknown>, allowed: readonly string[], path: string): string[] {
@@ -218,7 +236,7 @@ function parseSelector(raw: unknown, path: string, errors: string[]): RuleSelect
 		return undefined;
 	}
 	errors.push(...unknownFields(raw, ["parentClass", "parentModel", "workload", "profile", "agent"], path));
-	const parsed: Record<string, string> = {};
+	const parsed: Partial<Record<keyof RuleSelector, string>> = {};
 	for (const field of ["parentClass", "parentModel", "workload", "profile", "agent"] as const) {
 		const value = raw[field];
 		if (value === undefined) continue;
@@ -232,7 +250,12 @@ function parseSelector(raw: unknown, path: string, errors: string[]): RuleSelect
 		}
 		parsed[field] = value;
 	}
-	return Object.freeze(parsed);
+	const { parentClass, ...narrower } = parsed;
+	if (parentClass === undefined) {
+		if (raw.parentClass === undefined) errors.push(`${path}.parentClass must name the class of parent the rule is for`);
+		return undefined;
+	}
+	return Object.freeze({ parentClass, ...narrower });
 }
 
 function parseRuleTarget(raw: unknown, path: string, errors: string[]): RuleTarget | undefined {
@@ -286,12 +309,14 @@ function parseTarget(target: Readonly<Record<string, unknown>>, path: string): R
 		malformed.push(`${path}.thinkingLevel is invalid`);
 	}
 	if (malformed.length > 0) return { ok: false, error: malformed };
-	const thinking = isThinkingLevel(target.thinkingLevel) ? { thinkingLevel: target.thinkingLevel } : {};
+	const thinkingLevel = isThinkingLevel(target.thinkingLevel) ? target.thinkingLevel : undefined;
 	if (model.kind === "present" && served.kind === "absent") {
-		return { ok: true, value: Object.freeze({ kind: "exact", model: model.value, ...thinking }) };
+		return thinkingLevel === undefined
+			? { ok: false, error: [`${path} names an exact model and so needs a thinkingLevel`] }
+			: { ok: true, value: Object.freeze({ kind: "exact", model: model.value, thinkingLevel }) };
 	}
 	if (served.kind === "present" && model.kind === "absent") {
-		return { ok: true, value: Object.freeze({ kind: "served", provider: served.value, ...thinking }) };
+		return { ok: true, value: Object.freeze({ kind: "served", provider: served.value, ...(thinkingLevel ? { thinkingLevel } : {}) }) };
 	}
 	return { ok: false, error: [`${path} must name exactly one of model or served`] };
 }
@@ -407,8 +432,9 @@ export function parseModelRoutingPolicy(raw: unknown): PolicyParseResult {
 		}
 	}
 
-	if (!isRecord(raw.targets)) errors.push("targets must be an object");
-	const parsedTargets = isRecord(raw.targets) ? parseTargets(raw.targets, errors) : {};
+	const { targets = {} } = raw;
+	if (!isRecord(targets)) errors.push("targets must be an object");
+	const parsedTargets = isRecord(targets) ? parseTargets(targets, errors) : {};
 
 	const parsedRules: RoutingRule[] = [];
 	const ruleIds = new Set<string>();
@@ -431,11 +457,9 @@ export function parseModelRoutingPolicy(raw: unknown): PolicyParseResult {
 			const selector = parseSelector(rule.when, `${rulePath}.when`, errors);
 			const target = parseRuleTarget(rule.use, `${rulePath}.use`, errors);
 			if (!selector || !target) return;
-			if (selector.parentClass) {
-				const knownClasses = new Set([raw.defaultClass, ...Object.keys(parsedClasses)]);
-				if (!knownClasses.has(selector.parentClass)) {
-					errors.push(`${rulePath}.when.parentClass references unknown class ${selector.parentClass}`);
-				}
+			const knownClasses = new Set([raw.defaultClass, ...Object.keys(parsedClasses)]);
+			if (!knownClasses.has(selector.parentClass)) {
+				errors.push(`${rulePath}.when.parentClass references unknown class ${selector.parentClass}`);
 			}
 			if (target.kind === "named" && !Object.hasOwn(parsedTargets, target.target)) {
 				errors.push(`${rulePath}.use references unknown target ${target.target}`);
@@ -493,7 +517,7 @@ export function classifyModel(
 }
 
 function ruleMatchesParent({ when }: RoutingRule, parent: ModelBinding | undefined, parentClass: string | undefined): boolean {
-	if (when.parentClass !== undefined && when.parentClass !== parentClass) return false;
+	if (when.parentClass !== parentClass) return false;
 	return when.parentModel === undefined || (parent !== undefined && matchesModel(when.parentModel, parent.model));
 }
 
@@ -515,10 +539,7 @@ function targetBinding(
 		case "exact":
 			return {
 				ok: true,
-				value: Object.freeze({
-					model: target.model,
-					...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}),
-				}),
+				value: Object.freeze({ model: target.model, thinkingLevel: target.thinkingLevel }),
 			};
 		case "served": {
 			const unknown = (reason: string) => ({ ok: false, error: { provider: target.provider, reason } }) as const;
@@ -664,18 +685,22 @@ const unfitReason = (provider: string, { cliRefusals }: Pick<RoutingRequest, "cl
 	return cliRefusals === undefined ? "Loom, which runs it, is not loaded" : cliRefusals[provider];
 };
 
-/** Why `provider` cannot take a launch of `id` now, or undefined when it can. */
+/** Why `model` cannot take a launch now, or undefined when it can. */
 function unavailability(
 	policy: ModelRoutingPolicy,
-	{ provider, id }: ModelReference,
+	model: ModelReference,
 	request: Pick<RoutingRequest, "served" | "cliRefusals">,
 	{ logins, outages, failed }: BackendObservation,
 ): Unavailable | undefined {
+	const { provider, id } = model;
 	const unfit = unfitReason(provider, request);
 	if (unfit !== null) return notSetUp(unfit);
-	const failure = ownEntry(failed, provider);
+	/** What is held against the whole backend, or else against this model. */
+	const heldIn = <T>(record: Readonly<Record<string, T>> | undefined): T | undefined =>
+		ownEntry(record, outageKey(model, "backend")) ?? ownEntry(record, outageKey(model, "model"));
+	const failure = heldIn(failed);
 	if (failure !== undefined) return down(failure);
-	const outage = ownEntry(outages, provider);
+	const outage = heldIn(outages);
 	if (outage) return down(outageReason(outage));
 	if (isServedProvider(policy, provider)) {
 		const probed = ownEntry(request.served, provider);

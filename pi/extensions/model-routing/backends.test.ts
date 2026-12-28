@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -110,13 +110,27 @@ describe("the outage books", () => {
 	beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "backend-outages-")); });
 	afterEach(() => rmSync(dir, { recursive: true, force: true }));
 	const outage = { reason: "usage limit reached", until: NOW + MINUTE };
+	const met = { ...outage, scope: "backend" } as const;
+	const on = (provider: string, id = "m") => ({ provider, id });
+
+	it("keeps an outage of one model apart from its backend's, and never the scope, which no reader of the file knows", () => {
+		const shared = fileOutageBook(dir, () => NOW);
+		for (const book of [shared, callOutageBook(shared, () => NOW)]) {
+			book.clear();
+			book.record(on("agy", "helium"), { ...met, scope: "model" });
+			expect(shared.current()).toEqual({ "agy/helium": outage });
+			book.record(on("agy", "argon"), met);
+			expect(book.current()).toEqual({ "agy/helium": outage, agy: outage });
+			expect(JSON.parse(readFileSync(join(dir, "cache", "backend-outages.json"), "utf8")).outages).toEqual({ "agy/helium": outage, agy: outage });
+		}
+	});
 
 	it("shares a recorded outage until it ends, keeps the others, and clears", () => {
 		let now = NOW;
 		const book = fileOutageBook(dir, () => now);
 		expect(book.current()).toEqual({});
-		book.record("a", outage);
-		book.record("b", { ...outage, until: NOW + 2 * MINUTE });
+		book.record(on("a"), met);
+		book.record(on("b"), { ...met, until: NOW + 2 * MINUTE });
 		expect(Object.keys(fileOutageBook(dir, () => now).current())).toEqual(["a", "b"]);
 		expect(readdirSync(join(dir, "cache"))).toEqual(["backend-outages.json"]);
 		now = NOW + MINUTE;
@@ -130,23 +144,23 @@ describe("the outage books", () => {
 		mkdirSync(join(dir, "cache"));
 		writeFileSync(join(dir, "cache", "backend-outages.json"), "{");
 		const book = fileOutageBook(dir, () => NOW);
-		book.record("a", outage);
+		book.record(on("a"), met);
 		expect(book.current()).toEqual({ a: outage });
 	});
 
 	it("never cuts a long outage short with a later, shorter one", () => {
-		const long = { reason: "usage limit reached", until: NOW + 60 * MINUTE };
+		const long = { ...outage, until: NOW + 60 * MINUTE };
 		const shared = fileOutageBook(dir, () => NOW);
 		for (const book of [shared, callOutageBook(shared, () => NOW)]) {
-			book.record("a", long);
-			book.record("a", { reason: "rate limited", until: NOW + MINUTE });
+			book.record(on("a"), { ...long, scope: "backend" });
+			book.record(on("a"), { ...met, reason: "rate limited" });
 			expect(book.current()).toEqual({ a: long });
 		}
 	});
 
 	it("shares every outage a call meets", () => {
 		const shared = fileOutageBook(dir, () => NOW);
-		callOutageBook(shared, () => NOW).record("desktop-vllm", outage);
+		callOutageBook(shared, () => NOW).record(on("desktop-vllm"), met);
 		expect(shared.current()).toEqual({ "desktop-vllm": outage });
 	});
 
@@ -154,7 +168,7 @@ describe("the outage books", () => {
 		let now = NOW;
 		const broken: OutageBook = { current: () => ({}), record: () => { throw new Error("disk full"); }, clear: () => {} };
 		const call = callOutageBook(broken, () => now);
-		call.record("a", outage);
+		call.record(on("a"), met);
 		expect(call.current()).toEqual({ a: outage });
 		now = outage.until;
 		expect(call.current()).toEqual({});

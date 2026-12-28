@@ -405,8 +405,8 @@ describe("one task's own backend", () => {
 	const policy = parsePolicy({
 		targets: {
 			gemini: { model: "google/helium", thinkingLevel: "low" },
-			claude: { model: "claude/opus" },
-			fast: { model: "xai/fast" },
+			claude: { model: "claude/opus", thinkingLevel: "high" },
+			fast: { model: "xai/fast", thinkingLevel: "high" },
 			list: { firstAvailable: ["gemini", "parent"] },
 		},
 		rules: [

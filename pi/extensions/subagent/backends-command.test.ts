@@ -7,7 +7,7 @@ const parsed = parseModelRoutingPolicy({
 	schemaVersion: 1,
 	defaultClass: "cloud",
 	modelClasses: { local: ["desktop-vllm/*"] },
-	targets: { local: { served: "desktop-vllm" }, claude: { model: "claude/opus" }, list: { firstAvailable: ["local", "parent", "claude"] } },
+	targets: { local: { served: "desktop-vllm" }, claude: { model: "claude/opus", thinkingLevel: "high" }, list: { firstAvailable: ["local", "parent", "claude"] } },
 	rules: [{ id: "all", when: { parentClass: "cloud" }, use: { kind: "named", target: "list" } }],
 });
 if (!parsed.ok) throw new Error(parsed.error.join("\n"));
@@ -120,7 +120,7 @@ describe("what a user can say", () => {
 		// A list is not a backend.
 		expect(errorOf("use list")).toStartWith("No backend 'list'.");
 		expect(errorOf("review github-copilot/gpt-7")).toBe("Pi is not signed in to a model 'github-copilot/gpt-7'. /model lists those it has.");
-		expect(errorOf("review openrouter/a/b")).toContain("Loom cannot route");
+		expect(errorOf("review openrouter/a/b")).toContain("not signed in to a model 'openrouter/a/b'");
 		expect(errorOf("cook claude")).toStartWith("'cook' is no kind of work and no agent.");
 		expect(errorOf("use claude claude")).toBe("'claude' is named twice.");
 		for (const incomplete of ["use", "only", "review", "review only", "off", "status now", "reset review now"]) expect(errorOf(incomplete)).toBe(BACKENDS_USAGE);

@@ -72,7 +72,7 @@ export async function buildRoutingSnapshot(
 	});
 }
 
-/** The snapshot with `outages` for the ones it was taken with, some of which may have ended since, and without the providers that already `failed` this task. */
+/** The snapshot with `outages` for the ones it was taken with, some of which may have ended since, and without what already `failed` this task. */
 export function withOutages(
 	snapshot: SubagentRoutingSnapshot,
 	outages: Readonly<Record<string, BackendOutage>>,

@@ -3,7 +3,6 @@ import {
 	chosenBackends,
 	chosenName,
 	hasChoice,
-	isChoosableModel,
 	NO_SESSION_BACKENDS,
 	parseSessionBackends,
 	parseSessionBackendsWire,
@@ -36,7 +35,7 @@ describe("the session's choice in its variable", () => {
 		["a row that names one twice", { ...NONE, everything: row(true, "local", "local") }],
 		["a model without a level", { ...NONE, everything: row(true, { model: "a/b" }) }],
 		["a model at an unknown level", { ...NONE, everything: row(true, { model: "a/b", thinkingLevel: "huge" }) }],
-		["a model id Loom cannot name", { ...NONE, everything: row(true, { model: "openrouter/a/b", thinkingLevel: "high" }) }],
+		["a pattern for several models", { ...NONE, everything: row(true, { model: "openrouter/*", thinkingLevel: "high" }) }],
 		["a kind of work that is none", { ...NONE, work: { cook: row(true, "local") } }],
 		["an agent without a name", { ...NONE, agents: { "": row(true, "local") } }],
 		["a list", []],
@@ -47,7 +46,6 @@ describe("the session's choice in its variable", () => {
 
 	it("is no choice when unset or not JSON", () => {
 		for (const raw of [undefined, "", "local", "{"]) expect(parseSessionBackends(raw)).toBe(NO_SESSION_BACKENDS);
-		expect(isChoosableModel({ id: "a/b" })).toBe(false);
 	});
 
 	it("applies the rows of a child from the most specific down, and none by an inherited name", () => {
