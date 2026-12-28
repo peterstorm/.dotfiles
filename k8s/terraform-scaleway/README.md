@@ -150,7 +150,8 @@ and CA, the token that pulls the image, and four secrets the script generates it
 `terraform apply` and after the image is published, because it tries each key first:
 
 - **Claude API key**;
-- **Resend API key** with sending access only;
+- **Resend API key** with sending access only. Before there is one, `re_no_email_yet_placeholder`: the server
+  starts, but every email fails, alerts and the confirmations of privacy requests included. Not for real visitors;
 - **GitHub token**, a classic one with `read:packages` and nothing else (ghcr.io takes no other kind);
 - **email address for alerts**: who hears that something is wrong on the server. Sealed too, because this
   repository is public.
