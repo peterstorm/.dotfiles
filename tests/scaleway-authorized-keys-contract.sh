@@ -22,6 +22,11 @@ for label in homelab desktop; do
   if opens "$key" <"$NODE"; then fail "the $label key opens the Scaleway node"; fi
 done
 
+# The Mac installs the node, with a key made for it alone (README, "Who can log in"). The list once held a
+# key the Mac no longer had, which nothing noticed: the installer would have been refused.
+lines "$NODE" | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/=]+ hansen142-corp-mac->scaleway$' \
+  || fail "$NODE lacks the Mac's dedicated key (comment hansen142-corp-mac->scaleway)"
+
 grep -q 'machines/scaleway/authorized_keys.txt' "$ROOT/k8s/terraform-scaleway/server.tf" || fail "server.tf does not use the node's key list"
 awk '/scaleway = host.mkHost/ { on = 1 } on && /ssh_keys/ { print; exit }' "$ROOT/flake.nix" \
   | grep -q 'machines/scaleway/authorized_keys.txt' || fail "flake .#scaleway does not use the node's key list"
