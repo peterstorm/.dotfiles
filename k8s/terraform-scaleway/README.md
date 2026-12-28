@@ -46,6 +46,9 @@ ssh-keygen -p -f ~/.ssh/id_ed25519_scaleway   # once: give it a passphrase, so t
 ssh-add -t 4h ~/.ssh/id_ed25519_scaleway      # per session; `ssh-add -d` with the same path unloads it
 ```
 
+`Connection reset by peer` before any key is tried is not the node: the company VPN on the Mac does that
+(seen 2026-12-28). Disconnect it.
+
 Another computer gets a key of its own (`ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_scaleway`), and its public half
 a line in that file. Do this before `terraform apply`: later changes need a `nixos-rebuild` from a device that can log in.
 
@@ -177,8 +180,9 @@ terraform plan
 terraform apply
 ```
 
-The instance boots a stock Ubuntu image with `machines/scaleway/authorized_keys.txt` for root
-(cloud-init). Seal the backup key (above), then, from the repo root, with `machines/scaleway` and the
+The instance boots a stock Ubuntu image. It takes root's keys from the Scaleway project, where Terraform
+registers those of `machines/scaleway/authorized_keys.txt`; the image overwrites any that cloud-init puts
+there. A new key therefore needs `terraform apply` and a reboot, until NixOS is installed. Seal the backup key (above), then, from the repo root, with `machines/scaleway` and the
 sealed file committed (nix reads the committed tree):
 
 ```zsh
@@ -281,7 +285,7 @@ After five failed retries Argo CD waits for the next commit; an empty one will d
 
 ## Changing it later
 
-The OS is the flake, not Terraform: `image` and `cloud_init` are ignored after creation.
+The OS is the flake, not Terraform: `image` is ignored after creation.
 
 ```zsh
 nixos-rebuild switch --flake .#scaleway \
