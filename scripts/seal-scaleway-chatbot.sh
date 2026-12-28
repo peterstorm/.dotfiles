@@ -14,6 +14,10 @@
 # The address gets an email when something goes wrong on the server. It is sealed because this repository
 # is public; nothing prints it.
 #
+# No email yet? Give re_no_email_yet_placeholder as the Resend key. The server does not start without a key;
+# with this one it starts, and every email fails: the alerts, and the confirmations of privacy requests. So
+# not for real visitors. Only this exact value is taken without asking Resend.
+#
 # The app's own four secrets (the two session secrets, the email HMAC secret and the encryption key) are
 # generated on the first run and KEPT on every later one. Replacing them would log everyone out, cut the
 # audit trail off from the addresses it is about, and make the customers' stored API keys unreadable. If the
@@ -37,6 +41,7 @@ curl_bin=${CURL:-curl}
 sealed=k8s/argocd-scaleway/chatbot/secrets.enc.yaml
 owner=peterstorm
 package=$owner/chatbot
+no_email=re_no_email_yet_placeholder
 
 usage() {
   printf '%s\n' "usage: four lines on stdin (Claude key, Resend key, GitHub token, email address for alerts) | $0" >&2
@@ -101,12 +106,16 @@ header = \"anthropic-version: 2023-06-01\"" https://api.anthropic.com/v1/models)
 [ "$(status_of "$answer")" = 200 ] || refuse "Claude answered $(status_of "$answer") to this key, expected 200"
 echo "ok: Claude accepts the key"
 
-answer=$(ask "header = \"Authorization: Bearer $RESEND\"" https://api.resend.com/domains)
-case $(status_of "$answer"):$answer in
-  401:*restricted_api_key*) echo "ok: Resend knows the key, and it can only send" ;;
-  200:*) echo "ok: Resend accepts the key, but it can do more than send; a sending-only key is safer" ;;
-  *) refuse "Resend answered $(status_of "$answer") to this key" ;;
-esac
+if [ "$RESEND" = "$no_email" ]; then
+  echo "WARNING: no Resend key: every email will fail, alerts and privacy confirmations too; not for real visitors" >&2
+else
+  answer=$(ask "header = \"Authorization: Bearer $RESEND\"" https://api.resend.com/domains)
+  case $(status_of "$answer"):$answer in
+    401:*restricted_api_key*) echo "ok: Resend knows the key, and it can only send" ;;
+    200:*) echo "ok: Resend accepts the key, but it can do more than send; a sending-only key is safer" ;;
+    *) refuse "Resend answered $(status_of "$answer") to this key" ;;
+  esac
+fi
 
 answer=$(ask "user = \"$owner:$GITHUB\"" "https://ghcr.io/token?service=ghcr.io&scope=repository:$package:pull")
 [ "$(status_of "$answer")" = 200 ] || refuse "ghcr.io answered $(status_of "$answer"): this token cannot pull $package (publish the image first; the token needs read:packages)"

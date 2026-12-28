@@ -92,7 +92,7 @@ build >"$tmp/first.yaml" || fail "the manifests do not build"
 names() { grep -E '^  name: chatbot-(env|settings|database-ca)-' "$1" | awk '{print $2}' | sort; }
 [ "$(names "$tmp/first.yaml" | wc -l)" -eq 3 ] || fail "settings, keys and CA must have a hash in their names"
 for name in $(names "$tmp/first.yaml"); do
-  [ "$(grep -c "name: $name\$\|secretName: $name\$" "$tmp/first.yaml")" -ge 3 ] || fail "$name must be used by the server and the migrations"
+  [ "$(grep -cE "name: $name\$|secretName: $name\$" "$tmp/first.yaml")" -ge 3 ] || fail "$name must be used by the server and the migrations"
 done
 [ "$(grep -c 'image: ghcr.io/peterstorm/chatbot@sha256:' "$tmp/first.yaml")" -eq 2 ] || fail "the server and the migrations must name the image by digest"
 [ "$(grep 'image: ghcr.io/peterstorm/chatbot' "$tmp/first.yaml" | sort -u | wc -l)" -eq 1 ] || fail "the server and the migrations must run the same image"
@@ -172,6 +172,16 @@ seal "$good" FAKE_TF_DOWN=1;                    kept 1 "no terraform state"
 seal "$good" FAKE_DB_PORT=5433;                 kept 1 "a database port that the network policy does not allow"
 seal "$good" FAKE_CA=nonsense;                  kept 1 "a CA that is not PEM"
 seal "$good" FAKE_RESEND=200;                   sealed_ok "a Resend key with full access"
+# No email yet: only the exact placeholder passes without Resend, it says so, and a real key replaces it.
+none=re_no_email_yet_placeholder
+seal "${good/$RESEND/$none}" FAKE_RESEND_BODY=invalid; sealed_ok "the placeholder for no email"
+[ "$(env_of RESEND_API_KEY)" = "$none" ] || fail "the placeholder must be sealed as it is"
+case "$OUT" in *"WARNING: no Resend key"*) ;; *) fail "the placeholder must be warned about" ;; esac
+if grep -q resend.com "$tmp/sent"; then fail "the placeholder was sent to Resend"; fi
+copy=$(cat "$sealed")
+seal "${good/$RESEND/${none}s}" FAKE_RESEND_BODY=invalid; kept 1 "a key that only looks like the placeholder"
+seal "$good"; sealed_ok "a real key after the placeholder"
+[ "$(env_of RESEND_API_KEY)" = "$RESEND" ] || fail "a real key must replace the placeholder"
 copy=$(cat "$sealed")
 for bad in "" "$CLAUDE"$'\n' "$RESEND"$'\n'"$CLAUDE"$'\n'"$GITHUB"$'\n'"$ALERTS" "$CLAUDE"$'\n'"$RESEND"$'\n'"github_pat_x"$'\n'"$ALERTS" \
   "$CLAUDE\""$'\n'"$RESEND"$'\n'"$GITHUB"$'\n'"$ALERTS" "$keys" "$keys"operator "$keys"@example.test "$keys"operator@example \
