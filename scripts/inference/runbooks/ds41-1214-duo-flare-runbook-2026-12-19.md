@@ -1,8 +1,8 @@
 # WARMIND-1214 DUO on Flare (TP2) — runbook, 2026-12-19
 
 Status: **the `duo` / `duo-warmind` primaries** (from 2026-12-19). The pins are **v4.0** (PAIR8K 2.60 bpw,
-below) since 2026-12-25; every section after it describes the TrellisMX 2.65 bpw v2.1 it replaced, except
-*Steering*, which holds for both. Profile `ds41-1214-flash-duo-tp2`,
+below) since 2026-12-25 (v4.1 checked 2026-12-28, *not taken*); every section after it describes the
+TrellisMX 2.65 bpw v2.1 it replaced, except *Steering*, which holds for both. Profile `ds41-1214-flash-duo-tp2`,
 served id `deepseek-v4.1-flash-1214-duo-tp2` on :8000 (stock) and `warmind-1214-duo-tp2` on :8002
 (WARMIND, through `warmind-duo-proxy`). Scripts in `scripts/inference/deepseek/ds41-1214-duo/`,
 contract `tests/ds41-1214-duo-contract.sh`. Plan and history:
@@ -62,6 +62,49 @@ Inference Lab's QAD release: of the files QAD changed, 17 (6.55 GiB) are byte-id
 and none to core v4's, which `deepseek` serves (KLD 0.133 against 0.1006, LIL's card). So it must not
 replace `deepseek`, and beside it would be a third container for a WARMIND that `duo-warmind` already
 serves from newer weights (operator's choice: skipped). Look again if jcartu re-exports it on core v4.
+
+### Not taken: v4.1, the "Speed Drop" (checked 2026-12-28)
+
+[`jcartu/WARMIND-1214-BVT33-PAIR8K-DUO-v4.1-TP2-FLARE-gb202`](https://huggingface.co/jcartu/WARMIND-1214-BVT33-PAIR8K-DUO-v4.1-TP2-FLARE-gb202)
+@ `1a0a1b55` (Flare 0.7.10+): the same PAIR8K 2.60 bpw QAD v2.2 weights and steering as v4.0 with re-tuned
+kernels, but its one deployment is `gb202-tp2`. Without DCP each card keeps its own copy of the KV cache.
+Compared from the card and the file lists; v4.1 was not run here.
+
+| card, C=16 capture | v4.0 (`gb202-tp2-dcp2`) | v4.1 (`gb202-tp2`) | |
+|---|---|---|---|
+| 128K cold prefill (TTFT) | 34,371 tok/s (3.81 s) | 36,802 tok/s (3.56 s) | +7% |
+| decode, C=1 at 64K | 275.9 tok/s | 290.5 tok/s | +5% |
+| decode, C=8 at 64K | 925 tok/s | 990 tok/s | +7% |
+| decode, C=16 at 0K | 1,376.5 tok/s | 1,509.9 tok/s | +10% |
+| KV tokens | 4.49M | 1.81M | **-60%** |
+
+- **The KV pool decides it.** 1.81M holds four conversations at Pi's 400K cap; eight, our slot count, need
+  3.2M. Serving 8 slots instead of 16 frees some (v4.0: 4.49M to 5.16M), not enough to close that.
+- **Prefix snapshots live in the same pool.** In v4.0's first session (2026-12-25/26, 165 requests, one at a
+  time, 39K prompt tokens on average) requests held at most 0.14M tokens and checkpoints 0.36M, but
+  snapshots grew to 1.97M (Prometheus, `flare_snapshot_backing_pages` x `flare_kv_page_tokens`). That load
+  would run on v4.1, evicting snapshots sooner.
+- **The gain is small against v4.0.** The announced +15.7% prefill is against stock PAIR8K; against v4.0 it is
+  0.25 s on a cold 128K prompt. The decode gain appears to come from dropping DCP, not from the new kernels:
+  the card's untuned `gb202-tp2` build decodes about as fast (281.5 at C=1/64K, 1,513.9 at C=16).
+- **It may be smaller here.** The card's run kept the 188.8 GiB Engram tables in RAM; desktop has 91 GiB and
+  reads them from disk through a row cache.
+
+The TP4 package announced with it (`jcartu/WARMIND-1214-DUO-v4.1-TP4-FLARE-gb202`) needs four cards.
+
+**Look again** if jcartu ships these kernels with DCP=2, or if speed comes to matter more than long or
+parallel sessions. What taking v4.1 as published would involve:
+
+- **Download:** 13.2 GiB of 376 (16 files, mostly the two `weights/tp2/rank-*/misc.safetensors`); the other
+  362.8 GiB are byte-identical to v4.0's and can be block-cloned.
+- **Pins:** `TRELLISMX_DEPLOYMENT=gb202-tp2`, core sha256 `9421415223de560d7fb676409867d2230a0fe20a8d5fc446813c3d285560b57a`,
+  a new manifest, and the slot count from the KV measured at boot. The publisher key is unchanged.
+- **Runtime:** Flare 0.7.10+, overridden in this package's `pins.sh` so Nano and Glimmer stay on 0.7.9. The
+  v0.7.10 `flare-linux-amd64.tgz` is sha256 `b99f63ca693f8661dc735ec76a7c11305f94a763f72a97af4ebd8a1121d94c2e`.
+- **Arguments:** the card runs `--deployment gb202-tp2 --max-concurrency 16 --mtp-draft-tokens 7
+  --prefix-cache-memory 14G --core-parameter steering_scale=1.0 --embedding-table-storage ram` with
+  `CUDA_DEVICE_MAX_CONNECTIONS=32`. Here: `--embedding-table-storage disk --embedding-table-cache-size 32GiB`
+  (the card's form for 96-192 GiB hosts), and no `--core-parameter`, since :8000 is stock.
 
 ### Verify (2026-12-25, all passed)
 
