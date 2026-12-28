@@ -61,4 +61,4 @@ images:
   # The digest that scripts/image-smoke.sh in peterstorm/chatbot passed on. The server and the migrations
   # use the same one. A digest of zeros means that none has been published.
   - name: ghcr.io/peterstorm/chatbot
-    digest: sha256:bf1d7bf1e5982fb2b2dbdb0ae28b53675d68fe676ce2fa994cf27ee8e9039548
+    digest: sha256:7027fc4b483cc2e2c7e567ff6f81bea1316c918a0fcd5ef05c40030edb7c92a1
