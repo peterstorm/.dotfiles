@@ -86,8 +86,10 @@ export function askedOnce(source: ServedModelSource): ServedModelSource {
 	return Object.freeze({
 		...source,
 		fetchJson: (url: string, headers: Readonly<Record<string, string>>) => {
-			const answer = answers.get(url) ?? source.fetchJson(url, headers);
-			answers.set(url, answer);
+			// Two providers may share a server and not a key.
+			const question = JSON.stringify([url, headers]);
+			const answer = answers.get(question) ?? source.fetchJson(url, headers);
+			answers.set(question, answer);
 			return answer;
 		},
 	});

@@ -330,7 +330,7 @@ operator experience changes (drain is now visible).
   shutdown handlers run under SIGTERM, and roster-claim release follows the parent's settlement, so a
   graceful cancel leaves no stranded state (#227 is only reachable when the *parent* dies hard). `endWithChild`
   (`process-group.ts`) owns this for both launch paths (JSON and RPC/emission): SIGKILL for a child that does
-  not obey, and, one grace after the child itself is gone, for whatever is left of its group. It also closes the
+  not obey, and for whatever is left of its group, one grace after the group was told to end or its child was gone. It also closes the
   child's pipes then, so a process that left the group and holds them cannot keep the call waiting. A queued
   task that is cancelled is reported like any other.
 - Deliberately **no `drain`/`flush`**: queued pool tasks are owed dispatches; discarding them would drop
@@ -339,10 +339,9 @@ operator experience changes (drain is now visible).
 ### 4.9 Lifetime: shutdown, abort, reload
 
 - **Session shutdown** (`pi.on("session_shutdown")`, all reasons): background calls are forgotten first, so
-  nothing asks the ended session for another turn. Then SIGTERM, then SIGKILL after the 5 s grace,
-  to each running child's process group. The handler is async and, when any entry is running, awaits a
-  bounded `GROUP_KILL_GRACE_MS + 1 s` so the (unref'd) escalation timers fire before pi exits — early exit
-  when the entries settle is deliberately avoided, because a settled direct child does not prove the group
+  nothing asks the ended session for another turn. Then SIGTERM, then SIGKILL after the 5 s grace, to each
+  running child's process group. The handler waits until every group that was told to end, or that its child left
+  behind, is empty or was killed (`endingGroupsGone`), since a child that is gone does not prove that its group
   is empty. Pool children spawn **detached** (monitor pattern, `monitor/index.ts:328`) so the group kill is
   clean; orphan risk on SIGKILL of pi itself is parity with today's non-detached children.
 - **User abort during a blocking pool call:** that call's tasks are killed, its queued tasks discarded,

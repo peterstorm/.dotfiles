@@ -46,9 +46,13 @@ if (task.includes("speak")) {
   process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "so far" }], model: "deepseek-v4-flash" } }) + "\\n");
 }
 if (task.includes("hang")) {
-  const grandchild = spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: "ignore" });
-  log({ kind: "grandchild", pid: grandchild.pid });
-  process.on("SIGTERM", () => log({ kind: "sigterm", pid: process.pid }));
+  // It says that it is there once it ignores the signal: before that it would obey it.
+  spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000);require('fs').appendFileSync(process.env.FAKE_PI_LOG,JSON.stringify({kind:'grandchild',pid:process.pid})+require('os').EOL)"], { stdio: "ignore" });
+  process.on("SIGTERM", () => {
+    log({ kind: "sigterm", pid: process.pid });
+    // Obeys late, and leaves its own child, which does not obey at all.
+    if (task.includes("slowly")) setTimeout(() => process.exit(143), 2500);
+  });
   setInterval(() => {}, 1000);
 } else if (task.includes("flaky")) {
   const marker = path.join(process.env.FAKE_STATE_DIR, "flaky-count");
@@ -360,7 +364,7 @@ describe("subagent pool", () => {
 				if (content?.type === "text") updates.push(content.text);
 			}, context(fixture.projectDir));
 			expect([...new Set(updates)]).toEqual([
-				"Pool: 0/2 done, 1 running, 1 waiting", "Pool: 1/2 done, 0 running, 1 waiting", "Pool: 1/2 done, 1 running", "Pool: all done",
+				"Pool: 0/2 done, 0 running, 2 waiting", "Pool: 0/2 done, 1 running, 1 waiting", "Pool: 1/2 done, 0 running, 1 waiting", "Pool: 1/2 done, 1 running", "Pool: all done",
 			]);
 		});
 	});
@@ -474,13 +478,29 @@ describe("subagent pool", () => {
 		});
 	});
 
-	it("kills the pooled child tree on session_shutdown, including a SIGTERM-ignoring grandchild", async () => {
+	it("shows every task as waiting while other calls hold the slots, and one that is cancelled as ended", async () => {
+		await withFixture({ PI_SUBAGENT_POOL_CONCURRENCY: "1" }, async (fixture) => {
+			const { execute, commands } = host();
+			await execute("call-holds", taskParams(["h0 sleep=400"], { background: true }), undefined, undefined, context(fixture.projectDir));
+			const updates: string[] = [];
+			const waits = execute("call-waits", taskParams(["w0", "w1"], true), undefined, (update) => {
+				const [content] = update.content;
+				if (content?.type === "text") updates.push(content.text);
+			}, context(fixture.projectDir));
+			await waitFor(() => updates.length > 0);
+			await commands.get("pool")?.("cancel call-waits#1", { hasUI: true, ui: { notify: () => {} } });
+			expect(updates).toEqual(["Pool: 0/2 done, 0 running, 2 waiting", "Pool: 1/2 done, 0 running, 1 waiting"]);
+			expect((await waits).details.results.map(({ stopReason }) => stopReason)).toEqual([undefined, "aborted"]);
+		});
+	});
+
+	it.each([["never obeys", "hang"], ["obeys late", "hang slowly"]])("kills the pooled child tree on session_shutdown, including a SIGTERM-ignoring grandchild, when the child %s", async (_how, task) => {
 		await withFixture({}, async (fixture) => {
 			const { execute, eventHandlers } = host();
 			const controller = new AbortController();
 			const pending = execute(
 				"call-shutdown",
-				taskParams(["hang"], true),
+				taskParams([task], true),
 				controller.signal,
 				undefined,
 				context(fixture.projectDir),
@@ -501,14 +521,12 @@ describe("subagent pool", () => {
 
 			// The handler must not return before the SIGKILL escalation could fire: a child that obeys
 			// SIGTERM settles immediately while its ignoring descendant needs the group SIGKILL.
-			await waitFor(() => !isAlive(childPid) && !isAlive(grandchildPid));
-			expect(isAlive(childPid)).toBe(false);
-			expect(isAlive(grandchildPid)).toBe(false);
+			await waitFor(() => !isAlive(childPid) && !isAlive(grandchildPid), 500);
 
 			const result = await pending;
-			const [task] = result.details?.results ?? [];
+			const [ended] = result.details?.results ?? [];
 			expect(result.isError).toBe(true);
-			expect(task?.stopReason).toBe("aborted");
+			expect(ended?.stopReason).toBe("aborted");
 		});
 	}, 30_000);
 

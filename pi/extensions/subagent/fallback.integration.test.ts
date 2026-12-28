@@ -286,6 +286,18 @@ describe("a subagent on a firstAvailable route", () => {
 		}
 	});
 
+	it("shows of a program's own output only its end, and nothing that moves the cursor", async () => {
+		const pi = host();
+		const stderr = `${"y".repeat(60_000)}\u001b[2J\u001b[H\u001b[31mred\u001b[0m\u0007\n`;
+		const result = await pi.run({ agent: "fixture", task: "look" }, { [LOCAL]: { stderr } });
+		for (const expanded of [false, true]) {
+			const text = pi.rendered(result, expanded);
+			expect(text.replace(/\s+/g, " ")).toMatch(/Error: … y[y ]*red/);
+			expect(text).not.toMatch(/[\u001b\u0007]/);
+			expect(text.match(/y/g)?.length).toBeLessThan(1_500);
+		}
+	});
+
 	it("hands over what the steps before the failed one of a chain found, and says how long the chain was", async () => {
 		const pi = host();
 		const step = { agent: "fixture", task: "look" };

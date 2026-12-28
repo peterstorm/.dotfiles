@@ -301,6 +301,8 @@ export type EnqueueRequest<A, R> = Readonly<{
 	maxAttempts: number;
 	/** Per-entry launcher captured by the caller (routing snapshot, agents, slot identity). */
 	launch: (entry: PoolEntry<A, R>, signal: AbortSignal) => Promise<PoolOutcome<R>>;
+	/** Hears of each of the call's entries once, when it reached a terminal state, launched or not. */
+	onSettle?: (entry: PoolEntry<A, R>) => void;
 	signal?: AbortSignal;
 	background: boolean;
 }>;
@@ -326,6 +328,7 @@ export function createDispatcher<A, R>(deps: DispatcherDeps<A, R>): Dispatcher<A
 	const launchers = new Map<string, (entry: PoolEntry<A, R>, signal: AbortSignal) => Promise<PoolOutcome<R>>>();
 	const controllers = new Map<string, AbortController>();
 	const waiters = new Map<string, (entries: readonly PoolEntry<A, R>[]) => void>();
+	const listeners = new Map<string, (entry: PoolEntry<A, R>) => void>();
 	const finalized = new Set<string>();
 	let pumping = false;
 
@@ -339,12 +342,18 @@ export function createDispatcher<A, R>(deps: DispatcherDeps<A, R>): Dispatcher<A
 		}
 	};
 
+	function reportSettled(entry: PoolEntry<A, R>, outcome: PoolOutcome<R>): void {
+		safeNotify(() => deps.onSettle?.(entry, outcome));
+		safeNotify(() => listeners.get(entry.callId)?.(entry));
+	}
+
 	function finalize(callId: string): void {
 		if (finalized.has(callId) || !drainedCall(pool, callId)) return;
 		finalized.add(callId);
 		const entries = callEntries(pool, callId);
 		const waiter = waiters.get(callId);
 		waiters.delete(callId);
+		listeners.delete(callId);
 		// Release before notifying: a throwing dep callback must not strand the call's launchers,
 		// controllers or waiter. The waiter resolves first, so the caller never waits on a diagnostic.
 		pool = releaseCall(pool, callId);
@@ -362,7 +371,7 @@ export function createDispatcher<A, R>(deps: DispatcherDeps<A, R>): Dispatcher<A
 		pool = next;
 		for (const entry of next.entries) {
 			const { outcome } = entry;
-			if (outcome !== null && queued.has(entry.id)) safeNotify(() => deps.onSettle?.(entry, outcome));
+			if (outcome !== null && queued.has(entry.id)) reportSettled(entry, outcome);
 		}
 	}
 
@@ -417,7 +426,7 @@ export function createDispatcher<A, R>(deps: DispatcherDeps<A, R>): Dispatcher<A
 		pool = settled.value;
 		controllers.delete(id);
 		const after = pool.entries.find((candidate) => candidate.id === id);
-		if (after !== undefined && after.phase === "settled") safeNotify(() => deps.onSettle?.(after, outcome));
+		if (after !== undefined && after.phase === "settled") reportSettled(after, outcome);
 		finalize(entry.callId);
 		pump();
 	}
@@ -425,6 +434,7 @@ export function createDispatcher<A, R>(deps: DispatcherDeps<A, R>): Dispatcher<A
 	return Object.freeze({
 		enqueue: (request) => {
 			finalized.delete(request.callId);
+			if (request.onSettle !== undefined) listeners.set(request.callId, request.onSettle);
 			for (const item of request.items) {
 				const added = enqueue(pool, {
 					id: item.id,

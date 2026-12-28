@@ -16,6 +16,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { StringEnum } from "@earendil-works/pi-ai";
@@ -83,7 +84,7 @@ import { chooseInDialog } from "./menu-dialog.js";
 import { backendFailure, backendOutage, isGoodForOneChild, mayRunAgain, neverBegan } from "./failover.js";
 import { appendStderr, lineReader, MAX_LINE_BYTES } from "./child-output.js";
 import { runRpcAgent } from "./rpc-launcher.js";
-import { endWithChild, GROUP_KILL_GRACE_MS, spawnDetachedOptions } from "./process-group.js";
+import { endingGroupsGone, endWithChild, spawnDetachedOptions } from "./process-group.js";
 import {
 	MAX_POOL_TASKS,
 	type Dispatcher,
@@ -364,13 +365,17 @@ const failureReason = (r: SingleResult): string => r.errorMessage || r.stderr.tr
 const failureText = (r: SingleResult): string => failureReason(r) || getFinalOutput(r.messages) || `(no output, exit code ${r.exitCode})`;
 
 const SHOWN_REASON_LINES = 10;
+const SHOWN_REASON_CHARACTERS = 1_500;
+
+/** A program's own output as text that cannot move the cursor or clear the screen it is shown on. */
+const printable = (text: string): string => stripVTControlCharacters(text).replace(/[^\P{Cc}\n\t]|\p{Cf}/gu, "");
 
 /** What the user is shown of it, or undefined when the run did not fail. A long stderr ends with the error. */
 function failureShown(r: SingleResult): string | undefined {
 	if (!resultFailed(r)) return undefined;
-	const lines = (failureReason(r) || `exit code ${r.exitCode}`).split("\n");
-	const shown = lines.slice(-SHOWN_REASON_LINES).join("\n").replace(/^Error: /u, "");
-	return `Error: ${lines.length > SHOWN_REASON_LINES ? "… " : ""}${shown}`;
+	const reason = printable(failureReason(r)) || `exit code ${r.exitCode}`;
+	const shown = reason.split("\n").slice(-SHOWN_REASON_LINES).join("\n").slice(-SHOWN_REASON_CHARACTERS);
+	return `Error: ${shown.length < reason.length ? "… " : ""}${shown.replace(/^Error: /u, "")}`;
 }
 
 /** One task of a call with several, as the main model reads it. */
@@ -1302,13 +1307,16 @@ async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<S
 
 	const waiting = ({ agent, task }: PoolTaskPayload): SingleResult => placeholderResult(agent, task, WAITING);
 	const allResults: SingleResult[] = poolTasks.map(waiting);
-	const show = (index: number, result: SingleResult): void => {
-		if (onUpdate === undefined || background) return;
-		allResults[index] = result;
-		onUpdate({
+	const showAll = (): void => {
+		if (background) return;
+		onUpdate?.({
 			content: [{ type: "text", text: `Pool: ${progressOf(allResults) ?? "all done"}` }],
 			details: makeDetails([...allResults]),
 		});
+	};
+	const show = (index: number, result: SingleResult): void => {
+		allResults[index] = result;
+		showAll();
 	};
 
 	const launchPooledTask = async (
@@ -1334,9 +1342,8 @@ async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<S
 		);
 		// One home for the retry policy (pool.ts); the shell only supplies its failure predicate.
 		const outcome = classifyPoolAttempt(entry, result, entrySignal.aborted, resultFailed);
-		const isRetried = outcome.kind === "failed" && outcome.retryable;
-		show(payload.index, isRetried ? waiting(payload) : result);
-		if (isRetried) {
+		if (outcome.kind === "failed" && outcome.retryable) {
+			show(payload.index, waiting(payload));
 			appendDiagnostic(
 				result,
 				`Pool attempt ${entry.attempts}/${entry.maxAttempts} failed; retrying on the next free slot`,
@@ -1346,6 +1353,8 @@ async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<S
 	};
 
 	if (background) registerBackgroundCall(toolCallId);
+	// Other calls may hold every slot, and then nothing starts for a while.
+	showAll();
 	const dispatched = await pool.enqueue({
 		callId: toolCallId,
 		items: poolTasks.map((task, index) => {
@@ -1359,6 +1368,7 @@ async function executePooled(deps: PooledExecuteDeps): Promise<AgentToolResult<S
 		}),
 		maxAttempts,
 		launch: launchPooledTask,
+		onSettle: (entry) => show(entry.payload.index, pooledResult(entry)),
 		background,
 		...(background || signal === undefined ? {} : { signal }),
 	});
@@ -1399,12 +1409,14 @@ function orderedPooledResults(
 ): SingleResult[] {
 	return [...entries]
 		.sort((left, right) => left.payload.index - right.payload.index)
-		.map((entry) => {
-			const outcome = entry.outcome;
-			if (outcome === null) return placeholderResult(entry.payload.agent, entry.payload.task);
-			if (outcome.kind === "aborted") return abortedPoolResult(entry, outcome);
-			return outcome.result;
-		});
+		.map(pooledResult);
+}
+
+/** What one entry came to. */
+function pooledResult(entry: PoolEntry<PoolTaskPayload, SingleResult>): SingleResult {
+	const { outcome, payload } = entry;
+	if (outcome === null) return placeholderResult(payload.agent, payload.task);
+	return outcome.kind === "aborted" ? abortedPoolResult(entry, outcome) : outcome.result;
 }
 
 const BackendParam = Type.Optional(Type.String({
@@ -1772,17 +1784,10 @@ export default function (pi: ExtensionAPI) {
 		clearTimeout(poolNoticeTimer);
 		pendingPoolNotices.clear();
 		backgroundPoolCalls.clear();
-		// SIGTERM every running child's process group, then hold the event loop open past the SIGKILL
-		// grace so the escalation timers fire before pi exits (I8: no pool-owned child survives
-		// shutdown). Early exit when the entries settle is not an option: the direct child settles on
-		// SIGTERM while a SIGTERM-ignoring descendant is still in the group, so only the deadline
-		// proves the escalation was delivered.
+		// SIGTERM for every running child's group. Pi must not exit before the SIGKILL that follows for
+		// whoever did not obey (I8), also when that is only what a child that is gone left behind.
 		pool.cancelAll();
-		if (pool.snapshot().running === 0) return;
-		const deadline = Date.now() + GROUP_KILL_GRACE_MS + 1_000;
-		while (Date.now() < deadline) {
-			await new Promise<void>((resolve) => setTimeout(resolve, 50));
-		}
+		await endingGroupsGone();
 	});
 	pi.registerTool({
 		name: "subagent",

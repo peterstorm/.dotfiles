@@ -30,31 +30,43 @@ function killProcessGroup(proc: GroupLeader, signal: NodeJS.Signals): void {
 	if (!signalGroup(proc, signal)) proc.kill(signal);
 }
 
+/** The groups that were told to end, or lost their leader, and may still have somebody in them. */
+const ending = new Set<GroupLeader>();
+
+/** Resolves once every group that is ending has ended: at the latest a grace after it was told to. */
+export async function endingGroupsGone(): Promise<void> {
+	while (ending.size > 0) await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
 /**
  * Makes a child spawned with `spawnDetachedOptions` end as a whole. Its `close` waits for everyone who
  * holds its pipes, so without this one process the child left behind keeps a finished call waiting for
  * ever. A grace after the child itself is gone, what is left of its group is killed and its pipes are closed.
  */
 export function endWithChild(proc: ChildProcess): Readonly<{ stop: () => void }> {
-	const afterGrace = (end: () => void): NodeJS.Timeout => setTimeout(end, GROUP_KILL_GRACE_MS).unref();
-	proc.once("exit", () => {
-		const leftovers = afterGrace(() => {
-			signalGroup(proc, "SIGKILL");
-			proc.stdout?.destroy();
-			proc.stderr?.destroy();
-		});
-		// Nothing is left to end once the pipes are closed and the group is empty.
-		proc.once("close", () => {
-			if (!signalGroup(proc, 0)) clearTimeout(leftovers);
-		});
+	let isEmpty = false;
+	const killAfterGrace = (then: () => void = () => {}): void => {
+		ending.add(proc);
+		setTimeout(() => {
+			// The id of a group that was seen empty may be another's by now.
+			if (!isEmpty) killProcessGroup(proc, "SIGKILL");
+			ending.delete(proc);
+			then();
+		}, GROUP_KILL_GRACE_MS).unref();
+	};
+	proc.once("exit", () => killAfterGrace(() => {
+		proc.stdout?.destroy();
+		proc.stderr?.destroy();
+	}));
+	proc.once("close", () => {
+		isEmpty = !signalGroup(proc, 0);
+		if (isEmpty) ending.delete(proc);
 	});
 	return Object.freeze({
-		/** SIGTERM for the whole group now, SIGKILL for a child that does not obey. */
+		/** SIGTERM for the whole group now, and SIGKILL after the grace for whoever is left in it. */
 		stop: () => {
 			killProcessGroup(proc, "SIGTERM");
-			afterGrace(() => {
-				if (proc.exitCode === null && proc.signalCode === null) killProcessGroup(proc, "SIGKILL");
-			});
+			killAfterGrace();
 		},
 	});
 }

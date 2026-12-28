@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { probeServedModels, servedModelId, servedModelSourceFromRegistry, type ServedModelSource } from "./served";
+import { askedOnce, probeServedModels, servedModelId, servedModelSourceFromRegistry, type ServedModelSource } from "./served";
 
 const modelsBody = (...ids: string[]) => ({ object: "list", data: ids.map((id) => ({ id, object: "model" })) });
 
@@ -16,6 +16,24 @@ const failureOf = (result: Awaited<ReturnType<typeof probeServedModels>>, provid
 	if (!entry) return `${provider}: not probed`;
 	return entry.ok ? `${provider}: unexpectedly served ${entry.value.id}` : entry.error;
 };
+
+describe("askedOnce", () => {
+	it("asks each server once for each key, and gives a failure again", async () => {
+		const asked: string[] = [];
+		const source = askedOnce(fakeSource({
+			fetchJson: async (_url, { Authorization }) => {
+				asked.push(Authorization);
+				if (Authorization === "Bearer old") throw new Error("HTTP 401");
+				return modelsBody("glm");
+			},
+		}));
+		for (let time = 0; time < 2; time++) {
+			await expect(source.fetchJson("http://a/models", { Authorization: "Bearer old" })).rejects.toThrow("HTTP 401");
+			expect(await source.fetchJson("http://a/models", { Authorization: "Bearer new" })).toEqual(modelsBody("glm"));
+		}
+		expect(asked).toEqual(["Bearer old", "Bearer new"]);
+	});
+});
 
 describe("served model id", () => {
 	it("reads the one model an OpenAI /v1/models list names", () => {
