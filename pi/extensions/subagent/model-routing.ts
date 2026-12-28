@@ -72,7 +72,7 @@ export async function buildRoutingSnapshot(
 	});
 }
 
-/** The snapshot with `outages` for the ones it was taken with, some of which may have ended since, and without the providers that already `failed` this task. */
+/** The snapshot with `outages` for the ones it was taken with, some of which may have ended since, and without what already `failed` this task. */
 export function withOutages(
 	snapshot: SubagentRoutingSnapshot,
 	outages: Readonly<Record<string, BackendOutage>>,
@@ -88,7 +88,8 @@ export function parentBinding(
 ): ModelBinding | undefined {
 	if (!model) return undefined;
 	const parsed = parseModelReference(`${model.provider}/${model.id}`);
-	if (!parsed.ok) return undefined;
+	// The name is cut at its first slash, so a provider with one in it would be another.
+	if (!parsed.ok || parsed.value.provider !== model.provider) return undefined;
 	return Object.freeze({
 		model: parsed.value,
 		...(thinkingLevel ? { thinkingLevel } : {}),

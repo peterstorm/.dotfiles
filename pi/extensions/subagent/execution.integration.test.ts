@@ -1011,7 +1011,7 @@ describe("subagent execution shell", () => {
 			const recorded: string[] = [];
 			const outages: OutageBook = {
 				current: () => Object.fromEntries(known),
-				record: (provider, outage) => { recorded.push(provider); known.set(provider, outage); },
+				record: ({ provider }, { reason, until }) => { recorded.push(provider); known.set(provider, { reason, until }); },
 				clear: () => known.clear(),
 			};
 			const slot = { kind: "single", index: 0 } as const;

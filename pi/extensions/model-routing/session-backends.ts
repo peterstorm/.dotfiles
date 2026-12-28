@@ -86,14 +86,11 @@ const isName = (value: unknown): value is string => typeof value === "string" &&
 const hasExactly = (record: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean =>
 	Object.keys(record).length === keys.length && keys.every((key) => Object.hasOwn(record, key));
 
-/** Whether both programs can name this model: Loom reads exactly one `/`. */
-export const isChoosableModel = ({ id }: Pick<ModelReference, "id">): boolean => !id.includes("/");
-
 function parseChosenBackend(raw: unknown): ChosenBackend | undefined {
 	if (isName(raw)) return Object.freeze({ kind: "named", name: raw });
 	if (!isRecord(raw) || !hasExactly(raw, ["model", "thinkingLevel"]) || typeof raw.model !== "string" || !isThinkingLevel(raw.thinkingLevel)) return undefined;
 	const model = parseModelReference(raw.model);
-	return model.ok && isChoosableModel(model.value) ? Object.freeze({ kind: "model", model: model.value, thinkingLevel: raw.thinkingLevel }) : undefined;
+	return model.ok ? Object.freeze({ kind: "model", model: model.value, thinkingLevel: raw.thinkingLevel }) : undefined;
 }
 
 /** One row: at least one backend, none twice. */

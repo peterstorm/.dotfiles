@@ -10,13 +10,20 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import {
 	isCliBackend,
+	outageKey,
 	type BackendObservation,
 	type BackendOutage,
 	type CliBackend,
+	type MetOutage,
 } from "./policy.js";
+import type { ModelReference } from "./model-reference.js";
 import type { SessionBackends } from "./session-backends.js";
 
+/** By `outageKey`. */
 export type Outages = Readonly<Record<string, BackendOutage>>;
+
+/** The model a child ran on. */
+type Ran = Pick<ModelReference, "provider" | "id">;
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
@@ -51,17 +58,20 @@ export function parseOutages(raw: string | undefined, now: number): Outages {
 	if (!isRecord(file) || !hasExactly(file, ["schemaVersion", "outages"]) || file.schemaVersion !== 1 || !isRecord(file.outages)) {
 		return Object.freeze({});
 	}
-	return Object.freeze(Object.fromEntries(Object.entries(file.outages).flatMap(([provider, value]) => {
+	return Object.freeze(Object.fromEntries(Object.entries(file.outages).flatMap(([key, value]) => {
 		const outage = parseOutage(value, now);
-		return provider === "" || outage === undefined ? [] : [[provider, outage]];
+		return key === "" || outage === undefined ? [] : [[key, outage]];
 	})));
 }
 
-/** `outages` with one more: a provider keeps the outage that ends last, so a short one never cuts a long one short. */
-export function withOutage(outages: Outages, provider: string, outage: BackendOutage): Outages {
-	const known = Object.hasOwn(outages, provider) ? outages[provider] : undefined;
-	return known !== undefined && known.until >= outage.until ? outages : Object.freeze({ ...outages, [provider]: outage });
+/** `outages` with one more under `key`, which keeps the outage that ends last, so a short one never cuts a long one short. */
+function withKept(outages: Outages, key: string, { reason, until }: BackendOutage): Outages {
+	const known = Object.hasOwn(outages, key) ? outages[key] : undefined;
+	return known !== undefined && known.until >= until ? outages : Object.freeze({ ...outages, [key]: Object.freeze({ reason, until }) });
 }
+
+/** `outages` with the one a child on `model` met. */
+export const withOutage = (outages: Outages, model: Ran, outage: MetOutage): Outages => withKept(outages, outageKey(model, outage.scope), outage);
 
 export const serializeOutages = (outages: Outages): string => `${JSON.stringify({ schemaVersion: 1, outages }, null, 2)}\n`;
 
@@ -133,7 +143,8 @@ export function classifyOutage(errorMessage: string, transient: boolean, now: nu
 /** The outages every session on this machine shares. */
 export type OutageBook = Readonly<{
 	current: () => Outages;
-	record: (provider: string, outage: BackendOutage) => void;
+	/** Keeps the outage a child on `model` met, against the model or its whole backend, as the outage says. */
+	record: (model: Ran, outage: MetOutage) => void;
 	clear: () => void;
 }>;
 
@@ -150,10 +161,10 @@ export function fileOutageBook(agentDir: string, now: () => number = Date.now): 
 	};
 	return Object.freeze({
 		current,
-		record: (provider, outage) => {
+		record: (model, outage) => {
 			mkdirSync(dirname(path), { recursive: true });
 			const draft = `${path}.${process.pid}.tmp`;
-			writeFileSync(draft, serializeOutages(withOutage(current(), provider, outage)));
+			writeFileSync(draft, serializeOutages(withOutage(current(), model, outage)));
 			renameSync(draft, path);
 		},
 		clear: () => rmSync(path, { force: true }),
@@ -169,11 +180,11 @@ export function callOutageBook(shared: OutageBook, now: () => number = Date.now)
 	return Object.freeze({
 		current: () => Object.entries(met)
 			.filter(([, outage]) => outage.until > now())
-			.reduce((outages, [provider, outage]) => withOutage(outages, provider, outage), shared.current()),
-		record: (provider, outage) => {
-			met = withOutage(met, provider, outage);
+			.reduce((outages, [key, outage]) => withKept(outages, key, outage), shared.current()),
+		record: (model, outage) => {
+			met = withOutage(met, model, outage);
 			try {
-				shared.record(provider, outage);
+				shared.record(model, outage);
 			} catch {
 				// The file only saves other calls a failed launch; this call already holds the outage.
 			}

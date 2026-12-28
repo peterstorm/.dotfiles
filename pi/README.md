@@ -617,7 +617,7 @@ available one takes the launch. A backend is passed over when:
 - Pi has no saved login for its provider (`/login`, or a key in `models.json`; a key read from the
   environment, or given with `pi --api-key`, does not count);
 - it is `claude` or `agy` and cannot do this subagent's work (see below);
-- it had an outage that has not ended yet;
+- it, or the model the entry names, had an outage that has not ended yet;
 - you switched it off.
 
 **While a subagent runs.** When the backend itself fails (usage limit, refused login, no
@@ -666,7 +666,7 @@ screen for the arrow keys. A backend that can do none of a row's work is grey th
 |---|---|
 | `/backends only local` | Every subagent runs on the local model or is refused |
 | `/backends use claude` | Every subagent tries Claude first, then what it would have used |
-| `/backends review github-copilot/gpt-6.2-sol:high` | Reviews try that model first. Any model Pi has a saved login for will do, but one with a `/` in its id; without a level it runs at `high` |
+| `/backends review github-copilot/gpt-6.2-sol:high` | Reviews try that model first. Any model Pi has a saved login for will do; without a level it runs at `high` |
 | `/backends implement only claude` | Implementers run on Claude or are refused |
 | `/backends verify gemini parent` | Several, in the order to try them |
 | `/backends code-reviewer parent` | One agent |
@@ -695,19 +695,20 @@ subagents already running stay where they are. A new session starts with the pre
 or with nothing chosen; it keeps what it started with. A fork takes the choice along. Presets are in `~/.pi/agent/backend-presets.json`. A Pi started with `PI_BACKENDS_SESSION` set
 keeps to that: so do subagents, and the benchmarks, which must not depend on a preset.
 
-Outages are shared by every session through
+An outage is of a whole backend, or of one model: `agy` has a quota for each group of models, so when one is
+used up its other models go on, as they do when it does not know the model it was given. An interview that Loom starts itself counts too. Outages are shared by every session through
 `~/.pi/agent/cache/backend-outages.json`, each until the reset time the provider gave (15 minutes for a
 usage limit without one, 5 for a refused login or an implementer's program that ended before it worked, 1 or 2 for the rest). Pi has retried a request for about
 20 seconds before it reports such an error, so one dropped connection records nothing. When the time
 is over the backend is tried again; if it still fails, that costs one failed launch. A `subagent` call that
 is already running keeps the outages it met itself, also after `/backends reset`.
 
-Loom decides the same routes with its own resolver (its ADR-0180, ADR-0183 and ADR-0191), from the same file and the same
+Loom decides the same routes with its own resolver (its ADR-0180, ADR-0183, ADR-0191 and ADR-0211), from the same file and the same
 session choice. `model-routing/routing-contract.json` holds the cases both must pass: change it in
 both repositories together.
 
-**Updating.** Update Loom and run `loom-sync` before this launcher, then restart every Pi session: an older Loom does not
-read the choice this one writes, and would admit another route than the launcher takes.
+**Updating.** Update Loom, run `loom-sync` and update this launcher together, then restart every Pi session. With one of them
+older, Loom can admit another route than the launcher takes, or an outage is written that neither reads.
 
 **Switching a list on, and off.** A Loom without ADR-0180 refuses a policy that has a `firstAvailable` list. So
 does a Pi session that was already running when this launcher came, since it keeps the old one in memory.
@@ -730,8 +731,9 @@ guard defers the effective Pi binding to this launcher policy (Claude Code spawn
 require the declared binding exactly); no Loom source or generated agent file needs
 routing-specific changes.
 
-Rules can select by `parentClass`, `parentModel`, `workload`, Loom `model-profile`, and
-agent name. Every additional selector increases specificity; the most-specific matching
+Every rule names the `parentClass` it is for, and can select further by `parentModel`, `workload`, Loom
+`model-profile`, and agent name. In a class and in `parentModel` a `*` stands for a whole provider or a whole model
+(`llama.cpp/*`), never for a part of a name; a target with a `model` also names its `thinkingLevel`. Loom refuses the same files. Every additional selector increases specificity; the most-specific matching
 rule wins. Equal-specificity rules that could match the same request are rejected. A
 `declared` target preserves an agent declaration, `parent` uses the snapshotted parent
 binding, and `named` chooses a configured target: exact, served or `firstAvailable`. Do not embed model IDs

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Message } from "@earendil-works/pi-ai";
-import { backendFailure, backendOutage, isGoodForOneChild, mayRunAgain, neverBegan } from "./failover";
+import { type AttemptEnd, backendFailure, backendOutage, isGoodForOneChild, mayRunAgain, neverBegan } from "./failover";
 
 const said = (...content: unknown[]): Message => ({ role: "assistant", content }) as unknown as Message;
 const text = (value: string) => ({ type: "text", text: value });
@@ -10,8 +10,8 @@ const end = { exitCode: 0, messages: [] as Message[], stderr: "" };
 const DOWN = "Connection error.: connect ECONNREFUSED 192.0.2.1:8000";
 
 describe("backendOutage", () => {
-	it("reads the provider's own error", () => {
-		expect(backendOutage({ ...end, stopReason: "error", errorMessage: DOWN }, 0)?.reason).toBe("unreachable");
+	it("reads the provider's own error, as one of all its models", () => {
+		expect(backendOutage({ ...end, stopReason: "error", errorMessage: DOWN }, 0)).toMatchObject({ reason: "unreachable", scope: "backend" });
 	});
 
 	it("reads an error Pi retries as an outage of the server", () => {
@@ -21,8 +21,10 @@ describe("backendOutage", () => {
 	});
 
 	it("takes a CLI worker's own word, also about a run that answered or a text that reads like an outage", () => {
-		const outage = { reason: "usage limit reached", until: 1 };
+		const outage = { reason: "usage limit reached", until: 1, scope: "model" } as const;
 		expect(backendOutage({ ...end, outage }, 0)).toEqual(outage);
+		// An older Loom does not say of what it is.
+		expect(backendOutage({ ...end, outage: { reason: "rate limited", until: 1 } }, 0)).toEqual({ reason: "rate limited", until: 1, scope: "backend" });
 		expect(backendOutage({ ...end, exitCode: 1, stopReason: "error", errorMessage: DOWN, outage: null }, 0)).toBeUndefined();
 	});
 

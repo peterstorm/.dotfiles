@@ -138,7 +138,7 @@ describe("subagent model routing adapter", () => {
 			defaultClass: "cloud",
 			modelClasses: { local: ["desktop-vllm/*"] },
 			targets: { local: { served: "desktop-vllm" } },
-			rules: [{ id: "all-children-local", when: {}, use: { kind: "named", target: "local" } }],
+			rules: [{ id: "all-children-local", when: { parentClass: "local" }, use: { kind: "named", target: "local" } }],
 		});
 		if (!parsed.ok) throw new Error(parsed.error.join("\n"));
 		const parent = parentBinding({ provider: "desktop-vllm", id: "warmind-1017-native" }, "high");
@@ -184,11 +184,11 @@ describe("subagent model routing adapter", () => {
 			defaultClass: "cloud",
 			modelClasses: { local: ["desktop-vllm/*"] },
 			targets: { local: { served: "desktop-vllm" } },
-			rules: [{ id: "all-children-local", when: {}, use: { kind: "named", target: "local" } }],
+			rules: [{ id: "all-children-local", when: { parentClass: "cloud" }, use: { kind: "named", target: "local" } }],
 		});
 		if (!servedPolicy.ok) throw new Error(servedPolicy.error.join("\n"));
 
-		const snapshot = await buildRoutingSnapshot({ policy: servedPolicy.value, digest: "d" }, undefined, source, NO_CHOICE, () => NO_BACKEND_OBSERVATION);
+		const snapshot = await buildRoutingSnapshot({ policy: servedPolicy.value, digest: "d" }, parentBinding({ provider: "openai-codex", id: "gpt" }, undefined), source, NO_CHOICE, () => NO_BACKEND_OBSERVATION);
 		const batch = ["code-reviewer", "planner", "worker"].map((name) =>
 			resolveSubagentRoute(snapshot, { name, model: undefined, modelProfile: undefined }));
 		expect(probes).toBe(1);
@@ -224,7 +224,7 @@ describe("subagent model routing adapter", () => {
 			defaultClass: "cloud",
 			modelClasses: { local: ["desktop-vllm/*"] },
 			targets: { local: { served: "desktop-vllm" }, list: { firstAvailable: ["local", "parent"] } },
-			rules: [{ id: "all", when: {}, use: { kind: "named", target: "list" } }],
+			rules: [{ id: "all", when: { parentClass: "cloud" }, use: { kind: "named", target: "list" } }],
 		});
 		if (!listed.ok) throw new Error(listed.error.join("\n"));
 		const model = parseModelReference("xai/grok");
@@ -233,6 +233,11 @@ describe("subagent model routing adapter", () => {
 		const snapshot = await buildRoutingSnapshot({ policy: listed.value, digest: "d" }, parent, source, { session, asked: [{ kind: "model", model: model.value, thinkingLevel: "high" }] }, observe);
 		expect(asked).toEqual([["github-copilot", "openai-codex", "xai"]]);
 		expect(Object.keys(snapshot.served ?? {})).toEqual(["desktop-vllm"]);
+	});
+
+	it("keeps a parent's id with a slash whole, and takes no provider with one for another", () => {
+		expect(parentBinding({ provider: "openrouter", id: "qwen/qwen4" }, undefined)?.model).toMatchObject({ provider: "openrouter", id: "qwen/qwen4" });
+		expect(parentBinding({ provider: "my/llm", id: "x" }, undefined)).toBeUndefined();
 	});
 
 	it("does not parse an opaque declaration before applying a local override", () => {

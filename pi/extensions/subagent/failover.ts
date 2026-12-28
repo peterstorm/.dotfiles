@@ -4,7 +4,8 @@
  */
 import { isContextOverflow, isRetryableAssistantError, type Message } from "@earendil-works/pi-ai";
 import { classifyOutage } from "../model-routing/backends.js";
-import { outageReason, type BackendOutage } from "../model-routing/policy.js";
+import { outageReason, type BackendOutage, type MetOutage } from "../model-routing/policy.js";
+import type { ReportedOutage } from "./loom-cli-port.js";
 
 export type AttemptEnd = Readonly<{
 	exitCode: number;
@@ -14,7 +15,7 @@ export type AttemptEnd = Readonly<{
 	errorMessage?: string;
 	protocolErrors?: readonly string[];
 	/** What a CLI worker reports about its backend, which decides instead of the error's text. A Pi child reports neither. */
-	outage?: BackendOutage | null;
+	outage?: ReportedOutage | null;
 	backendFailed?: boolean;
 }>;
 
@@ -25,22 +26,26 @@ const NO_LOGIN = /^(?:Error: )?(?:No API key (?:found )?for|Authentication faile
 const missingLogin = ({ exitCode, messages, stderr }: AttemptEnd): string | undefined =>
 	exitCode === 0 || messages.length > 0 ? undefined : NO_LOGIN.exec(stderr)?.[0];
 
+/** An outage as Pi's providers have it: of all their models. */
+const ofBackend = (outage: BackendOutage | undefined): MetOutage | undefined => outage && Object.freeze({ ...outage, scope: "backend" });
+
 /**
  * The outage an attempt met, or undefined when it met none. A CLI worker can meet one and still answer, or
  * fail for another reason: its run used up what the backend may be used for. In a Pi child it is what ended the
  * attempt, and only the provider's own error counts: never the child's prose, a tool's output or a crash.
  */
-export function backendOutage(end: AttemptEnd, now: number): BackendOutage | undefined {
-	if (end.outage !== undefined) return end.outage ?? undefined;
+export function backendOutage(end: AttemptEnd, now: number): MetOutage | undefined {
+	if (end.outage === null) return undefined;
+	if (end.outage !== undefined) return Object.freeze({ ...end.outage, scope: end.outage.scope ?? "backend" });
 	if (end.stopReason === "error") {
 		// Pi has already retried an error it counts as transient, so one that still ends the child has lasted.
 		const last = end.messages.findLast((message) => message.role === "assistant");
 		// A task too large for the model fails on every try, whatever else the error mentions.
 		if (last !== undefined && isContextOverflow(last)) return undefined;
-		return end.errorMessage === undefined ? undefined : classifyOutage(end.errorMessage, last !== undefined && isRetryableAssistantError(last), now);
+		return end.errorMessage === undefined ? undefined : ofBackend(classifyOutage(end.errorMessage, last !== undefined && isRetryableAssistantError(last), now));
 	}
 	const refusal = missingLogin(end);
-	return refusal === undefined ? undefined : classifyOutage(refusal, false, now);
+	return refusal === undefined ? undefined : ofBackend(classifyOutage(refusal, false, now));
 }
 
 /**

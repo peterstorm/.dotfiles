@@ -6,7 +6,6 @@ import { canonicalModel, isThinkingLevel, parseModelReference, THINKING_LEVELS }
 import { isCliBackend, PARENT_ENTRY, type ModelRoutingPolicy, type Result } from "../model-routing/policy.js";
 import {
 	chosenName,
-	isChoosableModel,
 	isWorkKind,
 	NO_SESSION_BACKENDS,
 	WORK_KINDS,
@@ -55,7 +54,7 @@ export const isPresetRequest = (request: BackendsRequest): request is PresetRequ
 export type BackendsVocabulary = Readonly<{
 	policy: ModelRoutingPolicy;
 	agents: readonly string[];
-	/** The models Pi is signed in to, as far as they can be chosen (`isChoosableModel`). */
+	/** The models Pi is signed in to. */
 	models: readonly Readonly<{ provider: string; id: string }>[];
 	/** The names of the saved presets, or why the file with them cannot be used. */
 	presets: Result<readonly string[], string>;
@@ -98,7 +97,6 @@ export function parseBackendName(word: string, { policy, models }: Pick<Backends
 	const parsed = parseModelReference(level === undefined ? word : word.slice(0, -level.length - 1));
 	if (!parsed.ok) return fail(`No backend '${word}'. There are ${names.join(", ")}, or name a model as provider/model[:level].`);
 	const model = parsed.value;
-	if (!isChoosableModel(model)) return fail(`'${word}' cannot be chosen: a model id with a '/' in it is one Loom cannot route.`);
 	const isKnown = isCliBackend(model.provider) ? !model.id.includes(":") : isSignedIn(canonicalModel(model));
 	if (!isKnown) return fail(`Pi is not signed in to a model '${canonicalModel(model)}'. /model lists those it has.`);
 	return ok(Object.freeze({ kind: "model", model, thinkingLevel: isThinkingLevel(level) ? level : DEFAULT_LEVEL }));
