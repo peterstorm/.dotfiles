@@ -580,7 +580,7 @@ instead of a fixed id:
 | desktop-vllm model (any primary, even one that is not the served one) | The model desktop-vllm serves now, at `max` (`local-desktop-children-use-served`). Refused while the desktop is down: such a parent has no other model |
 | Any other local model (e.g. `llama.cpp/*`) | The local parent itself (`other-local-children-inherit-parent`): desktop-vllm's served model says nothing about it |
 | Cloud model, agent `worker` | The cloud parent itself (`cloud-workers-use-parent`) |
-| Any other cloud or unknown model | The model desktop-vllm serves now, at `max`; while the desktop is down the cloud parent itself, and after it `claude` and `agy` for a subagent that has no tool to write with, and for an implementer in a worktree of its own (`cloud-children-use-served`) |
+| Any other cloud or unknown model | The model desktop-vllm serves now, at `max`; while the desktop is down the cloud parent itself, and after it `claude` and `agy` for a subagent that has no tool to write with, for a Loom agent that writes one planning document, and for an implementer in a worktree of its own (`cloud-children-use-served`) |
 
 ```json
 {
@@ -637,11 +637,12 @@ shown the same way. The limits:
 
 - A subagent runs there when its `tools` are all `read`, `grep`, `find`, `ls` or `bash`: `scout`, `planner`,
   `reviewer`, and Loom's reviewers and verifiers. Loom's implementers do when the project gives each attempt a
-  worktree of its own (`attemptWorktrees`). Any other, such as `worker` or a phase of Loom that writes its document,
-  goes to the next backend, or is refused with the reason.
-- Loom judges every tool call of an implementer, and of a subagent that has `bash`, as it does a Pi child's. That needs
+  worktree of its own (`attemptWorktrees`), and so do its planning agents, each of which writes one document. The ones
+  that interview you run there too, through Loom's own `loom_interactive_subagent`. Any other, such as `worker`, goes to
+  the next backend, or is refused with the reason.
+- Loom judges every tool call of an implementer, of a planning agent and of a subagent that has `bash`, as it does a Pi child's. That needs
   `bun` on `PATH`.
-- Loom runs them (its ADR-0183, ADR-0184, ADR-0186 and ADR-0192), so its package must be loaded in the session.
+- Loom runs them (its ADR-0183, ADR-0184, ADR-0186, ADR-0192, ADR-0196 and ADR-0198), so its package must be loaded in the session.
 - Once subagents find 80% of your Claude week used, `claude` counts as out until the week resets, so the
   rest is yours. For another share, set `PI_CLAUDE_WEEKLY_SHARE` (1 to 100) before you start Pi. If
   `claude` is already out because of the share, also run `/backends reset`.
@@ -652,7 +653,9 @@ hooks, plugins, rules or a `GEMINI.md` of your own in `~/.gemini`; the reason na
 
 **What you see.** The footer says which backends subagents use while that is not the usual, or while you have
 chosen something: `subagents: local · review gpt-6.2-sol · verify gemini`. A notice appears once when a backend goes
-down or comes back, and a result that fell back says so: `↪ parent (local: unreachable, back 14:05)`.
+down or comes back, and a result that fell back says so: `↪ parent (local: unreachable, back 14:05)`. Each subagent is
+shown from its start, with how long it has taken and, when it failed, why: its error, or the end of its stderr. In a
+pooled call `◌` is a task that waits for a free slot. In print and JSON mode the commands answer on stderr.
 
 ### Choosing backends for a session
 
@@ -685,7 +688,7 @@ included. With nothing chosen, the policy decides as it is written.
 
 **One task.** Say "have Claude do this one", and the main model names the backend for that task alone (`backend` in the
 `subagent` tool). It can pick only what your choice allows: after `/backends only local` it cannot send a task to the
-cloud. It cannot do so for a task that Loom has routed itself.
+cloud. A task that Loom issued with an emission descriptor cannot name one: Loom has already admitted its route.
 
 **How long it lasts.** A choice belongs to its session, also when you resume it, and applies from the next `subagent` call;
 subagents already running stay where they are. A new session starts with the preset named `default`, if you saved one,

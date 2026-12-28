@@ -95,8 +95,15 @@ describe("the /backends screen", () => {
 	it("says how many of a row's agents a backend can do, when it is not all", async () => {
 		const { shown } = await play(["everything", null]);
 		expect(shown[1]?.items.filter(({ label }) => label.endsWith("claude") || label === "claude first").map(({ description }) => description)).toEqual([
-			"then the ones below; can do 1 of these 2 agents", "or refuse; can do 1 of these 2 agents",
+			"then the ones below; can do 1 of these 2 agents; implementers only in a worktree of their own",
+			"or refuse; can do 1 of these 2 agents; implementers only in a worktree of their own",
 		]);
+	});
+
+	it("lets a model be switched on again that is in no row any more", async () => {
+		const off = "github-copilot/gpt-6";
+		const { session } = await play(["on and off", off], [], [], { ...NO_SESSION_BACKENDS, off: [off] });
+		expect(session).toEqual(NONE);
 	});
 
 	it("takes any model Pi is signed in to, with a level and a place", async () => {

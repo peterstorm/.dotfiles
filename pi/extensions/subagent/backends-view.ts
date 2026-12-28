@@ -183,11 +183,18 @@ export function rowUse({ row, uses }: Pick<BackendsViewRow, "row" | "uses">): st
 export const rowOrder = ({ tried, isLimited }: Pick<BackendsViewRow, "tried" | "isLimited">): string =>
 	`${isLimited ? "only " : ""}${tried.join(" → ") || (isLimited ? NO_BACKEND : OWN_MODEL)}`;
 
+/** What a CLI backend that takes implementers asks for them, whoever they are; empty when it takes none of these. */
+export const implementerNote = (uses: readonly AgentUse[], provider: string | undefined): string =>
+	CLI_BACKENDS.some((backend) => backend === provider && uses.some(({ agent }) => agent.work === "implement" && agent.cliRefusals?.[backend] === null))
+		? "implementers only in a worktree of their own"
+		: "";
+
 /** The kinds of work a CLI backend can do for some agent of this session. */
 function cliWork({ uses }: BackendsView, backend: CliBackend): string {
 	const able = uses.filter(({ agent }) => agent.cliRefusals?.[backend] === null);
 	const kinds = [...WORK_KINDS.filter((work) => able.some(({ agent }) => agent.work === work)), ...(able.some(({ agent }) => agent.work === undefined) ? ["others"] : [])];
-	return kinds.length === 0 ? "for no agent here" : `for some of: ${kinds.join(", ")}`;
+	if (kinds.length === 0) return "for no agent here";
+	return [`for some of: ${kinds.join(", ")}`, implementerNote(uses, backend)].filter((part) => part !== "").join("; ");
 }
 
 export function backendsReport(view: BackendsView): string {

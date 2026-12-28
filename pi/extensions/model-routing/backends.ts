@@ -80,7 +80,7 @@ const RATE_LIMIT: WordedOutage = {
 	holdMs: 2 * MINUTE,
 };
 const LOGIN: WordedOutage = {
-	pattern: /no api key|provider is not configured|unauthorized|authentication failed|authentication_error|invalid.{0,12}api.?key|oauth refresh failed|token (?:has )?(?:been )?(?:expired|revoked)|failed to refresh .*token/iu,
+	pattern: /no api key|provider is not configured|unauthorized|authentication failed|authentication_error|invalid.{0,12}api.?key|oauth refresh failed|token (?:is |has )?(?:been )?(?:expired|revoked|invalidated)|failed to refresh .*token/iu,
 	reason: "login refused",
 	holdMs: 5 * MINUTE,
 };
@@ -94,6 +94,9 @@ const WORDED_OUTAGES: readonly WordedOutage[] = Object.freeze([USAGE_LIMIT, RATE
 
 /** Anthropic refuses an account without credit, or over its own limit, with a 400. */
 const ACCOUNT_LIMIT = /credit balance is too low|reached your specified api usage limits|out of extra usage/iu;
+
+/** Google refuses a key it does not know, or no longer takes, with a 400. */
+const KEY_REFUSED = /api key (?:not valid|expired)|api_key_invalid/iu;
 
 /** The HTTP status an error opens with, as Pi and the provider SDKs write it: `429 …`, `X API error (503): …`, `{"error":{"code":503…`. */
 const LEADING_STATUS = /^(?:error: )?(?:[\w .-]* error \(|http |\{\s*"error"\s*:\s*\{\s*"code"\s*:\s*)?([1-5]\d\d)(?![\w.])/iu;
@@ -109,7 +112,9 @@ function outageKind(message: string, transient: boolean): OutageKind | undefined
 	if (status >= 500) return SERVER;
 	// Any other refusal is about the request, unless it says the account may not make it.
 	if (status === 403) return [USAGE_LIMIT, LOGIN].find(({ pattern }) => pattern.test(message));
-	return status === 400 && ACCOUNT_LIMIT.test(message) ? USAGE_LIMIT : undefined;
+	if (status !== 400) return undefined;
+	if (ACCOUNT_LIMIT.test(message)) return USAGE_LIMIT;
+	return KEY_REFUSED.test(message) ? LOGIN : undefined;
 }
 
 /**

@@ -80,6 +80,21 @@ export async function probeServedModels(
 	return Object.freeze(Object.fromEntries(results));
 }
 
+/** The same source, which asks a server each question once and gives that answer, or failure, again. */
+export function askedOnce(source: ServedModelSource): ServedModelSource {
+	const answers = new Map<string, Promise<unknown>>();
+	return Object.freeze({
+		...source,
+		fetchJson: (url: string, headers: Readonly<Record<string, string>>) => {
+			// Two providers may share a server and not a key.
+			const question = JSON.stringify([url, headers]);
+			const answer = answers.get(question) ?? source.fetchJson(url, headers);
+			answers.set(question, answer);
+			return answer;
+		},
+	});
+}
+
 type ProbeRegistry = Readonly<{
 	getAll: () => ReadonlyArray<Readonly<{ provider: string; baseUrl?: string }>>;
 	find: (provider: string, modelId: string) => unknown;

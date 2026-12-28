@@ -1,6 +1,6 @@
 # Design: Subagent Pool — process-wide slot dispatcher, background mode, process-level retries
 
-Status: design, not yet implemented.
+Status: stage A (§4.1–4.5, §4.7–4.9) is implemented; stage B (§4.6) is not.
 Scope: `pi/extensions/subagent` (stage A). One small, optional Loom-side addition for stage B (§4.6).
 Verified against: subagent extension (dotfiles), Loom @ `deb8c369` (main; #219/#220/#221/#222/#223 merged,
 #224/#225 open PRs; #226/#227 open retro issues reviewed §3.7/§3.8).
@@ -9,7 +9,7 @@ Verified against: subagent extension (dotfiles), Loom @ `deb8c369` (main; #219/#
 
 ## 1. Problem
 
-The `subagent` tool caps one call at 8 tasks (`MAX_PARALLEL_TASKS`, `index.ts:56`) and runs them
+The `subagent` tool caps one call at 8 tasks (`MAX_PARALLEL_TASKS` in `index.ts`) and runs them
 8-wide (`MAX_CONCURRENCY`, `index.ts:62`). Consequences:
 
 - 20 dispatches need 3 calls; each call **blocks until all its tasks settle** (`mapWithConcurrencyLimit`,
@@ -328,20 +328,20 @@ operator experience changes (drain is now visible).
 - `/pool cancel <id|all>` — group **SIGTERM first**, wait up to 5 s (`GROUP_KILL_GRACE_MS`), then SIGKILL to
   the child's process group; task settles aborted, no retry. The grace window matters: the child's own
   shutdown handlers run under SIGTERM, and roster-claim release follows the parent's settlement, so a
-  graceful cancel leaves no stranded state (#227 is only reachable when the *parent* dies hard). Monitor's
-  hardened patterns: detached spawn + process-group kill (`process-group.ts`). The escalation fires
-  **unconditionally** at the deadline — a group whose members are all gone makes the kill a no-op — and the
-  same constant is imported by `rpc-launcher.ts`, so the cancel contract is one documented window for both
-  launch paths (JSON and RPC/emission), not 5 s on one and 1 s on the other.
+  graceful cancel leaves no stranded state (#227 is only reachable when the *parent* dies hard). `endWithChild`
+  (`process-group.ts`) owns this for both launch paths (JSON and RPC/emission): SIGKILL for a child that does
+  not obey, and for whatever is left of its group, one grace after the group was told to end or its child was gone. It also closes the
+  child's pipes then, so a process that left the group and holds them cannot keep the call waiting. A queued
+  task that is cancelled is reported like any other.
 - Deliberately **no `drain`/`flush`**: queued pool tasks are owed dispatches; discarding them would drop
   Wave work. Quiescence comes from letting tasks settle — `/pool` and injected messages make it observable.
 
 ### 4.9 Lifetime: shutdown, abort, reload
 
-- **Session shutdown** (`pi.on("session_shutdown")`, all reasons): SIGTERM, then SIGKILL after the 5 s grace,
-  to each running child's process group. The handler is async and, when any entry is running, awaits a
-  bounded `GROUP_KILL_GRACE_MS + 1 s` so the (unref'd) escalation timers fire before pi exits — early exit
-  when the entries settle is deliberately avoided, because a settled direct child does not prove the group
+- **Session shutdown** (`pi.on("session_shutdown")`, all reasons): background calls are forgotten first, so
+  nothing asks the ended session for another turn. Then SIGTERM, then SIGKILL after the 5 s grace, to each
+  running child's process group. The handler waits until every group that was told to end, or that its child left
+  behind, is empty or was killed (`endingGroupsGone`), since a child that is gone does not prove that its group
   is empty. Pool children spawn **detached** (monitor pattern, `monitor/index.ts:328`) so the group kill is
   clean; orphan risk on SIGKILL of pi itself is parity with today's non-detached children.
 - **User abort during a blocking pool call:** that call's tasks are killed, its queued tasks discarded,
@@ -366,7 +366,7 @@ operator experience changes (drain is now visible).
    return).
 7. **I7 — Attempt bound.** A task launches at most `maxAttempts` times per call; default 1 = today.
 8. **I8 — Abort correctness.** Blocking-call abort kills that call's tasks only; session shutdown kills
-   every pool-owned child via process group + argv-marker identity; none survives shutdown.
+   every pool-owned child by its process group; none survives shutdown.
 9. **I9 — Default passthrough.** A call without `pool` executes the pre-pool path untouched
    (regression-guarded by the existing execution integration tests).
 10. **I10 — Ledger totality.** Every reserved slot reaches exactly one terminal state; the ledger releases
@@ -437,7 +437,7 @@ is roster-active. The pool's answer is observability, not work-discarding: wait 
   aborted-signal gates), a pre-aborted signal settling every entry with no launch, a rejecting launcher
   settling aborted with the cause carried, and a throwing dep callback that cannot strand the waiter.
   Pure core ⇒ deterministic, no timers.
-- **Integration (`pool.integration.test.ts`, 11 tests)** — drives the **registered tool** through a fake Pi
+- **Integration (`pool.integration.test.ts`)** — drives the **registered tool** through a fake Pi
   host and a fake child (execPath substitution, the execution-suite pattern): blocking batch of 5 over cap 2
   keeps input order and never exceeds the cap (I1/I2/I13); invalid `maxAttempts`/chain/over-cap refuse before
   spawn; background + Loom signature refuses whole (I6); background non-Loom returns immediately, injects
@@ -466,9 +466,8 @@ is roster-active. The pool's answer is observability, not work-discarding: wait 
 
 ## 8. Deployment
 
-Source of truth: `~/.dotfiles/pi/extensions/subagent/`. **Deploys as a copied directory** (not a symlink,
-unlike most extensions) to `~/.pi/agent/extensions/subagent`, kept byte-identical — edit here, copy there.
-After merge: copy, then `/reload` in a session *without* an active pool (§4.9).
+Source of truth: `~/.dotfiles/pi/extensions/subagent/`. `~/.pi/agent/extensions` is a symlink to `~/.dotfiles/pi/extensions`,
+so the main checkout is what runs. After a merge: pull it, then `/reload` in a session *without* an active pool (§4.9).
 
 ## 9. Corrections log (what changed across review passes)
 
@@ -557,12 +556,10 @@ stage B; P3 is Loom-side and optional. Each P0/P1 item names its evidence.
 
 ### P1 — existing robustness (independent of the pool)
 
-5. **Bound stderr.** `index.ts:825` accumulates unbounded stderr; a chatty child can balloon memory over a
-   long task. Keep head+tail with a truncation marker (~64 KiB combined); same bound for the stdout line
-   buffer.
-6. **`isError` on the too-many refusal.** `index.ts:1065-1071` returns a plain result; the parent can read
-   it as success. Add `isError: true`.
-7. **Abort-listener hygiene.** Remove the shared-signal listeners on settle (N tasks share the call signal).
+5. **Bound stderr.** ✅ `child-output.ts`: both launch paths keep the last 64 KiB of stderr and refuse a stdout
+   line over 64 MiB.
+6. **`isError` on every refusal.** ✅ The parent cannot read one as success.
+7. **Abort-listener hygiene.** ✅ A task's listener on the call's shared signal goes when the task ends.
 8. **Temp-dir leak on SIGKILL.** `finally` covers normal exits only; optional: pid-stamped temp dirs swept
    at `session_start`.
 9. **Late-update proof.** With (2) fixed, assert in integration that no `onUpdate` fires after the tool call

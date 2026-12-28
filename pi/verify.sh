@@ -19,6 +19,8 @@ export NODE_PATH="$sdk:$sdk/@earendil-works/pi-coding-agent/node_modules"
 
 if [ "${1:-}" = "--tests" ]; then
   shift
+  # The contracts start `pi -p`, which waits for the end of an stdin that is no terminal.
+  exec </dev/null
   links="$here/../node_modules"
   mkdir -p "$links/@earendil-works"
   ln -sfn "$sdk/@earendil-works/pi-coding-agent" "$links/@earendil-works/pi-coding-agent"

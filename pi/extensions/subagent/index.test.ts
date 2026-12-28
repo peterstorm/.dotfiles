@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { formatToolCall, mapWithConcurrencyLimit } from "./index";
+import { formatDuration, formatToolCall, mapWithConcurrencyLimit } from "./index";
 
 // Uncoloured theme: the text a formatter produces, without escape codes.
 const plain = (_color: unknown, text: string): string => text;
@@ -24,6 +24,13 @@ describe("mapWithConcurrencyLimit", () => {
 	it("runs nothing for no items and at least one worker for a non-positive limit", async () => {
 		expect(await mapWithConcurrencyLimit([], 4, async () => 1)).toEqual([]);
 		expect(await mapWithConcurrencyLimit([1, 2], 0, async (item) => item)).toEqual([1, 2]);
+	});
+});
+
+describe("formatDuration", () => {
+	it("gives seconds, then minutes, then hours, each with one smaller part", () => {
+		expect([0, 999, 59_999, 60_000, 185_000, 3_599_999, 3_600_000, 7_380_000].map(formatDuration))
+			.toEqual(["0s", "0s", "59s", "1m 00s", "3m 05s", "59m 59s", "1h 00m", "2h 03m"]);
 	});
 });
 
