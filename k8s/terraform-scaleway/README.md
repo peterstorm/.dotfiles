@@ -10,7 +10,7 @@ excluding VAT at 2026-12 list prices (instance €31.27, database €12.38, IPv4
 | Instance `scaleway` (DEV1-L, 4 vCPU / 8 GB x86_64, 40 GB block volume) | `nl-ams-1` | `server.tf` |
 | NixOS, k3s (`roles/k3s`), Cilium and Argo CD (k3s-deployed charts) | the instance | `machines/scaleway`, flake `.#scaleway` |
 | Public traffic: Cilium's ingress on ports 80 and 443 of the node, certificates by cert-manager (Let's Encrypt) | the cluster | `machines/scaleway/k3s.nix` |
-| Apps: the chatbot (server, migrations, ingress) and Redis (AOF, `noeviction`, chatbot namespace only) | the cluster | `k8s/argocd-scaleway/*` |
+| Apps: the chatbot (server, migrations, nightly knowledge update, ingress) and Redis (AOF, `noeviction`, chatbot namespace only) | the cluster | `k8s/argocd-scaleway/*` |
 | Managed PostgreSQL 16 (DB-DEV-S, encrypted, daily snapshots kept 14 days in the same region) | `nl-ams`, private network only | `database.tf` |
 | Off-region copy: a nightly `pg_dump`, encrypted to the operators, kept 14 to 28 days | `fr-par` bucket | `backup.tf`, `machines/scaleway/backup.nix`, `backup.json` |
 | Email: the domain that may send (Transactional Email; 300 a month are free) | `fr-par` | `email.tf` |
@@ -285,8 +285,32 @@ curl -i https://<hostname>/health                        # 200
 
 Then the runbook's "Verify". A later release is a new digest, and its own checklist is that runbook.
 
-**What it may connect to** is in `k8s/argocd-scaleway/chatbot/networkpolicy.yaml`: the database, Redis, and the
-public internet on ports 80 and 443. A customer's calendar or Azure endpoint on another port does not work, and
+**Its knowledge follows the website.** `k8s/argocd-scaleway/chatbot/knowledge-dotslash.yaml` makes the entries that the
+chatbot `dotslash` has from `https://dotslash.dev/knowledge.json` equal to that file, every night at 04:17.
+Entries that a person wrote in the admin panel are never touched. **Nothing alerts on a failed run**: the next night tries
+again. After a first success, Argo CD shows the app as `Degraded` from a failed run until the next good one, although the
+server is fine and releases go on. If no run ever succeeded it says `Healthy`, so look at the first one.
+
+**After a deploy of the website**, run it by hand once the new version is live, or visitors get the old texts until the
+next morning. Run too early it reads the old texts and still succeeds:
+
+```zsh
+kubectl -n chatbot get cronjob,jobs
+kubectl -n chatbot create job --from=cronjob/chatbot-knowledge-dotslash knowledge-now
+kubectl -n chatbot wait --for=jsonpath='{.status.conditions}' --timeout=6m job/knowledge-now
+kubectl -n chatbot logs job/knowledge-now
+```
+
+The first line also shows how the last ones went. The third waits until the run has succeeded or failed. After reading the log:
+`kubectl -n chatbot delete job knowledge-now`.
+
+What its messages mean, and what to do before the file moves, is in the chatbot's `docs/runbooks/onboard-tenant.md`.
+Another customer with such a file gets a manifest like this one, named `chatbot-knowledge-<their chatbot>`, with their
+chatbot and address in it, and listed under `resources` in `kustomization.yaml`: one that is not listed is never
+deployed. The network rules are there already, and the two contract tests check every such job.
+
+**What it may connect to** is in `k8s/argocd-scaleway/chatbot/networkpolicy.yaml`: for the server the database, Redis,
+and the public internet on ports 80 and 443. A customer's calendar or Azure endpoint on another port does not work, and
 neither does a new service in the cluster, until a rule there allows it. The log then says that the connection
 timed out. `tests/scaleway-chatbot-egress-contract.sh` holds the rules to the workloads they are for.
 
@@ -295,12 +319,14 @@ real image and stand-ins for the database, Let's Encrypt and GitHub. Its header 
 a page over HTTPS, what each pod can reach, a rollout without a failed request, another version of the chatbot
 (newer, or older for a rollback), and a reboot.
 
-What a failure looks like, each tried in a local VM of this node, last on 2026-12-27:
+What a failure looks like, each but the knowledge update tried in a local VM of this node, last on 2026-12-27:
 
 | What fails | What happens |
 |---|---|
 | A migration | The old server keeps answering. The migrations before the failed one stay applied, and unless one of them extended the list of audit events (the runbook's "Rollback"), the old server can restart. Argo CD retries five times, each time with the newest commit |
 | A setting or key the server refuses, or a version that cannot start | The new pod restarts with the reason in its log, the old one keeps answering. The next commit replaces it |
+| The knowledge update: website down, or a file it refuses | Nothing changes, the chatbot goes on with the old texts. How it shows is under "Its knowledge follows the website" above |
+| The knowledge update: an entry of the website has the title of another entry | Everything else is saved. The log names the entry as `NOT SAVED`, and every run fails until one of the two gets another title |
 | The node reboots | The site is back after about two and a half minutes. The server restarts a few times until Redis answers |
 
 After five failed retries Argo CD waits for the next commit; an empty one will do

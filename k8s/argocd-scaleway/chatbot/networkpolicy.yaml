@@ -7,7 +7,8 @@
 # this node is ever reached through one. Not even the node's public address, so the server cannot open
 # its own site. The pods have no IPv6, and no rule here allows it.
 #
-# In the first wave, before anything in this namespace runs.
+# In the first wave, before anything in this namespace runs. Do not rename a policy that is in use: Argo CD deletes the
+# old one before it makes the new one, and in between the server reaches nothing that only that one allowed.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -19,7 +20,7 @@ spec:
   policyTypes:
     - Egress
 ---
-# The server and the migrations: names, and the managed database.
+# The server, the migrations and the knowledge update: names, and the managed database.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -31,7 +32,7 @@ spec:
     matchExpressions:
       - key: app
         operator: In
-        values: [chatbot, chatbot-migrate]
+        values: [chatbot, chatbot-migrate, chatbot-knowledge]
   policyTypes:
     - Egress
   egress:
@@ -104,5 +105,43 @@ spec:
       ports:
         - protocol: TCP
           port: 80
+        - protocol: TCP
+          port: 443
+---
+# The knowledge update: the file on a customer's website, over https only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-knowledge-to-web
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      app: chatbot-knowledge
+  policyTypes:
+    - Egress
+  egress:
+    # Everything but the ranges that ADR-0069 calls not public.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.0.2.0/24
+              - 192.88.99.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 198.51.100.0/24
+              - 203.0.113.0/24
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+      ports:
         - protocol: TCP
           port: 443

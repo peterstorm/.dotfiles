@@ -21,6 +21,7 @@ resources:
   - networkpolicy.yaml
   - migrate-job.yaml
   - deployment.yaml
+  - knowledge-dotslash.yaml
   - service.yaml
   - issuer.yaml
   - ingress.yaml
@@ -58,7 +59,7 @@ patches:
           argocd.argoproj.io/sync-options: Prune=false
           argocd.argoproj.io/compare-options: IgnoreExtraneous
 images:
-  # The digest that scripts/image-smoke.sh in peterstorm/chatbot passed on. The server and the migrations
-  # use the same one. A digest of zeros means that none has been published.
+  # The digest that scripts/image-smoke.sh in peterstorm/chatbot passed on. The server, the migrations and
+  # the knowledge update use the same one. A digest of zeros means that none has been published.
   - name: ghcr.io/peterstorm/chatbot
     digest: sha256:736719eb8902735819ee5d813b3de75e91638fc08d328995a2684501272d2d72

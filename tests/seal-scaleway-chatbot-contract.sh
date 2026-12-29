@@ -102,11 +102,20 @@ if grep -qF -- "$(env_of APP_ENCRYPTION_KEY | jq -r .current.key)" "$tmp/argv"; 
 build >"$tmp/first.yaml" || fail "the manifests do not build"
 names() { grep -E '^  name: chatbot-(env|settings|database-ca)-' "$1" | awk '{print $2}' | sort; }
 [ "$(names "$tmp/first.yaml" | wc -l)" -eq 3 ] || fail "settings, keys and CA must have a hash in their names"
-for name in $(names "$tmp/first.yaml"); do
-  [ "$(grep -cE "name: $name\$|secretName: $name\$" "$tmp/first.yaml")" -ge 3 ] || fail "$name must be used by the server and the migrations"
-done
-[ "$(grep -c 'image: ghcr.io/peterstorm/chatbot@sha256:' "$tmp/first.yaml")" -eq 2 ] || fail "the server and the migrations must name the image by digest"
-[ "$(grep 'image: ghcr.io/peterstorm/chatbot' "$tmp/first.yaml" | sort -u | wc -l)" -eq 1 ] || fail "the server and the migrations must run the same image"
+workloads() { # one line for each server and job of the build: its kind, its name and its pod
+  yq -o json -I0 . "$tmp/first.yaml" | jq -c 'select(.kind | IN("Deployment", "Job", "CronJob")) | {kind, name: .metadata.name, pod: (.spec.jobTemplate // .).spec.template.spec}'
+}
+[ "$(workloads | jq -r .kind | sort -u | tr '\n' ' ')" = "CronJob Deployment Job " ] || fail "the server, the migrations and a knowledge update"
+workloads | jq -se 'all(.[].pod.containers[].image; test("^ghcr.io/peterstorm/chatbot@sha256:[0-9a-f]{64}$")) and ([.[].pod.containers[].image] | unique | length) == 1' >/dev/null \
+  || fail "the server and the jobs must run the same image, by its digest"
+# Each of them uses the settings, the keys, the CA and the pull secret, under the names they have in this build.
+made=$(yq -o json -I0 . "$tmp/first.yaml" | jq -sc '[.[] | select(.kind | IN("Secret", "ConfigMap")) | "\(.kind) \(.metadata.name)"] | sort')
+astray=$(workloads | jq -r --argjson made "$made" '. as $w | [.pod
+  | (.imagePullSecrets[]?.name, .volumes[]?.secret.secretName | values | "Secret \(.)"), (.volumes[]?.configMap.name | values | "ConfigMap \(.)"),
+    (.containers[] | (.env[]?.valueFrom.secretKeyRef.name, .envFrom[]?.secretRef.name | values | "Secret \(.)"),
+      (.env[]?.valueFrom.configMapKeyRef.name, .envFrom[]?.configMapRef.name | values | "ConfigMap \(.)"))]
+  | unique | select(. != $made) | "\($w.kind) \($w.name): \(.)"') || fail "cannot work out what the server and the jobs refer to"
+[ -z "$astray" ] || fail "a reference that is missing or points at nothing, where $made is there:"$'\n'"$astray"
 object() { # object KIND NAME-PREFIX: that object of the build, as JSON
   yq -o json -I0 . "$tmp/first.yaml" | jq -ce --arg k "$1" --arg n "$2" 'select(.kind == $k and (.metadata.name | startswith($n)))' || fail "no $1 $2"
 }
@@ -131,10 +140,8 @@ object ConfigMap chatbot-settings | jq -e '.data | with_entries(select(.key | te
 [ "$(setting TRUSTED_PROXY_COUNT)" = 1 ] || fail "TRUSTED_PROXY_COUNT must count the ingress and nothing else"
 # With the redirect on, no certificate is ever issued.
 object Ingress chatbot | jq -e '.metadata.annotations["ingress.cilium.io/force-https"] == "disabled"' >/dev/null || fail "Cilium must not force HTTPS"
-for kind in Deployment Job; do
-  mount=$(object $kind chatbot | jq -re '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "database-ca").mountPath')
-  [ "$(setting NODE_EXTRA_CA_CERTS)" = "$mount/database-ca.crt" ] || fail "$kind: NODE_EXTRA_CA_CERTS is not where the CA is mounted"
-done
+workloads | jq -se --arg ca "$(setting NODE_EXTRA_CA_CERTS)" 'all(.[].pod.containers[0]; any(.volumeMounts[]; .name == "database-ca" and "\(.mountPath)/database-ca.crt" == $ca))' >/dev/null \
+  || fail "NODE_EXTRA_CA_CERTS is not where the CA is mounted"
 object Deployment chatbot | jq -e '.spec.strategy.rollingUpdate == {maxSurge: 1, maxUnavailable: 0}
   and (.spec.template.spec.containers[0].readinessProbe.httpGet | .path == "/health" and .httpHeaders == [{name: "X-Forwarded-Proto", value: "https"}])' >/dev/null \
   || fail "the old server must stay until the new one answers /health over what looks like HTTPS"
@@ -147,21 +154,29 @@ object Deployment chatbot | jq -e '.spec.template.spec | .containers[0].lifecycl
 # A Job cannot be changed, so each sync needs a new one.
 object Job chatbot-migrate | jq -e '.metadata.annotations | .["argocd.argoproj.io/hook"] == "Sync" and .["argocd.argoproj.io/hook-delete-policy"] == "BeforeHookCreation"' >/dev/null \
   || fail "the migrations must be a new Job in each sync"
-# Names that kustomize does not check: from the ingress to the pod, the issuer, the pull secret.
+# Every knowledge update (chatbot repo, ADR-0090): each night, one at a time, with an end, for the chatbot in its name,
+# from an https site that may show the widget (CORS_ALLOWED_ORIGINS), and with the database's address only.
+yq -o json -I0 . "$tmp/first.yaml" | jq -c 'select(.kind == "CronJob")' | jq -se --arg sites "$(setting CORS_ALLOWED_ORIGINS)" 'length > 0 and all(.[];
+  .metadata.name as $name | .spec | .jobTemplate.spec as $job | $job.template.spec.containers[0] as $c
+  | (.schedule | test("^[0-9]+ [0-5] \\* \\* \\*$")) and .timeZone == "Europe/Copenhagen" and .concurrencyPolicy == "Forbid" and $job.backoffLimit == 0
+  and ($job.activeDeadlineSeconds | type == "number" and . > 0 and . < 3600)
+  and $c.args[:2] == ["bun", "scripts/sync-knowledge.ts"] and ($c.args | length) == 4
+  and ($c.args[2] | startswith("--chatbot-id=")) and $name == "chatbot-knowledge-" + ($c.args[2] | ltrimstr("--chatbot-id="))
+  and ($c.args[3] as $from | any($sites | split(",")[]; startswith("https://") and (. as $site | $from | startswith("--from=\($site)/"))))
+  and [$c.env[].name] == ["DATABASE_URL", "NODE_EXTRA_CA_CERTS"] and ($c | has("envFrom") | not))' >/dev/null || fail "a knowledge update"
+# Names that kustomize does not check: from the ingress to the pod, and the issuer.
 yq -o json -I0 . "$tmp/first.yaml" | jq -se '(map({key: .kind, value: .}) | from_entries) as $o
-  | ([.[] | select(.kind == "Secret").metadata.name]) as $secrets
   | $o.Ingress.spec.rules[0].http.paths[0].backend.service as $to | $o.Deployment.spec.template as $pod
   | $to.name == $o.Service.metadata.name and any($o.Service.spec.ports[]; .name == $to.port.name)
   and ($o.Service.spec.selector | to_entries | all(.value == $pod.metadata.labels[.key]))
   and any($pod.spec.containers[0].ports[]; .name == $o.Service.spec.ports[0].targetPort)
-  and $o.Ingress.metadata.annotations["cert-manager.io/issuer"] == $o.Issuer.metadata.name
-  and ([$pod, $o.Job.spec.template] | all(.spec.imagePullSecrets[0].name | IN($secrets[])))' >/dev/null || fail "a name in the manifests points at nothing"
+  and $o.Ingress.metadata.annotations["cert-manager.io/issuer"] == $o.Issuer.metadata.name' >/dev/null || fail "a name in the manifests points at nothing"
 # The node must be able to decrypt the file: the repository's own rule for this path.
 yq -o json . "$ROOT/.sops.yaml" | jq -e --arg f "$APP/secrets.enc.yaml" --arg node "$(sed -n 's/^ *- &scaleway \(age1[0-9a-z]*\).*/\1/p' "$ROOT/.sops.yaml")" \
   'first(.creation_rules[] | select(.path_regex as $r | $f | test($r))) | [.. | strings] | index($node) and ($node | length > 0)' >/dev/null || fail ".sops.yaml does not seal $APP to the node"
 # Settings, secrets and network policies, then the migrations, then the rest; nothing may come later (kustomization.yaml).
 waves=$(yq -o json -I0 . "$tmp/first.yaml" | jq -r '"\(.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0") \(.kind)"' | sort -u)
-[ "$waves" = "$(printf '%s\n' '-1 Job' '-2 ConfigMap' '-2 NetworkPolicy' '-2 Secret' '0 Deployment' '0 Ingress' '0 Issuer' '0 Service' | sort)" ] || fail "the order of a sync:"$'\n'"$waves"
+[ "$waves" = "$(printf '%s\n' '-1 Job' '-2 ConfigMap' '-2 NetworkPolicy' '-2 Secret' '0 CronJob' '0 Deployment' '0 Ingress' '0 Issuer' '0 Service' | sort)" ] || fail "the order of a sync:"$'\n'"$waves"
 # The old server needs its settings until the new one is up.
 yq -o json -I0 . "$tmp/first.yaml" | jq -se '[.[] | select(.metadata.name | test("^chatbot-(env|settings|database-ca)-"))
   | .metadata.annotations["argocd.argoproj.io/sync-options"] == "Prune=false"] | length == 3 and all' >/dev/null || fail "hashed settings and secrets must not be pruned"
