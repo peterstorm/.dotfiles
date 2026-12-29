@@ -2,8 +2,8 @@
 # Print the filename of the headless systemd-boot entry for a NixOS generation.
 #
 # The unattended boot is the newest generation's headless entry. Entry files
-# are named by hash and the graphical specialisation's entries share the same
-# version string, so picking the headless one is a decision of its own, and a
+# are named by hash and the graphical specialisation's entry carries the same
+# generation, told apart only by its title, so picking the headless one is a decision of its own, and a
 # wrong pick silently changes what boots. It lives here, apart from its caller
 # (scripts/boot-default-headless.sh), so tests/boot-default-headless-contract.sh can
 # exercise it against fixture entry directories.
@@ -34,11 +34,10 @@ for entry in "$dir"/*.conf; do
   [ -f "$entry" ] || continue
   # First match only, without `| head`: under pipefail (the Nix-packaged copy)
   # an early-closing head can SIGPIPE sed and fail the whole selection.
+  # The specialisation's title reads "NixOS (graphical) (Generation N …".
   title=$(sed -n '/^title /{s///p;q;}' "$entry")
-  [ "$title" = "NixOS" ] || continue
-  version=$(sed -n '/^version /{s///p;q;}' "$entry")
-  case "$version" in
-    "Generation $gen "*) basename "$entry"; exit 0 ;;
+  case "$title" in
+    "NixOS (Generation $gen "*) basename "$entry"; exit 0 ;;
   esac
 done
 

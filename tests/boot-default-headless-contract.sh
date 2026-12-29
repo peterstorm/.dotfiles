@@ -24,11 +24,13 @@ fail() {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# As nixpkgs' systemd-boot-builder.py writes them (27.05): the generation is in
+# the title, after the specialisation when there is one.
 entry() { # entry <dir> <filename> <title> <generation>
   mkdir -p "$1"
   cat >"$1/$2" <<EOF
-title $3
-version Generation $4 NixOS Zokor 26.11.20261107.f4a03c0 (Linux 6.18.62), built on 2026-12-08
+title $3 (Generation $4 NixOS Axolotl 27.05.20261216.23bf328 (Linux 6.18.68), built on 2026-12-29)
+version $4
 linux /EFI/nixos/linux.efi
 options init=/nix/store/x-nixos-system-desktop/init root=fstab
 EOF
@@ -68,6 +70,17 @@ entry "$big" nixos-big.conf 'NixOS' 92
 seq 1 200000 | sed 's/^/title padding /' >>"$big/nixos-big.conf"
 selected=$(bash -o pipefail "$SELECTOR" 92 "$big")
 [ "$selected" = "nixos-big.conf" ] || fail "a long entry under pipefail selected '$selected'"
+
+# The builder this flake pins still writes entries the way `entry` does.
+builder=$(nix eval --raw --impure --expr \
+  "(builtins.getFlake \"git+file://$ROOT\").inputs.nixpkgs.outPath")/nixos/modules/system/boot/loader/systemd-boot/systemd-boot-builder.py
+for line in \
+  'title = "{name}{profile}{specialisation} (Generation {generation} {label}, built on {build_date})".format(' \
+  'specialisation=" (%s)" % specialisation if specialisation else "",' \
+  'f"version {generation}",'; do
+  grep -Fq -- "$line" "$builder" ||
+    fail "nixpkgs writes boot entries differently now; boot-pin-entry.sh must follow: no '$line' in $builder"
+done
 
 # ── boot default ────────────────────────────────────────────────────────────
 # A plain fake for bootctl: `set-default ""` removes the variable, as the real
