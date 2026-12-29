@@ -14,7 +14,7 @@ block() { # block DIR TYPE NAME: that resource, without comments, one space betw
 has() { grep -cx "$1" >/dev/null; } # has LINE: it is in what is read
 problem() { # problem DIR: the first thing that is wrong, or nothing
   local dir=$1 group r
-  for r in "scaleway_rdb_instance chatbot" "scaleway_rdb_database chatbot" "scaleway_object_bucket database_backups"; do
+  for r in "scaleway_rdb_instance chatbot" "scaleway_rdb_database chatbot" "scaleway_object_bucket database_backups" "scaleway_tem_domain chatbot"; do
     # shellcheck disable=SC2086 # a type and a name
     block "$dir" $r | has 'prevent_destroy = true' || { echo "$r can be destroyed"; return; }
   done
@@ -52,6 +52,7 @@ broken() { # broken FILE SED-SCRIPT WANTED: with that change, this is the proble
 broken database.tf '/"scaleway_rdb_instance"/,/^}/ s/prevent_destroy = true/prevent_destroy = false/' "scaleway_rdb_instance chatbot can be destroyed"
 broken database.tf '/"scaleway_rdb_database"/,/^}/ s/prevent_destroy = true/prevent_destroy = false/' "scaleway_rdb_database chatbot can be destroyed"
 broken backup.tf 's/prevent_destroy = true//' "scaleway_object_bucket database_backups can be destroyed"
+broken email.tf 's/prevent_destroy = true//' "scaleway_tem_domain chatbot can be destroyed"
 broken database.tf 's/^  private_network \{/  load_balancer {}\n&/' "the database has a public endpoint"
 broken database.tf 's/(encryption_at_rest = )true/\1false/' "the database is not encrypted at rest"
 broken network.tf 's/(inbound_default_policy *= )"drop"/\1"accept"/' "the firewall lets in what no rule names"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Contract for scripts/seal-scaleway-chatbot.sh: keys are sealed only after each has been tried, a second
-# run keeps the four generated secrets and refuses when it cannot read them, any refusal keeps the previous
+# Contract for scripts/seal-scaleway-chatbot.sh: keys are sealed only after each has been tried, an empty line
+# keeps the one that is sealed, a second run keeps the four generated secrets and refuses when it cannot read them, any refusal keeps the previous
 # sealed file, malformed input is a usage error that calls nothing, and no secret reaches argv, the output
 # or the sealed file in plaintext. The manifests must then build with the result: every reference resolves,
 # and a changed key changes the names the server refers to.
@@ -17,8 +17,9 @@ done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # Fixtures, not credentials.
-CLAUDE=sk-ant-fixture-claude-0001 RESEND=re_fixture_resend_0001 GITHUB=ghp_fixtureGithub0001 PASSWORD='p@ss/w:rd#1' ALERTS=operator+chat@example.test
-keys="$CLAUDE"$'\n'"$RESEND"$'\n'"$GITHUB"$'\n'
+PROJECT=7f3a1c52-0000-4000-8000-000000000001 EMAIL=9b2d4e60-0000-4000-8000-000000000002
+CLAUDE=sk-ant-fixture-claude-0001 GITHUB=ghp_fixtureGithub0001 PASSWORD='p@ss/w:rd#1' ALERTS=operator+chat@example.test
+keys="$CLAUDE"$'\n'"$EMAIL"$'\n'"$GITHUB"$'\n'
 good="$keys$ALERTS"$'\n'
 mkdir "$tmp/bin"
 for t in curl jq sops; do ln -s "$ROOT/tests/fixtures/fake-chatbot-tools.sh" "$tmp/bin/$t"; done
@@ -37,8 +38,12 @@ fresh() { # a repo in which nothing is sealed yet
   rm -f "$sealed"
   git init -q --bare "$tmp/origin.git" 2>/dev/null; git -C "$repo" init -q -b main; git -C "$repo" remote add origin "$tmp/origin.git"
   printf 'creation_rules:\n  - path_regex: .*\\.yaml$\n    key_groups:\n    - age:\n      - %s\n' "$pub" >"$repo/.sops.yaml"
-  jq -n --arg p "$PASSWORD" '{chatbot_password: $p}' | (cd "$repo" && sops --encrypt --input-type json --output-type yaml \
-    --filename-override secrets/hosts/scaleway/postgres.yaml /dev/stdin) >"$repo/secrets/hosts/scaleway/postgres.yaml"
+  jq -n --arg p "$PASSWORD" '{chatbot_password: $p}' | encrypt secrets/hosts/scaleway/postgres.yaml
+  jq -n --arg p "$PROJECT" '{project_id: $p}' | encrypt secrets/hosts/scaleway/scw.yaml
+}
+encrypt() { # encrypt FILE: the JSON on stdin, sealed to the fixture's key
+  local out
+  out=$(cd "$repo" && sops --encrypt --input-type json --output-type yaml --filename-override "$1" /dev/stdin) && printf '%s\n' "$out" >"$repo/$1"
 }
 seal() { # seal STDIN [ENV=value ...]
   stdin=$1
@@ -49,7 +54,7 @@ seal() { # seal STDIN [ENV=value ...]
   RC=0
   OUT=$(printf '%s' "$stdin" | env PATH="$tmp/bin:$PATH" CURL="$tmp/bin/curl" FAKE_SENT="$tmp/sent" TERRAFORM="$tmp/bin/terraform" FAKE_ARGV="$tmp/argv" "$@" \
     sh "$repo/scripts/seal-scaleway-chatbot.sh" 2>&1) || RC=$?
-  for secret in "$CLAUDE" "$RESEND" "$GITHUB" "$PASSWORD" "$ALERTS"; do
+  for secret in "$CLAUDE" "$EMAIL" "$GITHUB" "$PASSWORD" "$ALERTS"; do
     case "$OUT" in *"$secret"*) fail "a secret was printed" ;; esac
     if grep -qF -- "$secret" "$tmp/argv"; then fail "a secret reached argv"; fi
     if [ -e "$sealed" ] && grep -qF -- "$secret" "$sealed"; then fail "a secret is in the sealed file in plaintext"; fi
@@ -62,7 +67,7 @@ build() { kustomize build --enable-alpha-plugins --enable-exec "$repo/$APP"; }
 
 fresh
 seal "$good"; sealed_ok "a first run"
-[ "$(env_of CLAUDE_API_KEY)|$(env_of RESEND_API_KEY)" = "$CLAUDE|$RESEND" ] || fail "the API keys"
+[ "$(env_of CLAUDE_API_KEY)|$(env_of SCALEWAY_EMAIL_SECRET_KEY)|$(env_of SCALEWAY_PROJECT_ID)" = "$CLAUDE|$EMAIL|$PROJECT" ] || fail "the API keys"
 [ "$(env_of ALERT_EMAIL_TO)" = "$ALERTS" ] || fail "the address for alerts"
 [ "$(env_of DATABASE_URL)" = 'postgres://chatbot:p%40ss%2Fw%3Ard%231@172.16.32.7:5432/chatbot?sslmode=verify-full' ] || fail "DATABASE_URL: $(env_of DATABASE_URL)"
 env_of APP_ENCRYPTION_KEY | jq -e '.current.key_id == "v1" and (.current.key | test("^[A-Za-z0-9+/]{43}=$")) and .retired == []' >/dev/null || fail "APP_ENCRYPTION_KEY"
@@ -72,13 +77,18 @@ sops -d --output-type json "$sealed" | jq -e --arg a "$(printf 'peterstorm:%s' "
 
 sops -d --output-type json "$sealed" | jq -re '.items[] | select(.metadata.name == "chatbot-database-ca").stringData["database-ca.crt"]' \
   | grep -qx fixture || fail "the database CA"
-# Each key goes to its own service, in the header that service reads.
+# Each key goes to its own service, in the header that service reads. The email it asks for has nobody to go to.
+emails=https://api.scaleway.com/transactional-email/v1alpha1/regions/fr-par/emails
 diff - "$tmp/sent" <<SENT || fail "what each service was sent"
 == https://api.anthropic.com/v1/models
 header = "x-api-key: $CLAUDE"
 header = "anthropic-version: 2023-06-01"
-== https://api.resend.com/domains
-header = "Authorization: Bearer $RESEND"
+== $emails
+header = "X-Auth-Token: $EMAIL"
+header = "Content-Type: application/json"
+data = "{\\"project_id\\": \\"$PROJECT\\"}"
+== $emails?project_id=$PROJECT&page_size=1
+header = "X-Auth-Token: $EMAIL"
 == https://ghcr.io/token?service=ghcr.io&scope=repository:peterstorm/chatbot:pull
 user = "peterstorm:$GITHUB"
 SENT
@@ -104,6 +114,7 @@ host=$(object Ingress chatbot | jq -re '[.spec.rules[].host, .spec.tls[].hosts[]
 for k in BASE_URL ADMIN_BASE_URL ADMIN_CORS_ALLOWED_ORIGINS; do
   [ "$(setting $k)" = "https://$host" ] || fail "$k is not the ingress's host"
 done
+[[ "$(setting EMAIL_FROM)" == *"@$(sed -n '/scaleway_tem_domain/,/^}/ s/^  name *= "\(.*\)"/\1/p' "$ROOT/k8s/terraform-scaleway/email.tf")" ]] || fail "EMAIL_FROM is not at the domain that may send"
 # The dollar limits decide: a visitor's, which fits a reply (0.04), inside the chatbot's inside the whole,
 # each warning before its limit, and never so few tokens (0.10 dollars a million without prompt caching,
 # which the server does not use) that they stop it first. A value that is no number is an error here.
@@ -125,6 +136,9 @@ done
 object Deployment chatbot | jq -e '.spec.strategy.rollingUpdate == {maxSurge: 1, maxUnavailable: 0}
   and (.spec.template.spec.containers[0].readinessProbe.httpGet | .path == "/health" and .httpHeaders == [{name: "X-Forwarded-Proto", value: "https"}])' >/dev/null \
   || fail "the old server must stay until the new one answers /health over what looks like HTTPS"
+# Which alerts were mailed is noted in /tmp, and has to outlive a container that cannot start.
+object Deployment chatbot | jq -e '.spec.template.spec | [.containers[0].volumeMounts[] | select(.mountPath == "/tmp" and (.readOnly | not)).name] as $tmp
+  | any(.volumes[]; .name == $tmp[0] and has("emptyDir") and .emptyDir.medium != "Memory")' >/dev/null || fail "/tmp must be a volume of the pod that can be written"
 # The ingress has to hear that the pod is going before it goes, and the drain (28 seconds) still has to fit.
 object Deployment chatbot | jq -e '.spec.template.spec | .containers[0].lifecycle.preStop.sleep.seconds as $pause
   | $pause >= 5 and .terminationGracePeriodSeconds >= $pause + 28 + 5' >/dev/null || fail "the server must pause before it stops, and have time to drain after that"
@@ -158,6 +172,23 @@ build >"$tmp/second.yaml"
 [ "$(names "$tmp/first.yaml" | grep env)" != "$(names "$tmp/second.yaml" | grep env)" ] || fail "a new key must change the Secret's name"
 [ "$(names "$tmp/first.yaml" | grep -v env)" = "$(names "$tmp/second.yaml" | grep -v env)" ] || fail "nothing else may change its name"
 
+# An empty line keeps what is sealed, and what is kept is not tried again. The rest that is sealed stays too: the
+# server before the change of the email company does not start without its key.
+with_env() { # with_env JQ: the sealed file with the server's keys changed
+  sops -d --output-type json "$sealed" | jq "(.items[] | select(.metadata.name == \"chatbot-env\").stringData) |= ($1)" | encrypt "$APP/secrets.enc.yaml"
+}
+pull() { sops -d --output-type json "$sealed" | jq -c '.items[] | select(.metadata.name == "ghcr").stringData'; }
+with_env '.RESEND_API_KEY = "re_old" | del(.SCALEWAY_EMAIL_SECRET_KEY)'
+was=$(pull)
+seal $'\n'"$EMAIL"$'\n\n\n'; sealed_ok "only a new email key"
+[ "$(env_of CLAUDE_API_KEY)|$(env_of SCALEWAY_EMAIL_SECRET_KEY)|$(env_of ALERT_EMAIL_TO)|$(env_of RESEND_API_KEY)" = "sk-ant-fixture-claude-0002|$EMAIL|$ALERTS|re_old" ] || fail "an empty line must keep what is sealed"
+[ "$(pull)" = "$was" ] || fail "an empty line must keep the GitHub token"
+[ "$(generated)" = "$before" ] || fail "a new email key must keep the generated secrets"
+if grep -qE 'anthropic|ghcr' "$tmp/sent"; then fail "a key that is kept was tried"; fi
+seal $'\n\n\n\n'; sealed_ok "four empty lines"
+[ ! -s "$tmp/sent" ] || fail "four empty lines still tried a key"
+[ "$(env_of SCALEWAY_EMAIL_SECRET_KEY)" = "$EMAIL" ] || fail "four empty lines must keep the email key"
+
 copy=$(cat "$sealed")
 kept() { # kept WANT_RC WHY
   [ "$RC" -eq "$1" ] || fail "$2: expected exit $1, got $RC"$'\n'"$OUT"
@@ -165,26 +196,30 @@ kept() { # kept WANT_RC WHY
   [ ! -e "$sealed.new" ] || fail "$2: left a .new file"
 }
 seal "$good" FAKE_CLAUDE=401;                   kept 1 "a Claude key that is refused"
-seal "$good" FAKE_RESEND_BODY=invalid;          kept 1 "a Resend key that is refused"
-seal "$good" FAKE_RESEND=000 FAKE_RESEND_BODY=; kept 1 "Resend never answered"
+seal "$good" FAKE_EMAIL=401;                    kept 1 "an email key that Scaleway does not know"
+seal "$good" FAKE_EMAIL=403;                    kept 1 "an email key that may not send"
+seal "$good" FAKE_EMAIL=000;                    kept 1 "Scaleway never answered"
+seal "$good" FAKE_EMAIL=200;                    kept 1 "Scaleway accepted an email to nobody"
 seal "$good" FAKE_GHCR=403;                     kept 1 "a token that cannot pull"
 seal "$good" FAKE_TF_DOWN=1;                    kept 1 "no terraform state"
 seal "$good" FAKE_DB_PORT=5433;                 kept 1 "a database port that the network policy does not allow"
 seal "$good" FAKE_CA=nonsense;                  kept 1 "a CA that is not PEM"
-seal "$good" FAKE_RESEND=200;                   sealed_ok "a Resend key with full access"
-# No email yet: only the exact placeholder passes without Resend, it says so, and a real key replaces it.
-none=re_no_email_yet_placeholder
-seal "${good/$RESEND/$none}" FAKE_RESEND_BODY=invalid; sealed_ok "the placeholder for no email"
-[ "$(env_of RESEND_API_KEY)" = "$none" ] || fail "the placeholder must be sealed as it is"
-case "$OUT" in *"WARNING: no Resend key"*) ;; *) fail "the placeholder must be warned about" ;; esac
-if grep -q resend.com "$tmp/sent"; then fail "the placeholder was sent to Resend"; fi
+seal "$good" FAKE_EMAIL_READ=200;               sealed_ok "an email key that can also read"
+case "$OUT" in *"it can also read what was sent"*) ;; *) fail "a key that can read must be named" ;; esac
+# No email yet: only the exact placeholder passes without Scaleway, it says so, and a real key replaces it.
+none=00000000-0000-0000-0000-000000000000
+seal "${good/$EMAIL/$none}" FAKE_EMAIL=401; sealed_ok "the placeholder for no email"
+[ "$(env_of SCALEWAY_EMAIL_SECRET_KEY)" = "$none" ] || fail "the placeholder must be sealed as it is"
+case "$OUT" in *"WARNING: no email key"*) ;; *) fail "the placeholder must be warned about" ;; esac
+if grep -q api.scaleway.com "$tmp/sent"; then fail "the placeholder was sent to Scaleway"; fi
 copy=$(cat "$sealed")
-seal "${good/$RESEND/${none}s}" FAKE_RESEND_BODY=invalid; kept 1 "a key that only looks like the placeholder"
+seal "${good/$EMAIL/${none%0}1}" FAKE_EMAIL=401; kept 1 "a key that only looks like the placeholder"
 seal "$good"; sealed_ok "a real key after the placeholder"
-[ "$(env_of RESEND_API_KEY)" = "$RESEND" ] || fail "a real key must replace the placeholder"
+[ "$(env_of SCALEWAY_EMAIL_SECRET_KEY)" = "$EMAIL" ] || fail "a real key must replace the placeholder"
 copy=$(cat "$sealed")
-for bad in "" "$CLAUDE"$'\n' "$RESEND"$'\n'"$CLAUDE"$'\n'"$GITHUB"$'\n'"$ALERTS" "$CLAUDE"$'\n'"$RESEND"$'\n'"github_pat_x"$'\n'"$ALERTS" \
-  "$CLAUDE\""$'\n'"$RESEND"$'\n'"$GITHUB"$'\n'"$ALERTS" "$keys" "$keys"operator "$keys"@example.test "$keys"operator@example \
+for bad in "" "$CLAUDE"$'\n' "$EMAIL"$'\n'"$CLAUDE"$'\n'"$GITHUB"$'\n'"$ALERTS" "$CLAUDE"$'\n'"$EMAIL"$'\n'"github_pat_x"$'\n'"$ALERTS" \
+  "$CLAUDE"$'\n'"SCW0123456789ABCDEFG"$'\n'"$GITHUB"$'\n'"$ALERTS" "$CLAUDE"$'\n'"re_an_old_key"$'\n'"$GITHUB"$'\n'"$ALERTS" \
+  "$CLAUDE\""$'\n'"$EMAIL"$'\n'"$GITHUB"$'\n'"$ALERTS" "$keys" "$keys"operator "$keys"@example.test "$keys"operator@example \
   "$keys"a@b@example.test "$keys"a@example.test,b@example.test "$keys"'a b@example.test' "$keys"a@example.test.; do
   seal "$bad"; kept 2 "malformed input"
   [ ! -s "$tmp/argv" ] || fail "malformed input still made a request"
@@ -192,6 +227,12 @@ done
 
 printf 'creation_rules:\n  - path_regex: nothing$\n    age: %s\n' "$pub" >"$repo/.sops.yaml"
 seal "$good"; kept 3 "a sops failure"
+printf 'creation_rules:\n  - path_regex: .*\\.yaml$\n    key_groups:\n    - age:\n      - %s\n' "$pub" >"$repo/.sops.yaml"
+for key in CLAUDE_API_KEY SCALEWAY_EMAIL_SECRET_KEY ALERT_EMAIL_TO; do
+  with_env "del(.$key)"; copy=$(cat "$sealed")
+  seal $'\n\n\n\n'; kept 1 "an empty line although $key is not sealed"
+  seal "$good"; sealed_ok "$key after it was missing"
+done
 
 echo garbage >"$sealed"; copy=garbage
 seal "$good"; kept 1 "a sealed file that cannot be read"
@@ -214,9 +255,8 @@ seal "$good"; refused "a first run although the secrets are in git"
 git -C "$repo" remote set-url origin "$tmp/nowhere"
 seal "$good"; refused "a first run with the secrets in git that cannot ask origin"
 
+fresh; seal $'\n'"$EMAIL"$'\n\n\n'; refused "empty lines on a first run"
 fresh; seal "$good"; sealed_ok "a first run again"
-sops -d --output-type json "$sealed" | jq 'del(.items[0].stringData.APP_ENCRYPTION_KEY)' \
-  | (cd "$repo" && sops --encrypt --input-type json --output-type yaml --filename-override "$APP/secrets.enc.yaml" /dev/stdin) >"$tmp/partial"
-cp "$tmp/partial" "$sealed"; copy=$(cat "$sealed")
+with_env 'del(.APP_ENCRYPTION_KEY)'; copy=$(cat "$sealed")
 seal "$good"; kept 1 "a sealed file without the encryption key"
 printf 'PASS: seal scaleway chatbot contract (%s runs)\n' "$runs"
