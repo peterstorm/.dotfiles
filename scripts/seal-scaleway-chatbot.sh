@@ -103,12 +103,10 @@ else
     APP_ENCRYPTION_KEY: ({current: {key_id: "v1", key: env.K}, retired: []} | tojson)}}')
   echo "ok: generated new session, HMAC and encryption secrets (first run)"
 fi
-now=$(B="$before" C="$CLAUDE" E="$EMAIL" A="$ALERTS" K="$GITHUB" I="$project" jq -nc '(env.B | fromjson)
-  | .env += ({CLAUDE_API_KEY: env.C, SCALEWAY_EMAIL_SECRET_KEY: env.E, ALERT_EMAIL_TO: env.A} | with_entries(select(.value != "")))
+now=$(printf '%s\n' "$before" | C="$CLAUDE" E="$EMAIL" A="$ALERTS" K="$GITHUB" I="$project" jq -c '.env += ({CLAUDE_API_KEY: env.C, SCALEWAY_EMAIL_SECRET_KEY: env.E, ALERT_EMAIL_TO: env.A} | with_entries(select(.value != "")))
   | .env.SCALEWAY_PROJECT_ID = env.I
   | if env.K != "" then .github = env.K else . end')
-missing=$(N="$now" jq -nr '(env.N | fromjson) as $n
-  | [{"the Claude key": $n.env.CLAUDE_API_KEY, "the email key": $n.env.SCALEWAY_EMAIL_SECRET_KEY, "the GitHub token": $n.github, "the address for alerts": $n.env.ALERT_EMAIL_TO}
+missing=$(printf '%s\n' "$now" | jq -r '[{"the Claude key": .env.CLAUDE_API_KEY, "the email key": .env.SCALEWAY_EMAIL_SECRET_KEY, "the GitHub token": .github, "the address for alerts": .env.ALERT_EMAIL_TO}
     | to_entries[] | select((.value // "") == "").key] | join(", ")')
 [ -z "$missing" ] || refuse "nothing is sealed yet that an empty line could keep: $missing"
 
@@ -124,7 +122,8 @@ header = \"anthropic-version: 2023-06-01\"" https://api.anthropic.com/v1/models)
   echo "ok: Claude accepts the key"
 fi
 
-if [ "$EMAIL" = "$no_email" ]; then
+# Also when an empty line kept it: it may have been forgotten since.
+if [ "$(printf '%s\n' "$now" | jq -r .env.SCALEWAY_EMAIL_SECRET_KEY)" = "$no_email" ]; then
   echo "WARNING: no email key: every email will fail, alerts and privacy confirmations too; not for real visitors" >&2
 elif [ -n "$EMAIL" ]; then
   answer=$(ask "header = \"X-Auth-Token: $EMAIL\"
@@ -140,7 +139,7 @@ data = \"{\\\"project_id\\\": \\\"$project\\\"}\"" "$emails")
   case $(status_of "$answer") in
     403) echo "ok: Scaleway lets the key send email, and not read it" ;;
     200) echo "ok: Scaleway lets the key send email, but it can also read what was sent; a key that only sends is safer" ;;
-    *) echo "ok: Scaleway lets the key send email" ;;
+    *) echo "ok: Scaleway lets the key send email; whether it can also read what was sent is not known (Scaleway answered $(status_of "$answer"))" ;;
   esac
 fi
 

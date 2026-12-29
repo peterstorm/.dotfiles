@@ -29,6 +29,7 @@ pub=$(age-keygen -y "$tmp/key.txt")
 export SOPS_AGE_KEY_FILE="$tmp/key.txt"
 
 OUT='' RC=0 runs=0 repo=$tmp/repo sealed=$tmp/repo/$APP/secrets.enc.yaml
+sops_rules() { printf 'creation_rules:\n  - path_regex: .*\\.yaml$\n    key_groups:\n    - age:\n      - %s\n' "$pub" >"$repo/.sops.yaml"; }
 fresh() { # a repo in which nothing is sealed yet
   rm -rf "$repo" "$tmp/origin.git"
   mkdir -p "$repo/scripts" "$repo/$APP" "$repo/secrets/hosts/scaleway"
@@ -37,7 +38,7 @@ fresh() { # a repo in which nothing is sealed yet
   cp "$ROOT/$APP"/*.yaml "$ROOT/$APP"/*.env "$repo/$APP/"
   rm -f "$sealed"
   git init -q --bare "$tmp/origin.git" 2>/dev/null; git -C "$repo" init -q -b main; git -C "$repo" remote add origin "$tmp/origin.git"
-  printf 'creation_rules:\n  - path_regex: .*\\.yaml$\n    key_groups:\n    - age:\n      - %s\n' "$pub" >"$repo/.sops.yaml"
+  sops_rules
   jq -n --arg p "$PASSWORD" '{chatbot_password: $p}' | encrypt secrets/hosts/scaleway/postgres.yaml
   jq -n --arg p "$PROJECT" '{project_id: $p}' | encrypt secrets/hosts/scaleway/scw.yaml
 }
@@ -115,6 +116,7 @@ for k in BASE_URL ADMIN_BASE_URL ADMIN_CORS_ALLOWED_ORIGINS; do
   [ "$(setting $k)" = "https://$host" ] || fail "$k is not the ingress's host"
 done
 [[ "$(setting EMAIL_FROM)" == *"@$(sed -n '/scaleway_tem_domain/,/^}/ s/^  name *= "\(.*\)"/\1/p' "$ROOT/k8s/terraform-scaleway/email.tf")" ]] || fail "EMAIL_FROM is not at the domain that may send"
+[ "$(setting RESEND_FROM_EMAIL)" = "$(setting EMAIL_FROM)" ] || fail "RESEND_FROM_EMAIL must stay as long as a rollback to an image that needs it is possible"
 # The dollar limits decide: a visitor's, which fits a reply (0.04), inside the chatbot's inside the whole,
 # each warning before its limit, and never so few tokens (0.10 dollars a million without prompt caching,
 # which the server does not use) that they stop it first. A value that is no number is an error here.
@@ -205,13 +207,18 @@ seal "$good" FAKE_TF_DOWN=1;                    kept 1 "no terraform state"
 seal "$good" FAKE_DB_PORT=5433;                 kept 1 "a database port that the network policy does not allow"
 seal "$good" FAKE_CA=nonsense;                  kept 1 "a CA that is not PEM"
 seal "$good" FAKE_EMAIL_READ=200;               sealed_ok "an email key that can also read"
-case "$OUT" in *"it can also read what was sent"*) ;; *) fail "a key that can read must be named" ;; esac
+case "$OUT" in *"but it can also read what was sent"*) ;; *) fail "a key that can read must be named" ;; esac
+seal "$good" FAKE_EMAIL_READ=000;               sealed_ok "an email key of which only the sending is known"
+case "$OUT" in *"is not known (Scaleway answered 000)"*) ;; *) fail "a check that was not made must be named" ;; esac
 # No email yet: only the exact placeholder passes without Scaleway, it says so, and a real key replaces it.
 none=00000000-0000-0000-0000-000000000000
 seal "${good/$EMAIL/$none}" FAKE_EMAIL=401; sealed_ok "the placeholder for no email"
 [ "$(env_of SCALEWAY_EMAIL_SECRET_KEY)" = "$none" ] || fail "the placeholder must be sealed as it is"
 case "$OUT" in *"WARNING: no email key"*) ;; *) fail "the placeholder must be warned about" ;; esac
 if grep -q api.scaleway.com "$tmp/sent"; then fail "the placeholder was sent to Scaleway"; fi
+seal "$CLAUDE"$'\n\n\n\n'; sealed_ok "the placeholder that is kept"
+case "$OUT" in *"WARNING: no email key"*) ;; *) fail "the placeholder must be warned about when it is kept, too" ;; esac
+if grep -q api.scaleway.com "$tmp/sent"; then fail "the placeholder that is kept was sent to Scaleway"; fi
 copy=$(cat "$sealed")
 seal "${good/$EMAIL/${none%0}1}" FAKE_EMAIL=401; kept 1 "a key that only looks like the placeholder"
 seal "$good"; sealed_ok "a real key after the placeholder"
@@ -227,12 +234,24 @@ done
 
 printf 'creation_rules:\n  - path_regex: nothing$\n    age: %s\n' "$pub" >"$repo/.sops.yaml"
 seal "$good"; kept 3 "a sops failure"
-printf 'creation_rules:\n  - path_regex: .*\\.yaml$\n    key_groups:\n    - age:\n      - %s\n' "$pub" >"$repo/.sops.yaml"
+sops_rules
 for key in CLAUDE_API_KEY SCALEWAY_EMAIL_SECRET_KEY ALERT_EMAIL_TO; do
   with_env "del(.$key)"; copy=$(cat "$sealed")
   seal $'\n\n\n\n'; kept 1 "an empty line although $key is not sealed"
   seal "$good"; sealed_ok "$key after it was missing"
 done
+for broken in 'del(.items[] | select(.metadata.name == "ghcr"))' '(.items[] | select(.metadata.name == "ghcr").stringData[".dockerconfigjson"]) = "nonsense"'; do
+  sops -d --output-type json "$sealed" | jq "$broken" | encrypt "$APP/secrets.enc.yaml"; copy=$(cat "$sealed")
+  seal $'\n\n\n\n'; kept 1 "an empty line although no GitHub token is sealed"
+  seal "$good"; sealed_ok "the GitHub token after it was missing"
+done
+copy=$(cat "$sealed")
+for scw in '{project_id: "my-project"}' '{other: "x"}'; do
+  jq -n "$scw" | encrypt secrets/hosts/scaleway/scw.yaml
+  seal "$good"; kept 1 "a Scaleway project that is not there or no UUID"
+  [ ! -s "$tmp/sent" ] || fail "without a project a key was still tried"
+done
+jq -n --arg p "$PROJECT" '{project_id: $p}' | encrypt secrets/hosts/scaleway/scw.yaml
 
 echo garbage >"$sealed"; copy=garbage
 seal "$good"; kept 1 "a sealed file that cannot be read"

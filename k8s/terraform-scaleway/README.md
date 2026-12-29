@@ -186,7 +186,8 @@ Make them at Cloudflare, **DNS only**: the TXT record `dkim`, and `dmarc` unless
 the SPF record that is there, before its `~all`: two SPF records on one name are as good as none. Scaleway looks again by
 itself, for up to two days. `terraform apply -refresh-only` shows the new `status`; `checked` means that it may send.
 
-Then make the email key, seal it (above), and after the server has rolled: `kubectl -n chatbot exec deployment/chatbot -- bun run alert:test`.
+Then make the email key and seal it (above), deploy an image with the chatbot's ADR-0093 (older ones send through Resend), and
+after the server has rolled: `kubectl -n chatbot exec deployment/chatbot -- bun run alert:test`.
 
 What was sent, and whether it arrived, is in Scaleway's console. It keeps every recipient and subject for as long as the domain is
 there, and deletes no single one.
@@ -262,8 +263,8 @@ ssh peterstorm@<ip> kubectl -n argocd get secret argocd-initial-admin-secret -o 
 Before this, Argo CD shows `chatbot` with a comparison error and deploys nothing of it.
 
 1. **Publish the image** and note its digest: `docs/runbooks/deploy.md` in `peterstorm/chatbot`, step 3.
-   Build it from that repo's `main` as of 2026-12-26 or later: the settings here need #144 to #147 (without
-   #146 the server ignores the limit per visitor).
+   Build it from a `main` with ADR-0093 (Scaleway sends the email): an older one stops without `RESEND_API_KEY`, which
+   the script above does not ask for.
 2. **Give the database user its rights.** `ALL` on a database does not include creating tables. Through the
    ssh tunnel, as `chatbot`: `SELECT has_schema_privilege('public', 'CREATE')`. If that is false, as
    `admin` on the `chatbot` database: `GRANT USAGE, CREATE ON SCHEMA public TO chatbot`. If `chatbot`
