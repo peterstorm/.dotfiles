@@ -288,8 +288,8 @@ Then the runbook's "Verify". A later release is a new digest, and its own checkl
 **Its knowledge follows the website.** `k8s/argocd-scaleway/chatbot/knowledge-dotslash.yaml` makes the entries that the
 chatbot `dotslash` has from `https://dotslash.dev/knowledge.json` equal to that file, at 17 minutes past every hour.
 Entries that a person wrote in the admin panel are never touched. **Nothing alerts on a failed run**: the chatbot goes on with
-what it has, the next hour tries again, and until one succeeds Argo CD shows the app as `Degraded`, although the server is fine and
-releases go on. To see how the last ones went, and to run it now, after the website changed:
+what it has, the next hour tries again. After a first success, Argo CD shows the app as `Degraded` from a failed run until the next good
+one, although the server is fine and releases go on. If no run ever succeeded it says `Healthy`, so look at the first one. To see how the last ones went, and to run it now, after the website changed:
 
 ```zsh
 kubectl -n chatbot get cronjob,jobs
@@ -316,7 +316,7 @@ What a failure looks like, each but the knowledge update tried in a local VM of 
 |---|---|
 | A migration | The old server keeps answering. The migrations before the failed one stay applied, and unless one of them extended the list of audit events (the runbook's "Rollback"), the old server can restart. Argo CD retries five times, each time with the newest commit |
 | A setting or key the server refuses, or a version that cannot start | The new pod restarts with the reason in its log, the old one keeps answering. The next commit replaces it |
-| The knowledge update (website down, a file it refuses) | Nothing changes, the chatbot goes on with the old texts. Argo CD shows `Degraded` until a run succeeds. The next hour tries again |
+| The knowledge update (website down, a file it refuses) | Nothing changes, the chatbot goes on with the old texts. Argo CD shows `Degraded` until the next good run, if there ever was one. The next hour tries again |
 | The node reboots | The site is back after about two and a half minutes. The server restarts a few times until Redis answers |
 
 After five failed retries Argo CD waits for the next commit; an empty one will do

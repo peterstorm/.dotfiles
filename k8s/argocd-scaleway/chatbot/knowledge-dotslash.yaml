@@ -2,7 +2,7 @@
 # (chatbot repo, ADR-0090). All of it or nothing, and entries that a person wrote in the admin panel stay as
 # they are. Another customer with such a file gets a file like this one, with its own name, chatbot and address.
 # Nothing alerts on a failed run: until one succeeds, the chatbot goes on with what it has. Argo CD shows the app as
-# Degraded meanwhile. That does not stop a release, because the job is in the last wave (kustomization.yaml).
+# Degraded meanwhile, once a first run has succeeded. That does not stop a release, because the job is in the last wave (kustomization.yaml).
 apiVersion: batch/v1
 kind: CronJob
 metadata:
