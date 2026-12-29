@@ -103,10 +103,10 @@ build >"$tmp/first.yaml" || fail "the manifests do not build"
 names() { grep -E '^  name: chatbot-(env|settings|database-ca)-' "$1" | awk '{print $2}' | sort; }
 [ "$(names "$tmp/first.yaml" | wc -l)" -eq 3 ] || fail "settings, keys and CA must have a hash in their names"
 for name in $(names "$tmp/first.yaml"); do
-  [ "$(grep -cE "name: $name\$|secretName: $name\$" "$tmp/first.yaml")" -ge 3 ] || fail "$name must be used by the server and the migrations"
+  [ "$(grep -cE "name: $name\$|secretName: $name\$" "$tmp/first.yaml")" -ge 3 ] || fail "$name must be used by the server and the jobs"
 done
-[ "$(grep -c 'image: ghcr.io/peterstorm/chatbot@sha256:' "$tmp/first.yaml")" -eq 2 ] || fail "the server and the migrations must name the image by digest"
-[ "$(grep 'image: ghcr.io/peterstorm/chatbot' "$tmp/first.yaml" | sort -u | wc -l)" -eq 1 ] || fail "the server and the migrations must run the same image"
+[ "$(grep -c 'image: ghcr.io/peterstorm/chatbot@sha256:' "$tmp/first.yaml")" -eq 3 ] || fail "the server and the jobs must name the image by digest"
+[ "$(grep -o 'image: ghcr.io/peterstorm/chatbot.*' "$tmp/first.yaml" | sort -u | wc -l)" -eq 1 ] || fail "the server and the jobs must run the same image"
 object() { # object KIND NAME-PREFIX: that object of the build, as JSON
   yq -o json -I0 . "$tmp/first.yaml" | jq -ce --arg k "$1" --arg n "$2" 'select(.kind == $k and (.metadata.name | startswith($n)))' || fail "no $1 $2"
 }
@@ -131,8 +131,8 @@ object ConfigMap chatbot-settings | jq -e '.data | with_entries(select(.key | te
 [ "$(setting TRUSTED_PROXY_COUNT)" = 1 ] || fail "TRUSTED_PROXY_COUNT must count the ingress and nothing else"
 # With the redirect on, no certificate is ever issued.
 object Ingress chatbot | jq -e '.metadata.annotations["ingress.cilium.io/force-https"] == "disabled"' >/dev/null || fail "Cilium must not force HTTPS"
-for kind in Deployment Job; do
-  mount=$(object $kind chatbot | jq -re '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "database-ca").mountPath')
+for kind in Deployment Job CronJob; do
+  mount=$(object $kind chatbot | jq -re '(.spec.jobTemplate // .).spec.template.spec.containers[0].volumeMounts[] | select(.name == "database-ca").mountPath')
   [ "$(setting NODE_EXTRA_CA_CERTS)" = "$mount/database-ca.crt" ] || fail "$kind: NODE_EXTRA_CA_CERTS is not where the CA is mounted"
 done
 object Deployment chatbot | jq -e '.spec.strategy.rollingUpdate == {maxSurge: 1, maxUnavailable: 0}
@@ -147,6 +147,12 @@ object Deployment chatbot | jq -e '.spec.template.spec | .containers[0].lifecycl
 # A Job cannot be changed, so each sync needs a new one.
 object Job chatbot-migrate | jq -e '.metadata.annotations | .["argocd.argoproj.io/hook"] == "Sync" and .["argocd.argoproj.io/hook-delete-policy"] == "BeforeHookCreation"' >/dev/null \
   || fail "the migrations must be a new Job in each sync"
+# The knowledge update: every hour, one at a time, for a chatbot, from a site that shows it (chatbot repo, ADR-0090).
+object CronJob chatbot-knowledge-dotslash | jq -e --arg sites "$(setting CORS_ALLOWED_ORIGINS)" '.spec | .jobTemplate.spec as $job | $job.template.spec.containers[0] as $c
+  | (.schedule | test("^[0-9]+ \\* \\* \\* \\*$")) and .concurrencyPolicy == "Forbid" and $job.backoffLimit == 0 and $job.activeDeadlineSeconds < 3600
+  and $c.args[:3] == ["bun", "scripts/sync-knowledge.ts", "--chatbot-id=dotslash"] and ($c.args | length) == 4
+  and ($c.args[3] | capture("^--from=(?<site>https://[^/]+)/").site | IN($sites | split(",")[]))
+  and [$c.env[].name] == ["DATABASE_URL", "NODE_EXTRA_CA_CERTS"] and ($c | has("envFrom") | not)' >/dev/null || fail "the hourly knowledge update"
 # Names that kustomize does not check: from the ingress to the pod, the issuer, the pull secret.
 yq -o json -I0 . "$tmp/first.yaml" | jq -se '(map({key: .kind, value: .}) | from_entries) as $o
   | ([.[] | select(.kind == "Secret").metadata.name]) as $secrets
@@ -155,13 +161,13 @@ yq -o json -I0 . "$tmp/first.yaml" | jq -se '(map({key: .kind, value: .}) | from
   and ($o.Service.spec.selector | to_entries | all(.value == $pod.metadata.labels[.key]))
   and any($pod.spec.containers[0].ports[]; .name == $o.Service.spec.ports[0].targetPort)
   and $o.Ingress.metadata.annotations["cert-manager.io/issuer"] == $o.Issuer.metadata.name
-  and ([$pod, $o.Job.spec.template] | all(.spec.imagePullSecrets[0].name | IN($secrets[])))' >/dev/null || fail "a name in the manifests points at nothing"
+  and ([$pod, $o.Job.spec.template, $o.CronJob.spec.jobTemplate.spec.template] | all(.spec.imagePullSecrets[0].name | IN($secrets[])))' >/dev/null || fail "a name in the manifests points at nothing"
 # The node must be able to decrypt the file: the repository's own rule for this path.
 yq -o json . "$ROOT/.sops.yaml" | jq -e --arg f "$APP/secrets.enc.yaml" --arg node "$(sed -n 's/^ *- &scaleway \(age1[0-9a-z]*\).*/\1/p' "$ROOT/.sops.yaml")" \
   'first(.creation_rules[] | select(.path_regex as $r | $f | test($r))) | [.. | strings] | index($node) and ($node | length > 0)' >/dev/null || fail ".sops.yaml does not seal $APP to the node"
 # Settings, secrets and network policies, then the migrations, then the rest; nothing may come later (kustomization.yaml).
 waves=$(yq -o json -I0 . "$tmp/first.yaml" | jq -r '"\(.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0") \(.kind)"' | sort -u)
-[ "$waves" = "$(printf '%s\n' '-1 Job' '-2 ConfigMap' '-2 NetworkPolicy' '-2 Secret' '0 Deployment' '0 Ingress' '0 Issuer' '0 Service' | sort)" ] || fail "the order of a sync:"$'\n'"$waves"
+[ "$waves" = "$(printf '%s\n' '-1 Job' '-2 ConfigMap' '-2 NetworkPolicy' '-2 Secret' '0 CronJob' '0 Deployment' '0 Ingress' '0 Issuer' '0 Service' | sort)" ] || fail "the order of a sync:"$'\n'"$waves"
 # The old server needs its settings until the new one is up.
 yq -o json -I0 . "$tmp/first.yaml" | jq -se '[.[] | select(.metadata.name | test("^chatbot-(env|settings|database-ca)-"))
   | .metadata.annotations["argocd.argoproj.io/sync-options"] == "Prune=false"] | length == 3 and all' >/dev/null || fail "hashed settings and secrets must not be pruned"

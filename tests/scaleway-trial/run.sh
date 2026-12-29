@@ -160,6 +160,7 @@ egress() {
   wait_for 300 "a pod in another namespace reaches ${#elsewhere[@]} of ${#all[@]}, as it should" expect "a pod in another namespace" default app=chatbot "${elsewhere[@]}"
   expect "the server" chatbot app=chatbot "${server[@]}"
   expect "the migrations" chatbot app=chatbot-migrate "$DATABASE:5432"
+  expect "the knowledge update" chatbot app=chatbot-knowledge "$DATABASE:5432" api.anthropic.com:443 198.51.99.9:443
   expect "any other pod of the namespace" chatbot app=other
 }
 

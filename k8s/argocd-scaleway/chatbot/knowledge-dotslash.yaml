@@ -1,0 +1,69 @@
+# Every hour: what the chatbot `dotslash` knows from dotslash.dev becomes equal to the file the website serves
+# (chatbot repo, ADR-0090). All of it or nothing, and entries that a person wrote in the admin panel stay as
+# they are. Another customer with such a file gets a file like this one, with its own name, chatbot and address.
+# Nothing alerts on a failed run: until one succeeds, the chatbot goes on with what it has. Argo CD shows the app as
+# Degraded meanwhile. That does not stop a release, because the job is in the last wave (kustomization.yaml).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: chatbot-knowledge-dotslash
+spec:
+  schedule: "17 * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      # No retries: the next hour tries again.
+      backoffLimit: 0
+      # It takes seconds. With Forbid, one that hangs would keep every later one from starting.
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app: chatbot-knowledge
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          imagePullSecrets:
+            - name: ghcr
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: knowledge
+              image: ghcr.io/peterstorm/chatbot
+              args: ["bun", "scripts/sync-knowledge.ts", "--chatbot-id=dotslash", "--from=https://dotslash.dev/knowledge.json"]
+              # The database address and nothing else, as for the migrations.
+              env:
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: chatbot-env
+                      key: DATABASE_URL
+                - name: NODE_EXTRA_CA_CERTS
+                  valueFrom:
+                    configMapKeyRef:
+                      name: chatbot-settings
+                      key: NODE_EXTRA_CA_CERTS
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: database-ca
+                  mountPath: /etc/chatbot
+                  readOnly: true
+          volumes:
+            - name: database-ca
+              secret:
+                secretName: chatbot-database-ca
