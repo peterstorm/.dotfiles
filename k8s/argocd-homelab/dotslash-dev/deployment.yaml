@@ -16,6 +16,14 @@ spec:
       labels:
         app: dotslash-dev
     spec:
+      # The site asks nothing of Kubernetes, and needs no more than a plain user has.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001 # nextjs, from the image
+        runAsGroup: 65533 # the group the files on the volume have
+        seccompProfile:
+          type: RuntimeDefault
       imagePullSecrets:
         - name: ghcr-pull-secret
       containers:
@@ -23,6 +31,16 @@ spec:
           image: ghcr.io/peterstorm/dotslash-dev:sha-baddd2e
           ports:
             - containerPort: 3000
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
           env:
             - name: HOSTNAME
               value: "0.0.0.0"

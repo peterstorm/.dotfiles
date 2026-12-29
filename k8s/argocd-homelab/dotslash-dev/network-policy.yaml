@@ -1,0 +1,12 @@
+# The site answers visitors and calls nobody: the visitor's browser is what talks to the chatbot.
+# Empty egress means it can reach neither the internet nor the rest of the network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dotslash-dev
+spec:
+  podSelector:
+    matchLabels:
+      app: dotslash-dev
+  policyTypes: [Egress]
+  egress: []
