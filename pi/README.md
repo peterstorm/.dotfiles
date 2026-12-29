@@ -569,7 +569,10 @@ a real behavioural difference from the stock `qwen3.8-27b` entry.
 
 `model-routing.json` is the explicit policy boundary between parent-session models and
 nested Pi workloads. Provider names, endpoint URLs, and model prices are never used to
-guess whether a model is local.
+guess whether a model is local. It is read from the agent folder Pi uses (`PI_CODING_AGENT_DIR`), or
+else from `~/.pi/agent`, as Loom does. Where neither has one, each agent runs on the model its
+definition declares and `/backends` still chooses. A policy that is there and cannot be used is an
+error, and so is a link to one that is gone.
 
 **Children run on whatever local model is served right now.** The policy classifies
 `desktop-vllm/*` (and `llama.cpp/*`) as local; desktop-vllm parents route to a *served* target
@@ -623,8 +626,9 @@ available one takes the launch. A backend is passed over when:
 **While a subagent runs.** When the backend itself fails (usage limit, refused login, no
 connection), the task starts again on the next one. That happens only if the subagent has used
 nothing but `read`, `grep`, `find` and `ls`; after any other tool the failure is returned as it is,
-because the task may have changed something. A bad answer, or an error that is not known to be an
-outage, never moves a task. A Loom task with an emission descriptor also runs once, on the route Loom
+because the task may have changed something. When only one model of `claude` or `agy` failed, its other
+models in the list are tried; when the program itself did, all of them are passed over. A bad answer, or
+an error that is not known to be an outage, never moves a task. A Loom task with an emission descriptor also runs once, on the route Loom
 admitted, and so does one with Loom's one-time write grant: a second child could edit nothing. That holds
 for `maxAttempts` of a pooled call too. Loom then issues the task again, and that launch takes the next
 backend. Only a child that Pi refused to start for want of a login leaves the grant whole, and then the

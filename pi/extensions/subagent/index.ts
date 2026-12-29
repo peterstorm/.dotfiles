@@ -23,6 +23,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import {
 	type ExtensionAPI,
 	type ExtensionContext,
+	getAgentDir,
 	getMarkdownTheme,
 	type ThemeColor,
 	withFileMutationQueue,
@@ -31,7 +32,7 @@ import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.js";
 import { callOutageBook, fileOutageBook, observeBackends, type OutageBook } from "../model-routing/backends.js";
-import { defaultAgentDir, loadModelRoutingPolicy, type LoadedModelRoutingPolicy } from "../model-routing/config.js";
+import { loadModelRoutingPolicy, type LoadedModelRoutingPolicy } from "../model-routing/config.js";
 import { type CliBackend, cliRefusalsBy, isCliBackend, type ModelRoutingPolicy, outageKey, type Result } from "../model-routing/policy.js";
 import { askedOnce, servedModelSourceFromRegistry, type ServedModelSource } from "../model-routing/served.js";
 import {
@@ -1211,8 +1212,7 @@ async function runOnFirstAvailable(
 		const failure = resultFailed(result) && !signal?.aborted ? backendFailure(result, outage) : undefined;
 		const isSpent = isGoodForOneChild(task) && !neverBegan(result);
 		if (singleUse || isSpent || failure === undefined || !mayRunAgain(result)) return result;
-		// A backend that names no outage could not do this task on this model; on another it may.
-		failed = { ...failed, [outageKey(model, outage?.scope ?? "model")]: failure };
+		failed = { ...failed, [outageKey(model, failure.scope)]: failure.reason };
 		snapshot = withOutages(snapshot, outages.current(), failed);
 		const next = resolveSubagentRoute(snapshot, agent);
 		if (!next.ok) {
@@ -1617,7 +1617,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	const sharedOutages = (): OutageBook => fileOutageBook(defaultAgentDir());
+	const sharedOutages = (): OutageBook => fileOutageBook(getAgentDir());
 	const stopHearing = onChildEnd(pi.events, ({ model, end }) => {
 		const outage = backendOutage(end, Date.now());
 		if (outage === undefined) return;
@@ -1645,7 +1645,7 @@ export default function (pi: ExtensionAPI) {
 			parentBinding(ctx.model, ctx.thinkingLevel),
 			served,
 			{ session, asked },
-			(providers) => observeBackends(providers, ctx.modelRegistry, defaultAgentDir(), sharedOutages(), session, (backend) => cliWorkers?.signedIn(backend) === true),
+			(providers) => observeBackends(providers, ctx.modelRegistry, getAgentDir(), sharedOutages(), session, (backend) => cliWorkers?.signedIn(backend) === true),
 		);
 		// With Loom loaded they can do some subagents' work; `runSingleAgent` asks again for each task.
 		return cliWorkers === undefined ? snapshot : Object.freeze({ ...snapshot, cliRefusals: cliRefusalsBy(() => null) });
@@ -1682,7 +1682,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const vocabularyFor = (policy: ModelRoutingPolicy, ctx: ExtensionContext): BackendsVocabulary => {
-		const presets = readPresets(defaultAgentDir());
+		const presets = readPresets(getAgentDir());
 		return {
 			policy,
 			// With those a loaded preset has a row for, so that such a row can be undone.
@@ -1704,12 +1704,12 @@ export default function (pi: ExtensionAPI) {
 	const change = (request: BackendsRequest): Result<undefined, string> => {
 		if (request.kind === "status") return { ok: true, value: undefined };
 		if (isPresetRequest(request)) {
-			const presets = readPresets(defaultAgentDir());
+			const presets = readPresets(getAgentDir());
 			if (!presets.ok) return presets;
 			// Another session may have deleted it since it was offered.
 			if (request.kind !== "save" && !Object.hasOwn(presets.value, request.preset)) return { ok: false, error: noSuchPreset(request.preset, Object.keys(presets.value)) };
 			if (request.kind === "load") storeChoice(presets.value[request.preset]);
-			else writePresets(defaultAgentDir(), withPreset(presets.value, request.preset, request.kind === "save" ? sessionBackends() : null));
+			else writePresets(getAgentDir(), withPreset(presets.value, request.preset, request.kind === "save" ? sessionBackends() : null));
 			return { ok: true, value: undefined };
 		}
 		if (request.kind === "reset" && request.row === null) sharedOutages().clear();
@@ -1767,7 +1767,7 @@ export default function (pi: ExtensionAPI) {
 		const given = givenChoice(), made = lastChoice(ctx);
 		const isNew = !ctx.sessionManager.getEntries().some(({ type }) => type === "message");
 		const live = reason === "reload" || reason === "fork" ? process.env[SESSION_BACKENDS_VARIABLE] : undefined;
-		const presets = readPresets(defaultAgentDir());
+		const presets = readPresets(getAgentDir());
 		if (!presets.ok && isNew && (live ?? given ?? made) === undefined) {
 			tell(ctx, `${presets.error}\nSo this session starts without the preset '${DEFAULT_PRESET}', if there was one.`, "warning");
 		}

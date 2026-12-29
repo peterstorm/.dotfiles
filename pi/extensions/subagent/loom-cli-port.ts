@@ -43,8 +43,8 @@ export type CliWorkerResult = Readonly<{
 	stderr: string;
 	/** Why the backend, or this model of it, takes no more work now, however this run ended; null when it does. */
 	outage: ReportedOutage | null;
-	/** Whether the backend ended this run, and not the task or an abort, so that the task may go to the next one. */
-	backendFailed: boolean;
+	/** What of the backend ended this run, and not the task or an abort: the task may then go to its next model, or only past all of them. An older Loom says `true` for either. */
+	backendFailed: OutageScope | boolean;
 }>;
 
 export type CliWorkerPort = Readonly<{
