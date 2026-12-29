@@ -5,6 +5,7 @@
 # says a visitor has, so nothing else in the cluster may ask it anything. The tunnel uses the node's own network
 # (hostNetwork), and Kubernetes always lets the node of a pod reach it, whatever a policy says. The rule below
 # is for when the tunnel gets an address of its own: without it, that would take the site down.
+# tests/dotslash-dev-ingress-contract.sh holds it to the labels of the tunnel.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
