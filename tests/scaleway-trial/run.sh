@@ -73,8 +73,10 @@ prepare() {
   mkdir -p "$work/secrets/hosts/scaleway"
   (cd "$work" && printf '{"chatbot_password": "p@ss/w:rd#1"}' | sops --encrypt --input-type json --output-type yaml \
     --filename-override secrets/hosts/scaleway/postgres.yaml /dev/stdin >secrets/hosts/scaleway/postgres.yaml)
+  (cd "$work" && printf '{"project_id": "7f3a1c52-0000-4000-8000-000000000001"}' | sops --encrypt --input-type json --output-type yaml \
+    --filename-override secrets/hosts/scaleway/scw.yaml /dev/stdin >secrets/hosts/scaleway/scw.yaml)
   ln -s "$ROOT/tests/fixtures/fake-chatbot-tools.sh" "$TRIAL/bin/curl"
-  printf 'sk-ant-fixture-claude-0001\nre_fixture_resend_0001\nghp_fixtureGithub0001\noperator@example.test\n' \
+  printf 'sk-ant-fixture-claude-0001\n9b2d4e60-0000-4000-8000-000000000002\nghp_fixtureGithub0001\noperator@example.test\n' \
     | CURL="$TRIAL/bin/curl" TERRAFORM="$ROOT/tests/fixtures/fake-scaleway-terraform.sh" FAKE_CA="$(cat "$TRIAL/tls/ca.crt")" \
       FAKE_ARGV=/dev/null FAKE_SENT=/dev/null sh "$work/scripts/seal-scaleway-chatbot.sh"
   # Two things cannot be the real ones: where the certificate comes from, and an image that is in no registry.

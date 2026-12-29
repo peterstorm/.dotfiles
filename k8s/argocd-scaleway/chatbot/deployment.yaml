@@ -79,7 +79,14 @@ spec:
             - name: database-ca
               mountPath: /etc/chatbot
               readOnly: true
+            - name: tmp
+              mountPath: /tmp
       volumes:
+        # Which alerts were mailed, as empty files: it outlives the container, so a server that cannot start does not
+        # mail the same alert at every restart.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
         - name: database-ca
           secret:
             secretName: chatbot-database-ca

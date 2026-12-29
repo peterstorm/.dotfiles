@@ -56,7 +56,7 @@ spec:
         - protocol: TCP
           port: 5432
 ---
-# The server alone: Redis, and the public web for Claude, Resend, a customer's calendar or Azure endpoint,
+# The server alone: Redis, and the public web for Claude, Scaleway's email API, a customer's calendar or Azure endpoint,
 # and pages imported as knowledge. An address there on a port other than 80 and 443 does not work.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

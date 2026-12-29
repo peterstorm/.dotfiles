@@ -13,6 +13,7 @@ excluding VAT at 2026-12 list prices (instance €31.27, database €12.38, IPv4
 | Apps: the chatbot (server, migrations, ingress) and Redis (AOF, `noeviction`, chatbot namespace only) | the cluster | `k8s/argocd-scaleway/*` |
 | Managed PostgreSQL 16 (DB-DEV-S, encrypted, daily snapshots kept 14 days in the same region) | `nl-ams`, private network only | `database.tf` |
 | Off-region copy: a nightly `pg_dump`, encrypted to the operators, kept 14 to 28 days | `fr-par` bucket | `backup.tf`, `machines/scaleway/backup.nix`, `backup.json` |
+| Email: the domain that may send (Transactional Email; 300 a month are free) | `fr-par` | `email.tf` |
 | Private network `172.16.32.0/24`, node at `172.16.32.10` (reserved); flexible IP; security group (22, 80, 443, ICMP) | `nl-ams` | `network.tf`, `machines/scaleway/network.json` |
 
 The database has no public endpoint. The chatbot reaches it over the private network at
@@ -150,25 +151,46 @@ and CA, the token that pulls the image, and four secrets the script generates it
 `terraform apply` and after the image is published, because it tries each key first:
 
 - **Claude API key**;
-- **Resend API key** with sending access only. Before there is one, `re_no_email_yet_placeholder`: the server
+- **Scaleway email key**: the secret key of a third IAM application, with one policy,
+  **TransactionalEmailEmailApiCreate** on the chatbot's project. The server holds it, so it can send and not read what
+  was sent. The script stores the project's ID beside it. Before there is one, `00000000-0000-0000-0000-000000000000`: the server
   starts, but every email fails, alerts and the confirmations of privacy requests included. Not for real visitors;
 - **GitHub token**, a classic one with `read:packages` and nothing else (ghcr.io takes no other kind);
 - **email address for alerts**: who hears that something is wrong on the server. Sealed too, because this
   repository is public.
 
 ```zsh
-read -rs 'C?Claude API key: ' && echo && read -rs 'R?Resend API key: ' && echo \
+read -rs 'C?Claude API key: ' && echo && read -rs 'E?Scaleway email key (its secret key): ' && echo \
   && read -rs 'G?GitHub token (classic, read:packages only): ' && echo \
   && read -r 'A?Email address for alerts: ' \
-  && printf '%s\n%s\n%s\n%s\n' "$C" "$R" "$G" "$A" | scripts/seal-scaleway-chatbot.sh
-unset C R G A
+  && printf '%s\n%s\n%s\n%s\n' "$C" "$E" "$G" "$A" | scripts/seal-scaleway-chatbot.sh
+unset C E G A
 ```
 
-Run it again to change a key; the server rolls when the file is on `main` (a new GitHub token rolls
+Run it again to change a key, and press Enter for those that stay; the server rolls when the file is on `main` (a new GitHub token rolls
 nothing). It keeps the four generated secrets. It refuses when it cannot read them, and when git knows the
 file but the checkout lacks it: a new `APP_ENCRYPTION_KEY` would make the customers'
 stored API keys unreadable. The database dumps do not contain them either, so **this file in git is their
 only copy**. Pinned by `tests/seal-scaleway-chatbot-contract.sh`, which also builds the manifests.
+
+### Email
+
+Scaleway sends the chatbot's email from Paris (chatbot ADR-0093). `terraform apply` adds the domain, which is only
+allowed to send once its DNS records are there:
+
+```zsh
+terraform -chdir=k8s/terraform-scaleway output email_domain
+```
+
+Make them at Cloudflare, **DNS only**: the TXT record `dkim`, and `dmarc` unless the domain has one. For `spf`, add the include to
+the SPF record that is there, before its `~all`: two SPF records on one name are as good as none. Scaleway looks again by
+itself, for up to two days. `terraform apply -refresh-only` shows the new `status`; `checked` means that it may send.
+
+Then make the email key and seal it (above), deploy an image with the chatbot's ADR-0093 (older ones send through Resend), and
+after the server has rolled: `kubectl -n chatbot exec deployment/chatbot -- bun run alert:test`.
+
+What was sent, and whether it arrived, is in Scaleway's console. It keeps every recipient and subject for as long as the domain is
+there, and deletes no single one.
 
 ## Bring it up
 
@@ -241,8 +263,8 @@ ssh peterstorm@<ip> kubectl -n argocd get secret argocd-initial-admin-secret -o 
 Before this, Argo CD shows `chatbot` with a comparison error and deploys nothing of it.
 
 1. **Publish the image** and note its digest: `docs/runbooks/deploy.md` in `peterstorm/chatbot`, step 3.
-   Build it from that repo's `main` as of 2026-12-26 or later: the settings here need #144 to #147 (without
-   #146 the server ignores the limit per visitor).
+   Build it from a `main` with ADR-0093 (Scaleway sends the email): an older one stops without `RESEND_API_KEY`, which
+   the script above does not ask for.
 2. **Give the database user its rights.** `ALL` on a database does not include creating tables. Through the
    ssh tunnel, as `chatbot`: `SELECT has_schema_privilege('public', 'CREATE')`. If that is false, as
    `admin` on the `chatbot` database: `GRANT USAGE, CREATE ON SCHEMA public TO chatbot`. If `chatbot`
