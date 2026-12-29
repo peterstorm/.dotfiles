@@ -1,5 +1,10 @@
 # The site answers visitors and calls nobody: the visitor's browser is what talks to the chatbot.
 # Empty egress means it can reach neither the internet nor the rest of the network.
+#
+# Visitors come through the Cloudflare tunnel and nowhere else. The site believes the address that Cloudflare
+# says a visitor has, so nothing else in the cluster may ask it anything. The tunnel uses the node's own network
+# (hostNetwork), and Kubernetes always lets the node of a pod reach it, whatever a policy says. The rule below
+# is for when the tunnel gets an address of its own: without it, that would take the site down.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -8,5 +13,16 @@ spec:
   podSelector:
     matchLabels:
       app: dotslash-dev
-  policyTypes: [Egress]
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cloudflared
+          podSelector:
+            matchLabels:
+              app: cloudflared
+      ports:
+        - port: 3000
+          protocol: TCP
   egress: []
