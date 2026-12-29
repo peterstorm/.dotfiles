@@ -287,18 +287,25 @@ Then the runbook's "Verify". A later release is a new digest, and its own checkl
 
 **Its knowledge follows the website.** `k8s/argocd-scaleway/chatbot/knowledge-dotslash.yaml` makes the entries that the
 chatbot `dotslash` has from `https://dotslash.dev/knowledge.json` equal to that file, at 17 minutes past every hour.
-Entries that a person wrote in the admin panel are never touched. **Nothing alerts on a failed run**: the chatbot goes on with
-what it has, the next hour tries again. After a first success, Argo CD shows the app as `Degraded` from a failed run until the next good
-one, although the server is fine and releases go on. If no run ever succeeded it says `Healthy`, so look at the first one. To see how the last ones went, and to run it now, after the website changed:
+Entries that a person wrote in the admin panel are never touched. **Nothing alerts on a failed run**: the next hour tries
+again. After a first success, Argo CD shows the app as `Degraded` from a failed run until the next good one, although the
+server is fine and releases go on. If no run ever succeeded it says `Healthy`, so look at the first one. To see how the
+last ones went, and to run it now, after the website changed:
 
 ```zsh
 kubectl -n chatbot get cronjob,jobs
 kubectl -n chatbot create job --from=cronjob/chatbot-knowledge-dotslash knowledge-now
-kubectl -n chatbot logs -f job/knowledge-now; kubectl -n chatbot delete job knowledge-now
+kubectl -n chatbot wait --for=jsonpath='{.status.conditions}' --timeout=6m job/knowledge-now
+kubectl -n chatbot logs job/knowledge-now
 ```
 
-What its messages mean, and what to do before the file moves, is in the chatbot's `docs/runbooks/onboard-tenant.md`. Another
-customer with such a file gets a manifest of its own beside this one; the network rules are there already.
+The third line waits until the run has succeeded or failed. After reading the log:
+`kubectl -n chatbot delete job knowledge-now`.
+
+What its messages mean, and what to do before the file moves, is in the chatbot's `docs/runbooks/onboard-tenant.md`.
+Another customer with such a file gets a manifest like this one, named `chatbot-knowledge-<their chatbot>`, with their
+chatbot and address in it, and listed under `resources` in `kustomization.yaml`: one that is not listed is never
+deployed. The network rules are there already, and the two contract tests check every such job.
 
 **What it may connect to** is in `k8s/argocd-scaleway/chatbot/networkpolicy.yaml`: for the server the database, Redis,
 and the public internet on ports 80 and 443. A customer's calendar or Azure endpoint on another port does not work, and
@@ -316,7 +323,8 @@ What a failure looks like, each but the knowledge update tried in a local VM of 
 |---|---|
 | A migration | The old server keeps answering. The migrations before the failed one stay applied, and unless one of them extended the list of audit events (the runbook's "Rollback"), the old server can restart. Argo CD retries five times, each time with the newest commit |
 | A setting or key the server refuses, or a version that cannot start | The new pod restarts with the reason in its log, the old one keeps answering. The next commit replaces it |
-| The knowledge update (website down, a file it refuses) | Nothing changes, the chatbot goes on with the old texts. Argo CD shows `Degraded` until the next good run, if there ever was one. The next hour tries again |
+| The knowledge update: website down, or a file it refuses | Nothing changes, the chatbot goes on with the old texts. How it shows is under "Its knowledge follows the website" above |
+| The knowledge update: an entry of the website has the title of another entry | Everything else is saved. The log names the entry as `NOT SAVED`, and every run fails until one of the two gets another title |
 | The node reboots | The site is back after about two and a half minutes. The server restarts a few times until Redis answers |
 
 After five failed retries Argo CD waits for the next commit; an empty one will do
