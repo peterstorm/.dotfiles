@@ -29,7 +29,7 @@ spec:
       containers:
         - name: dotslash-dev
           # Once a new version is live, tell the chatbot: k8s/terraform-scaleway/README.md, "After a deploy of the website".
-          image: ghcr.io/peterstorm/dotslash-dev:sha-8263b81
+          image: ghcr.io/peterstorm/dotslash-dev:sha-7abfc71
           ports:
             - containerPort: 3000
           securityContext:
