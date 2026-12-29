@@ -275,6 +275,17 @@ describe("a subagent on a firstAvailable route", () => {
 		expect(Object.keys(JSON.parse(readFileSync(outageFile(), "utf8")).outages)).toEqual(["openai-codex"]);
 	});
 
+	it("works with a policy without rules: each agent has its own model, and /backends still chooses", async () => {
+		writeFileSync(join(root, "model-routing.json"), JSON.stringify({ schemaVersion: 1, defaultClass: "any", modelClasses: {}, targets: {}, rules: [] }));
+		writeFileSync(join(root, ".pi", "agents", "own.md"), "---\nname: own\ndescription: has a model\nwork: plan\nmodel: xai/grok\n---\nDo it.\n");
+		const pi = host();
+		await pi.start();
+		expect(answer(await pi.one({}, "own"))).toContain("answered by xai/grok");
+		expect(await pi.backends("only parent")).toStartWith("Subagents use parent.");
+		await pi.one({}, "own");
+		expect(launched()).toEqual(["xai/grok", PARENT]);
+	});
+
 	it("shows the user why a task failed, in every kind of call and view", async () => {
 		const pi = host();
 		const crash = { [LOCAL]: { stderr: `${"noise\n".repeat(30)}Error: no such extension\n` } };
@@ -452,21 +463,27 @@ describe("a CLI backend on a firstAvailable route", () => {
 			argon: { model: "agy/gemini-argon", thinkingLevel: "high" },
 		}, ["helium", "argon"]);
 		const { port, requests } = loom();
-		const spent = { ...FAILED, backendFailed: true, outage: { reason: "usage limit reached", until: Date.now() + 3_600_000, scope: "model" as const } };
+		const spent = { ...FAILED, backendFailed: "model" as const, outage: { reason: "usage limit reached", until: Date.now() + 3_600_000, scope: "model" as const } };
 		const pi = host({ ...port, run: async (request) => ({ ...(await port.run(request)), ...(request.model === "gemini-helium" ? spent : {}) }) });
 		for (const _call of [1, 2]) expect((await pi.run({ agent: "reader", task: "look" })).isError).toBeUndefined();
 		expect(requests.map(({ model }) => model)).toEqual(["gemini-helium", "gemini-argon", "gemini-argon"]);
 		expect(JSON.parse(readFileSync(outageFile(), "utf8")).outages).toEqual({ "agy/gemini-helium": { reason: "usage limit reached", until: spent.outage.until } });
 	});
 
-	it("tries another model of a program that could not do the task, and records nothing", async () => {
+	it.each([
+		["tries another model of a program that could not do the task with one", "model", ["gemini-helium", "gemini-argon", "claude-opus-5-6"]],
+		["does the same with an older Loom, which does not say what failed", true, ["gemini-helium", "gemini-argon", "claude-opus-5-6"]],
+		["tries no other model of a program that could not do the task at all", "backend", ["gemini-helium", "claude-opus-5-6"]],
+	] as const)("%s, and records nothing", async (_what, backendFailed, tried) => {
 		writePolicy({
 			helium: { model: "agy/gemini-helium", thinkingLevel: "high" },
 			argon: { model: "agy/gemini-argon", thinkingLevel: "high" },
-		}, ["helium", "argon"]);
-		const { port, requests } = loom({ agy: { ...FAILED, backendFailed: true } });
-		await host(port).run({ agent: "reader", task: "look" });
-		expect(requests.map(({ model }) => model)).toEqual(["gemini-helium", "gemini-argon"]);
+			claude: { model: "claude/claude-opus-5-6", thinkingLevel: "high" },
+		}, ["helium", "argon", "claude"]);
+		const { port, requests } = loom({ agy: { ...FAILED, errorMessage: "agy needs node", backendFailed } });
+		const result = await host(port).one({}, "reader");
+		expect(requests.map(({ model }) => model)).toEqual([...tried]);
+		expect(result.routing?.backend).toEqual({ entry: "claude", skipped: ["helium", "argon"].map((entry) => ({ entry, reason: "agy needs node" })) });
 		expect(existsSync(outageFile())).toBe(false);
 	});
 
@@ -557,7 +574,7 @@ describe("a CLI backend on a firstAvailable route", () => {
 	});
 
 	it("goes on to the next one, and keeps later calls off the one that failed", async () => {
-		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: "backend" } });
 		const pi = host(port);
 		const result = await pi.one({}, "reader");
 		expect(answer(result)).toContain("answered by agy");
@@ -587,7 +604,7 @@ describe("a CLI backend on a firstAvailable route", () => {
 	});
 
 	it("goes on when a backend cannot do this one task, and tries it again for the next", async () => {
-		const { port, requests } = loom({ agy: { ...FAILED, errorMessage: "agy needs a Git repository", backendFailed: true } });
+		const { port, requests } = loom({ agy: { ...FAILED, errorMessage: "agy needs a Git repository", backendFailed: "backend" } });
 		const pi = host(port);
 		await pi.backends("use gemini");
 		const result = await pi.one({}, "reader");
@@ -612,7 +629,7 @@ describe("a CLI backend on a firstAvailable route", () => {
 	});
 
 	it("does each task of a parallel call and each step of a chain once", async () => {
-		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: "backend" } });
 		const pi = host(port);
 		const parallel = await pi.run({ tasks: [{ agent: "reader", task: "one" }, { agent: "reader", task: "two" }] });
 		expect(parallel.details.results.map(answer)).toEqual([expect.stringContaining("answered by agy"), expect.stringContaining("answered by agy")]);
@@ -623,7 +640,7 @@ describe("a CLI backend on a firstAvailable route", () => {
 	});
 
 	it("does each pooled task once, and goes on to the next backend there too", async () => {
-		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: true } });
+		const { port, requests } = loom({ claude: { ...FAILED, outage: NO_LOGIN, backendFailed: "backend" } });
 		const pi = host(port);
 		const result = await pi.run({ pool: true, tasks: [{ agent: "reader", task: "one" }, { agent: "reader", task: "two" }] });
 		expect(result.details.results.map(answer)).toEqual([expect.stringContaining("answered by agy"), expect.stringContaining("answered by agy")]);

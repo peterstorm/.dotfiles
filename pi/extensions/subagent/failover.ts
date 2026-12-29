@@ -4,8 +4,8 @@
  */
 import { isContextOverflow, isRetryableAssistantError, type Message } from "@earendil-works/pi-ai";
 import { classifyOutage } from "../model-routing/backends.js";
-import { outageReason, type BackendOutage, type MetOutage } from "../model-routing/policy.js";
-import type { ReportedOutage } from "./loom-cli-port.js";
+import { outageReason, type BackendOutage, type MetOutage, type OutageScope } from "../model-routing/policy.js";
+import type { CliWorkerResult, ReportedOutage } from "./loom-cli-port.js";
 
 export type AttemptEnd = Readonly<{
 	exitCode: number;
@@ -16,8 +16,11 @@ export type AttemptEnd = Readonly<{
 	protocolErrors?: readonly string[];
 	/** What a CLI worker reports about its backend, which decides instead of the error's text. A Pi child reports neither. */
 	outage?: ReportedOutage | null;
-	backendFailed?: boolean;
+	backendFailed?: CliWorkerResult["backendFailed"];
 }>;
+
+/** Why a task goes on without what failed it: the whole backend, or the one model that ran. */
+export type BackendFailure = Readonly<{ scope: OutageScope; reason: string }>;
 
 /** How Pi reports a login it lacks or cannot refresh: on stderr, before the child sends any message. */
 const NO_LOGIN = /^(?:Error: )?(?:No API key (?:found )?for|Authentication failed for|OAuth refresh failed for) .*$/mu;
@@ -49,13 +52,16 @@ export function backendOutage(end: AttemptEnd, now: number): MetOutage | undefin
 }
 
 /**
- * Why the backend, and not the task or the user, is what ended a failed attempt; undefined when it is not.
+ * What of the backend, and not the task or the user, ended a failed attempt; undefined when nothing did.
  * A CLI backend can fail without an outage: it cannot do this task where it runs, but the next task may fit.
  */
-export function backendFailure(end: AttemptEnd, outage: BackendOutage | undefined): string | undefined {
+export function backendFailure(end: AttemptEnd, outage: MetOutage | undefined): BackendFailure | undefined {
 	if (end.stopReason === "aborted" || end.backendFailed === false) return undefined;
-	if (outage !== undefined) return outageReason(outage);
-	return end.backendFailed ? (end.errorMessage ?? "it could not run this task") : undefined;
+	if (outage !== undefined) return Object.freeze({ scope: outage.scope, reason: outageReason(outage) });
+	if (end.backendFailed === undefined) return undefined;
+	// An older Loom does not say what failed; another model then costs at most one start.
+	const scope = end.backendFailed === true ? "model" : end.backendFailed;
+	return Object.freeze({ scope, reason: end.errorMessage ?? "it could not run this task" });
 }
 
 /** Loom's one-time permission to write, spelled as Loom reads it: a task may well quote the marker's name. */
