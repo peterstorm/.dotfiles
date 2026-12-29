@@ -7,9 +7,9 @@ in `runbooks/` are the source of truth for rationale; the contract tests in
 launchers, runbooks and contracts; retired runbooks live in `runbooks/archive/`.
 
 **Primaries.** Pi offers nine local models, listed with their pins in
-[INDEX.md](INDEX.md): DeepSeek-V4.1-Flash-1214 as TrellisMX 2.35 bpw on Flare (`deepseek`,
-Pi's default), on ds4-native (`deepseek-1214`, and `warmind` with jcartu's Backbone) and as the
-WARMIND-1214 DUO on Flare (`duo`, `duo-warmind`: one container), and NemoChonk Nano-95B as a DUO
+[INDEX.md](INDEX.md): DeepSeek-V4.1-Flash-1214 as TrellisMX 2.35 bpw on Flare (`deepseek`),
+on ds4-native (`deepseek-1214`, and `warmind` with jcartu's Backbone) and as the
+WARMIND-1214 DUO on Flare (`duo`, Pi's default, and `duo-warmind`: one container), and NemoChonk Nano-95B as a DUO
 on one GPU (`nano`, `nano-warmind`: one container), and Muse Glimmer 1.5 30B the same way
 (`glimmer`, `glimmer-warmind`). Retired with their weights: GLM-5.3 full on
 2026-12-08, DeepSeek-V4.1-Flash-1017 on 2026-12-16 and GLM-5.3 Flash on 2026-12-26.
