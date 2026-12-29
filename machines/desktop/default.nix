@@ -332,6 +332,12 @@ in
     lshw
     smartmontools
     ethtool
+
+    # Loom runs an implementation agent's shell commands in this sandbox when a
+    # project gives each attempt its own worktree. Without it such a command
+    # can still write to the main checkout. Measured here 2026-12-29: under
+    # 1 ms per command; GPUs, Docker, Nix and the model server still answer.
+    bubblewrap
   ];
 
   # The CPU keeps up with host-side rejection sampling and input prep on the
