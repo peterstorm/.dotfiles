@@ -10,7 +10,7 @@ excluding VAT at 2026-12 list prices (instance €31.27, database €12.38, IPv4
 | Instance `scaleway` (DEV1-L, 4 vCPU / 8 GB x86_64, 40 GB block volume) | `nl-ams-1` | `server.tf` |
 | NixOS, k3s (`roles/k3s`), Cilium and Argo CD (k3s-deployed charts) | the instance | `machines/scaleway`, flake `.#scaleway` |
 | Public traffic: Cilium's ingress on ports 80 and 443 of the node, certificates by cert-manager (Let's Encrypt) | the cluster | `machines/scaleway/k3s.nix` |
-| Apps: the chatbot (server, migrations, hourly knowledge update, ingress) and Redis (AOF, `noeviction`, chatbot namespace only) | the cluster | `k8s/argocd-scaleway/*` |
+| Apps: the chatbot (server, migrations, nightly knowledge update, ingress) and Redis (AOF, `noeviction`, chatbot namespace only) | the cluster | `k8s/argocd-scaleway/*` |
 | Managed PostgreSQL 16 (DB-DEV-S, encrypted, daily snapshots kept 14 days in the same region) | `nl-ams`, private network only | `database.tf` |
 | Off-region copy: a nightly `pg_dump`, encrypted to the operators, kept 14 to 28 days | `fr-par` bucket | `backup.tf`, `machines/scaleway/backup.nix`, `backup.json` |
 | Email: the domain that may send (Transactional Email; 300 a month are free) | `fr-par` | `email.tf` |
@@ -286,11 +286,13 @@ curl -i https://<hostname>/health                        # 200
 Then the runbook's "Verify". A later release is a new digest, and its own checklist is that runbook.
 
 **Its knowledge follows the website.** `k8s/argocd-scaleway/chatbot/knowledge-dotslash.yaml` makes the entries that the
-chatbot `dotslash` has from `https://dotslash.dev/knowledge.json` equal to that file, at 17 minutes past every hour.
-Entries that a person wrote in the admin panel are never touched. **Nothing alerts on a failed run**: the next hour tries
+chatbot `dotslash` has from `https://dotslash.dev/knowledge.json` equal to that file, every night at 04:17.
+Entries that a person wrote in the admin panel are never touched. **Nothing alerts on a failed run**: the next night tries
 again. After a first success, Argo CD shows the app as `Degraded` from a failed run until the next good one, although the
-server is fine and releases go on. If no run ever succeeded it says `Healthy`, so look at the first one. To see how the
-last ones went, and to run it now, after the website changed:
+server is fine and releases go on. If no run ever succeeded it says `Healthy`, so look at the first one.
+
+**After a deploy of the website**, run it by hand once the new version is live, or visitors get the old texts until the
+next morning. Run too early it reads the old texts and still succeeds:
 
 ```zsh
 kubectl -n chatbot get cronjob,jobs
@@ -299,7 +301,7 @@ kubectl -n chatbot wait --for=jsonpath='{.status.conditions}' --timeout=6m job/k
 kubectl -n chatbot logs job/knowledge-now
 ```
 
-The third line waits until the run has succeeded or failed. After reading the log:
+The first line also shows how the last ones went. The third waits until the run has succeeded or failed. After reading the log:
 `kubectl -n chatbot delete job knowledge-now`.
 
 What its messages mean, and what to do before the file moves, is in the chatbot's `docs/runbooks/onboard-tenant.md`.

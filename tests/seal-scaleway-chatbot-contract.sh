@@ -154,11 +154,11 @@ object Deployment chatbot | jq -e '.spec.template.spec | .containers[0].lifecycl
 # A Job cannot be changed, so each sync needs a new one.
 object Job chatbot-migrate | jq -e '.metadata.annotations | .["argocd.argoproj.io/hook"] == "Sync" and .["argocd.argoproj.io/hook-delete-policy"] == "BeforeHookCreation"' >/dev/null \
   || fail "the migrations must be a new Job in each sync"
-# Every knowledge update (chatbot repo, ADR-0090): each hour, one at a time, with an end, for the chatbot in its name,
+# Every knowledge update (chatbot repo, ADR-0090): each night, one at a time, with an end, for the chatbot in its name,
 # from an https site that may show the widget (CORS_ALLOWED_ORIGINS), and with the database's address only.
 yq -o json -I0 . "$tmp/first.yaml" | jq -c 'select(.kind == "CronJob")' | jq -se --arg sites "$(setting CORS_ALLOWED_ORIGINS)" 'length > 0 and all(.[];
   .metadata.name as $name | .spec | .jobTemplate.spec as $job | $job.template.spec.containers[0] as $c
-  | (.schedule | test("^[0-9]+ \\* \\* \\* \\*$")) and .concurrencyPolicy == "Forbid" and $job.backoffLimit == 0
+  | (.schedule | test("^[0-9]+ [0-5] \\* \\* \\*$")) and .timeZone == "Europe/Copenhagen" and .concurrencyPolicy == "Forbid" and $job.backoffLimit == 0
   and ($job.activeDeadlineSeconds | type == "number" and . > 0 and . < 3600)
   and $c.args[:2] == ["bun", "scripts/sync-knowledge.ts"] and ($c.args | length) == 4
   and ($c.args[2] | startswith("--chatbot-id=")) and $name == "chatbot-knowledge-" + ($c.args[2] | ltrimstr("--chatbot-id="))

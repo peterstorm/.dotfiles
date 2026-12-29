@@ -1,4 +1,4 @@
-# Every hour: what the chatbot `dotslash` knows from dotslash.dev becomes equal to the file the website serves
+# Every night: what the chatbot `dotslash` knows from dotslash.dev becomes equal to the file the website serves
 # (chatbot repo, ADR-0090). Entries that a person wrote in the admin panel stay as they are, and one with the same
 # title keeps the website's out: the rest is saved, and the run fails with NOT SAVED in its log. Any other failure
 # saves nothing, unless the log says that it may have. Nothing alerts on a failed run, and it does not stop a release,
@@ -9,11 +9,14 @@ kind: CronJob
 metadata:
   name: chatbot-knowledge-dotslash
 spec:
-  schedule: "17 * * * *"
+  # After the backup (03:30, machines/scaleway/backup.nix), and not in the hour that is skipped in spring.
+  # Someone who deploys the website runs it by hand right after (README).
+  schedule: "17 4 * * *"
+  timeZone: Europe/Copenhagen
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:
-      # No retries: the next hour tries again.
+      # No retries: the next night tries again.
       backoffLimit: 0
       # It takes seconds. With Forbid, one that hangs would keep every later one from starting.
       activeDeadlineSeconds: 300
