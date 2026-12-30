@@ -11,7 +11,6 @@ pi/
 │   ├── creative-project-scope/ # Trusted ~/dev/creative subtree resources
 │   ├── monitor/      # Background monitors whose completion wakes the session
 │   ├── model-routing/ # Pure child-model routing policy
-│   ├── nvim-relay/   # Socket relay.nvim ships Neovim selections into; replies back out
 │   ├── subagent/     # Generic subagent tool with skill injection
 │   ├── global-instructions.ts  # Standalone extension
 │   └── reload-runtime.ts       # LLM-callable parent-session reload with auto-continue
@@ -183,59 +182,12 @@ paths) and `tests/pi-monitor-contract.sh` (deployed CLI binary; a fast command's
 lands mid-turn and is asserted through to the final assistant stop — long-running completions
 after teardown are the SDK contract's subject, mirroring the reload carve-out).
 
-### nvim-relay: selections from Neovim into this session, answers back out (`extensions/nvim-relay/`)
+### nvim-relay: selections from Neovim into this session, answers back out
 
-relay.nvim (`~/dev/nvim-plugins/relay.nvim`) ships a selection, or a basket of them, from
-Neovim into an agent that is already running. Claude Code is reached through tmux; Pi through
-this extension, so a Pi session is reachable from any terminal, not only tmux. On
-`session_start` in an interactive TUI session the extension serves `pi-<pid>.sock` (mode
-`0600`) and writes `pi-<pid>.json` beside it with the session's pid, cwd, `/name` label and
-`$TMUX_PANE` — how Neovim finds the session matching its cwd. Both live in
-`$XDG_RUNTIME_DIR/relay`, or `$TMPDIR/relay-<uid>` (`/tmp/relay-<uid>`) when
-`XDG_RUNTIME_DIR` is unset or empty — the same rule relay.nvim's probe follows. Print, json
-and rpc runs do not register. Both files are removed on `session_shutdown`, and the
-registration is rewritten when the session is renamed (a failed rewrite is reported in a
-notice).
-
-Each connection carries one JSON request line and gets one response line (protocol v1, spec
-in relay.nvim's `docs/protocol.md`). A `draft` lands in the editor through
-`ctx.ui.pasteToEditor`, so you finish the question in Pi; a `submit` starts a turn when the
-session is idle and queues as `followUp` (or `steer`, when Neovim asks for it) behind a
-running one. The answers to the last 64 *delivered* request ids are kept, so a retried id is
-answered again rather than delivered twice. A refusal is not kept: nothing was delivered, so
-a retry with the same id is tried afresh.
-
-Answers go back the other way as files (spec in relay.nvim's `docs/replies.md`). On
-`agent_end` the extension takes the run's last assistant text, and the user message before it,
-and holds them in the `serving` state; on `agent_settled` (after any retry or compaction, so a
-retried run is published once) it writes `replies/pi-<pid>.<at>.<nonce>.json` beside the
-registration, with `aborted` when the run was interrupted. It writes only while a Neovim
-listener (`nvim-<pid>.json`) is alive, keeps the session's newest 20 replies, and cuts an
-answer over 256 KiB on a character boundary, marking it `truncated`. `at`, the time in the file
-name, is always 13-digit epoch milliseconds. A reply that cannot be written is reported in a
-notice (the store returns every failure as a value); the socket keeps serving.
-
-Trust boundary: whoever can write the socket can prompt this agent, so the extension refuses
-to serve (and says so in a notice) unless the directory is owned by this user with no group or
-other access. A request line is capped at 1 MiB.
-
-The pure half is `protocol.ts`: parsing, delivery planning, response encoding, the replay
-decision (`admit`, `settle`) and cache, paths and the registration record; and `replies.ts`:
-the reply record's one constructor (`replyOf`, the same rules relay.nvim parses with),
-`lastTurn`, byte truncation, file names, retention and stale saved questions. A reply record is
-a union by agent: a `pi` reply carries its `socket`, a `claude` reply may carry `nvim` and
-`pids`, and neither can carry the other's. `reply-store.ts` is the reply I/O (listener check,
-atomic write, prune, saved questions), shared with the Claude Code hook in
-`claude/global/hooks/`. `server.ts` is the
-socket server with delivery as a port; `index.ts` is the lifecycle, one `State` union
-(off, starting, serving). Contracts: `protocol.test.ts` (seeded property checks, and the wire
-fixtures in `fixtures/protocol-v1.json`, a byte-identical copy of relay.nvim's
-`tests/fixtures/protocol-v1.json`), `server.test.ts` (the real socket with a fake session) and
-`index.test.ts` (the lifecycle against a stub Pi API in a temporary runtime directory),
-`replies.test.ts` (the reply fixtures in `fixtures/replies-v1.json`, a byte-identical copy of
-relay.nvim's, and seeded properties) and `reply-store.test.ts` (a real registry directory).
-From the relay.nvim side, `RELAY_PI_EXTENSION=<this dir> nvim -l tests/run.lua real` drives
-this server with the real Neovim adapter, and reads replies this extension writes.
+Comes from [relay.nvim](https://github.com/peterstorm/relay.nvim) as a Pi package (`packages` in
+`settings.json`), not from this repo. It serves a socket that Neovim sends a selection or a question
+to, and writes each finished answer where Neovim shows it. The code is in relay.nvim's `agent/`, the
+contracts in its `docs/protocol.md` and `docs/replies.md`. `pi update --extensions` updates it.
 
 ## Local AI Workstation
 
