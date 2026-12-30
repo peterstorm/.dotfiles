@@ -87,23 +87,14 @@ let
       # dotfiles rather than needing `claude plugin marketplace add` by hand.
       local.source = { source = "directory"; path = localMarketplaceDir; };
     };
-    # relay.nvim replies: each finished turn's answer goes back to Neovim
-    # (claude/global/hooks/nvim-relay-reply.ts; spec in relay.nvim docs/replies.md).
-    # UserPromptSubmit keeps the question, Stop publishes the answer. The hook
-    # exits at once outside tmux and Neovim terminals, and when no Neovim is
-    # listening, and it never fails a turn.
-    #
-    # The settings merge (jq `*`) replaces arrays rather than joining them, so
-    # these two event lists are owned here: a hook added to settings.json by hand
-    # under UserPromptSubmit or Stop is overwritten on the next activation.
+    # Empty on purpose. These two lists once ran a relay.nvim hook from this
+    # repo; relay's own plugin does that now (nvim-relay@relay-nvim, below). The
+    # settings merge (jq `*`) can replace a key but never delete one, so without
+    # the empty lists a machine that has the old hook would go on calling a
+    # deleted file on every turn. They stay owned here: a hook added to
+    # settings.json by hand under either event is overwritten on activation.
     # Plugin hooks are unaffected; they live in the plugins.
-    hooks = lib.genAttrs [ "UserPromptSubmit" "Stop" ] (_: [{
-      hooks = [{
-        type = "command";
-        command = "${pkgs.bun}/bin/bun ${homeDir}/.dotfiles/claude/global/hooks/nvim-relay-reply.ts";
-        timeout = 5;
-      }];
-    }]);
+    hooks = lib.genAttrs [ "UserPromptSubmit" "Stop" ] (_: [ ]);
   };
 
   managedFile = pkgs.writeText "claude-settings-managed.json"
@@ -171,6 +162,13 @@ in
         impeccable = {
           repo = "pbakaus/impeccable";
           plugins = [ "impeccable" ];
+        };
+
+        # relay.nvim's half in Claude Code: hands each finished turn's answer to
+        # Neovim. Its hook runs on bun or node, whichever is on PATH.
+        relay-nvim = {
+          repo = "peterstorm/relay.nvim";
+          plugins = [ "nvim-relay" ];
         };
 
         # Registered but off: only wanted in the odd repo that is actually

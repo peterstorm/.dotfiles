@@ -5,6 +5,7 @@
   "packages": [
     { "source": "../../dev/claude-plugins/loom", "extensions": [] },
     "git:github.com/peterstorm/pi-goal@v0.1.0",
+    "git:github.com/peterstorm/relay.nvim",
     "../../dev/claude-plugins/cortex",
     "../../dev/claude-plugins/obsidian"
   ],
