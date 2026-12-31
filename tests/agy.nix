@@ -8,6 +8,7 @@ let
   # one file, so that their order shows too. `exitVar` names the variable that holds its exit code.
   fake = name: exitVar: pkgs.writeShellScriptBin name ''
     { echo "${name} in $PWD, given <$(cat)>"; printf ' <%s>\n' "$@"; } >> "$LOG"
+    [ -z "''${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" ] || echo " login from the file" >> "$LOG"
     echo "${name} speaks"
     exit "''${${exitVar}:-0}"
   '';
@@ -71,6 +72,17 @@ pkgs.runCommand "agy-check"
     grep -q "^agy in" "$LOG" || fail "$shell: agy did not start after a failed install"
     grep -q "is /the plugins/cortex up to date" err || fail "$shell: a failed install went unsaid: $(cat err)"
     [ "$rc" = 7 ] || fail "$shell: exit $rc, want agy's 7"
+
+    # A login in the file is used, by agy alone. An empty file is no login. The exit code is still agy's.
+    login="$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"
+    mkdir -p "$(dirname "$login")"; : > "$login"
+    run $shell plain models
+    logged "agy in $root/plain, given <the prompt>" " <models>" || fail "$shell: with an empty login file"
+    echo token > "$login"
+    AGY_EXIT=7 run $shell plain models
+    logged "agy in $root/plain, given <the prompt>" " <models>" " login from the file" || fail "$shell: with a login file"
+    [ "$rc" = 7 ] || fail "$shell: with a login file: exit $rc, want agy's 7"
+    rm "$login"
   done
   touch "$out"
 ''

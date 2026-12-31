@@ -1,5 +1,5 @@
 # Antigravity CLI (`agy`), not the IDE in overlays/antigravity.nix, and the shell function that
-# gives it cortex wherever it is started. Not a global agy plugin: Loom refuses agy as a subagent
+# gives it cortex wherever it is started, and its login where that is in a file. Not a global agy plugin: Loom refuses agy as a subagent
 # backend while there is one. Tested by tests/agy.nix.
 #
 # Needs core-apps/claude, which clones cortex. That role never pulls: after a change to cortex's
