@@ -20,6 +20,7 @@ import { cliRefusalsBy, NO_BACKEND_OBSERVATION, providersToObserve, resolveModel
 import { catalogDefects, LOCAL_CATALOG } from "./extensions/primary-switch/local-catalog";
 import { PRIMARY_PROVIDER } from "./extensions/primary-switch/switch";
 import { discoverAgents, resolvePackageAgentDirs } from "./extensions/subagent/agents";
+import { readPresets } from "./extensions/subagent/backend-presets";
 
 const requiredPanelAgents = [
   "arch-interviewer-agent",
@@ -117,15 +118,27 @@ if (resolve(dirname(routingLink), readlinkSync(routingLink)) !== expectedRouting
   fail(`${routingLink} points to ${readlinkSync(routingLink)}, expected ${expectedRoutingFile}`);
 }
 
+const presetsLink = join(agentDir, "backend-presets.json");
+const expectedPresetsFile = resolve(process.env.HOME ?? "", ".dotfiles/pi/backend-presets.json");
+if (!existsSync(presetsLink)) fail(`${presetsLink} is missing`);
+if (!lstatSync(presetsLink).isSymbolicLink()) fail(`${presetsLink} is not Home Manager's backend-presets symlink`);
+if (resolve(dirname(presetsLink), readlinkSync(presetsLink)) !== expectedPresetsFile) {
+  fail(`${presetsLink} points to ${readlinkSync(presetsLink)}, expected ${expectedPresetsFile}`);
+}
+const loadedPresets = readPresets(agentDir);
+if (!loadedPresets.ok) fail(`invalid backend presets: ${loadedPresets.error}`);
+
 const loadedRouting = loadModelRoutingPolicy(agentDir);
 if (!loadedRouting.ok) fail(`invalid model routing policy: ${loadedRouting.error.message}`);
-const warmindModel = parseModelReference("desktop-vllm/warmind-1214-native");
-const deepseekModel = parseModelReference("desktop-vllm/deepseek-v4.1-flash-1214-trellismx-tp2");
-const cloudModel = parseModelReference("openai-codex/gpt-5.6-sol");
-const llamaCppModel = parseModelReference("llama.cpp/local-model");
-if (!warmindModel.ok || !deepseekModel.ok || !cloudModel.ok || !llamaCppModel.ok) {
-  fail("verification model references are invalid");
-}
+const requireModelRef = (raw: string) => {
+  const parsed = parseModelReference(raw);
+  if (!parsed.ok) fail(`invalid verification model reference ${raw}: ${parsed.error}`);
+  return parsed.value;
+};
+const warmindModel = requireModelRef("desktop-vllm/warmind-1214-native");
+const deepseekModel = requireModelRef("desktop-vllm/deepseek-v4.1-flash-1214-trellismx-tp2");
+const cloudModel = requireModelRef("openai-codex/gpt-5.6-sol");
+const llamaCppModel = requireModelRef("llama.cpp/local-model");
 // /switch moves a session onto PRIMARY_PROVIDER's served model; routing must probe that
 // same provider, or children and the switched parent would follow different engines.
 const routedProviders = providersToObserve(loadedRouting.value.policy, undefined).served;
@@ -136,8 +149,8 @@ if (routedProviders.length !== 1 || routedProviders[0] !== PRIMARY_PROVIDER) {
 // subagent call; here the probe's answer is fixed input, so the policy is checked
 // deterministically for every primary regardless of which one is live.
 const reviewer = { workload: "subagent", profile: "general-review", agent: "code-reviewer" } as const;
-const declaredCloud = { model: cloudModel.value, thinkingLevel: "high" as const };
-const servedAs = (model: typeof deepseekModel.value): ServedModels => ({ "desktop-vllm": { ok: true, value: model } });
+const declaredCloud = { model: cloudModel, thinkingLevel: "high" as const };
+const servedAs = (model: typeof deepseekModel): ServedModels => ({ "desktop-vllm": { ok: true, value: model } });
 const routeTo = (
   parent: Parameters<typeof resolveModelRoute>[1]["parent"],
   served: ServedModels | undefined,
@@ -168,55 +181,55 @@ const expectRoute = (
 // own effort, even when the parent session is pinned to another primary (model-routing.json
 // `local`; owner's change 2026-11-17, 4732782d — before it, children kept the parent's effort).
 expectRoute(
-  routeTo({ model: warmindModel.value, thinkingLevel: "max" }, servedAs(deepseekModel.value)),
+  routeTo({ model: warmindModel, thinkingLevel: "max" }, servedAs(deepseekModel)),
   { provider: "desktop-vllm", id: "deepseek-v4.1-flash-1214-trellismx-tp2", thinkingLevel: "max" },
   "a WARMIND-pinned parent's child does not follow the served DeepSeek",
 );
 expectRoute(
-  routeTo({ model: deepseekModel.value, thinkingLevel: "low" }, servedAs(warmindModel.value)),
+  routeTo({ model: deepseekModel, thinkingLevel: "low" }, servedAs(warmindModel)),
   { provider: "desktop-vllm", id: "warmind-1214-native", thinkingLevel: "max" },
   "a low-effort DeepSeek-pinned parent's child does not follow the served WARMIND at max",
 );
 // Only desktop-vllm parents follow what desktop-vllm serves; another local
 // provider's children stay on their parent, whatever the desktop is serving.
 expectRoute(
-  routeTo({ model: llamaCppModel.value, thinkingLevel: "medium" }, servedAs(deepseekModel.value)),
+  routeTo({ model: llamaCppModel, thinkingLevel: "medium" }, servedAs(deepseekModel)),
   { provider: "llama.cpp", id: "local-model", thinkingLevel: "medium" },
   "a llama.cpp parent's child does not stay on its parent",
 );
 // A cloud parent's children run locally on the served model at max effort...
 expectRoute(
-  routeTo({ model: cloudModel.value, thinkingLevel: "xhigh" }, servedAs(deepseekModel.value)),
+  routeTo({ model: cloudModel, thinkingLevel: "xhigh" }, servedAs(deepseekModel)),
   { provider: "desktop-vllm", id: "deepseek-v4.1-flash-1214-trellismx-tp2", thinkingLevel: "max" },
   "a cloud parent's child is not routed to the served local model at max",
 );
 // ...except its workers, which stay on the cloud parent.
 expectRoute(
-  routeTo({ model: cloudModel.value, thinkingLevel: "xhigh" }, servedAs(deepseekModel.value), "worker"),
+  routeTo({ model: cloudModel, thinkingLevel: "xhigh" }, servedAs(deepseekModel), "worker"),
   { provider: "openai-codex", id: "gpt-5.6-sol", thinkingLevel: "xhigh" },
   "a cloud parent's worker does not stay on the parent",
 );
 // With the desktop down they run on the parent's own model, at its thinking level...
 const desktopDown: ServedModels = { "desktop-vllm": { ok: false, error: "cannot reach desktop-vllm: connect ECONNREFUSED" } };
 expectRoute(
-  routeTo({ model: cloudModel.value, thinkingLevel: "high" }, desktopDown, reviewer.agent, { "openai-codex": true }),
+  routeTo({ model: cloudModel, thinkingLevel: "high" }, desktopDown, reviewer.agent, { "openai-codex": true }),
   { provider: "openai-codex", id: "gpt-5.6-sol", thinkingLevel: "high" },
   "a cloud parent's child does not fall back to its parent while the desktop is down",
 );
 // ...then on the operator's own claude, when Loom says that it can do the task...
 const onlyClaude = { claude: true };
 expectRoute(
-  routeTo({ model: cloudModel.value, thinkingLevel: "high" }, desktopDown, reviewer.agent, onlyClaude),
+  routeTo({ model: cloudModel, thinkingLevel: "high" }, desktopDown, reviewer.agent, onlyClaude),
   { provider: "claude", id: "claude-opus-5-6", thinkingLevel: "high" },
   "a child claude can work for does not fall back to it while the desktop and the parent are out",
 );
-if (routeTo({ model: cloudModel.value, thinkingLevel: "high" }, desktopDown, reviewer.agent, onlyClaude, "it may write").ok) {
+if (routeTo({ model: cloudModel, thinkingLevel: "high" }, desktopDown, reviewer.agent, onlyClaude, "it may write").ok) {
   fail("a child claude cannot work for is routed to it");
 }
 // ...and are refused, with each backend's reason, when none of them has a login either. Not knowing
 // what is served counts as down: never a stale id.
 for (const served of [undefined, desktopDown]) {
-  const refused = routeTo({ model: cloudModel.value, thinkingLevel: "high" }, served);
+  const refused = routeTo({ model: cloudModel, thinkingLevel: "high" }, served);
   if (refused.ok || refused.error.kind !== "no-backend-available" || refused.error.skipped.length !== 4) {
     fail(`routing with no backend available does not fail closed: ${JSON.stringify(refused)}`);
   }
@@ -225,7 +238,7 @@ for (const served of [undefined, desktopDown]) {
   }
 }
 // A desktop parent has no other model to fall back to, so its rule names the served target alone.
-const desktopOnly = routeTo({ model: deepseekModel.value, thinkingLevel: "max" }, desktopDown);
+const desktopOnly = routeTo({ model: deepseekModel, thinkingLevel: "max" }, desktopDown);
 if (desktopOnly.ok || desktopOnly.error.kind !== "served-model-unknown") fail("a desktop parent's child is routed while the desktop is down");
 
 const installedCatalog = readJson(modelsLink);
@@ -334,7 +347,7 @@ function runtimeThinkingLevel(
       const event = rpcResponse(parseJson(line));
       if (event.type === "response" && event.command === "get_state") return event.data?.thinkingLevel;
     } catch {
-      // Extensions may write non-protocol diagnostics; ignore those lines.
+      // unread-failure: extensions may write non-protocol diagnostics; ignore non-JSON lines
     }
   }
   return undefined;
@@ -385,7 +398,7 @@ async function thinkingAfterCycle(options: Readonly<{
       if (index < 0) return;
       waiters.splice(index, 1)[0].resolve(response);
     } catch {
-      // Ignore extension diagnostics that are not RPC JSON.
+      // unread-failure: ignore extension diagnostics that are not RPC JSON
     }
   };
   proc.stdout.on("data", (chunk) => {
@@ -536,6 +549,7 @@ try {
       const thinking = rpcResponse(parseJson(line)).data?.thinkingLevel;
       return thinking ? [thinking] : [];
     } catch {
+      // unread-failure: skip non-JSON stdout lines from Pi extensions
       return [];
     }
   })[0];
@@ -590,6 +604,7 @@ const obsidianCommand = commandsResult.stdout.split("\n").flatMap((line) => {
         path: text(field(field(command, "sourceInfo"), "path")) ?? text(field(command, "path")),
       }));
   } catch {
+    // unread-failure: skip non-JSON stdout lines while scanning RPC responses
     return [];
   }
 })[0];
@@ -600,6 +615,7 @@ const registeredCommands = commandsResult.stdout.split("\n").flatMap((line) => {
     if (text(field(response, "command")) !== "get_commands") return [];
     return list(field(field(response, "data"), "commands")).map((command) => text(field(command, "name")) ?? "");
   } catch {
+    // unread-failure: skip non-JSON stdout lines while scanning RPC responses
     return [];
   }
 });
@@ -631,6 +647,7 @@ for (const packageDir of packageAgentDirs) {
     try {
       name = parseFrontmatter<Record<string, string>>(raw).frontmatter.name;
     } catch {
+      // unread-failure: non-agent markdown files without valid frontmatter are skipped
       continue;
     }
     if (name && !discoveredByName.has(name)) fail(`${name} from ${filePath} was not discovered`);

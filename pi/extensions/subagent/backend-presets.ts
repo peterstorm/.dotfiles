@@ -1,6 +1,7 @@
 /** Choices of backends saved under a name, in `<agentDir>/backend-presets.json`, and the one a session starts with. */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { Result } from "../model-routing/policy.js";
 import {
 	NO_SESSION_BACKENDS,
@@ -61,13 +62,44 @@ export function readPresets(agentDir: string): Result<BackendPresets, string> {
 	}
 }
 
-/** Replaces the file whole. Two sessions that save in the same instant keep the later one's presets. */
+const MAX_SYMLINK_HOPS = 40;
+
+/**
+ * Follows any symlink chain at `path` so atomic rename updates the target file in place
+ * (for example, a Home Manager symlink into dotfiles) rather than replacing the link itself.
+ */
+function resolveWriteTarget(path: string): string {
+	let current = path;
+	for (let hops = 0; hops < MAX_SYMLINK_HOPS; hops += 1) {
+		let stat: ReturnType<typeof lstatSync>;
+		try {
+			stat = lstatSync(current);
+		} catch (cause) {
+			if (isAbsent(cause)) return current;
+			throw cause;
+		}
+		if (!stat.isSymbolicLink()) return current;
+		current = resolve(realpathSync(dirname(current)), readlinkSync(current));
+	}
+	throw Object.assign(new Error(`ELOOP: too many symbolic links while resolving ${path}`), { code: "ELOOP" });
+}
+
+/** Replaces the file whole (following a symlink to its target). Two sessions that save in the same instant keep the later one's presets. */
 export function writePresets(agentDir: string, presets: BackendPresets): void {
-	const path = presetsPath(agentDir);
-	mkdirSync(dirname(path), { recursive: true });
-	const draft = `${path}.${process.pid}.tmp`;
-	writeFileSync(draft, serializePresets(presets));
-	renameSync(draft, path);
+	const target = resolveWriteTarget(presetsPath(agentDir));
+	mkdirSync(dirname(target), { recursive: true });
+	const draft = `${target}.${process.pid}.${randomUUID()}.tmp`;
+	try {
+		writeFileSync(draft, serializePresets(presets));
+		renameSync(draft, target);
+	} catch (cause) {
+		try {
+			rmSync(draft, { force: true });
+		} catch {
+			// unread-failure: preserve the primary write or rename failure if temp-file cleanup also fails
+		}
+		throw cause;
+	}
 }
 
 /** What a starting session can take its choice from. */
