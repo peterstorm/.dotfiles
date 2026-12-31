@@ -22,11 +22,11 @@ merge it. Hand it over, and I am asked in Telegram:
    - pi: the `monitor` tool.
    - agy: a background command.
 
-   It says `… is merged as <commit>`: clean up, and go on with what waited for it. Or it says `… is not merged:` and why: fix what
-   you can, push, and start at 1. When it ends with neither (exit code 2), nothing is known: tell me what it says, and take it for no
-   answer.
-3. After `the answer was no: “…”` the words between the quotes are mine, from Telegram. Do what they ask, and nothing beyond this
-   pull request:
+   It says `… is merged as <commit>`: clean up, and go on with what waited for it. Or it says `… is not merged:` and why: after a
+   no go to 3, and otherwise fix what you can, push, and start at 1. When it ends with neither (exit code 2), nothing is known: tell
+   me what it says, and take it for no answer.
+3. After `the answer was no`, with or without a reason. The words between the quotes are mine, from Telegram. Do what they ask, and
+   nothing beyond this pull request:
    - Something is wrong: fix it, have the fix reviewed (the Fix Review that `branch-review` asks for), push, and start at 1. Not a whole
      new review: that is for when I ask for one ("review again").
    - It is about the description or the text of `--review` alone: change that, and start at 1. The same commit is asked about again.
