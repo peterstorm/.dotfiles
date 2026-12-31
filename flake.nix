@@ -57,6 +57,7 @@
       in {
 
         checks.with-secrets = import ./tests/with-secrets.nix { inherit pkgs lib; };
+        checks.agy = import ./tests/agy.nix { inherit pkgs; };
         checks.vllm-forward = import ./tests/vllm-forward.nix { inherit pkgs; };
         checks.asus-fan-control = import ./tests/asus-fan-control-check.nix { inherit pkgs; };
         checks.warmind-duo-proxy = import ./tests/warmind-duo-proxy-check.nix { inherit pkgs; };
@@ -86,6 +87,7 @@
               "core-apps/alacritty"
               "core-apps/pi"
               "core-apps/claude"
+              "core-apps/agy"
             ];
             username = "hansen142";
             # The claude role in full assumes the homelab/desktop workspace. This
