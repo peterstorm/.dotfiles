@@ -37,3 +37,10 @@ merge it. Hand it over, and I am asked in Telegram:
    Never run `ready` again after a no before you have dealt with it. Say in `--review` what you did about it, when it fits.
 
 Never merge it yourself, unless I tell you to in the session.
+
+# When you stop and need me
+
+This is for every session that I talk to, in every repository, with or without `merge-desk`; never for a subagent.
+
+When you cannot go on without me, end your last paragraph with the question itself, such as "Shall I do A, or B?". I am told in Telegram of a
+session that ends with a question, and not of one that only says what is open. When you need nothing from me, do not end with a question.
