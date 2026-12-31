@@ -3,10 +3,8 @@
 # already installed, so cortex (memory) is installed into the repository, or
 # brought up to date there, before agy starts. The plugin ignores itself in git.
 #
-# It also makes agy find a login that is in a file.
-#
 # Loom and scripts start the agy program itself and never come through here.
-# `command agy` starts it without either.
+# `command agy` starts it without cortex being installed.
 #
 # default.nix puts cortex's checkout in the place of @cortex@.
 agy() {
@@ -23,11 +21,5 @@ agy() {
       *) echo "agy: cortex was not installed or updated here: $why" >&2 ;;
     esac
   fi
-  # Outside SSH, agy looks for its login in the desktop keyring alone. A login over SSH is in this file, and
-  # without a keyring agy would ask for it again. Where the login is in the keyring, there is no file.
-  if [ -s "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified" ]; then
-    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true command agy "$@"
-  else
-    command agy "$@"
-  fi
+  command agy "$@"
 }
