@@ -179,6 +179,15 @@ in
         AGENT_BACKEND = "agy";
         # An id from `agy models`; it includes the effort. Unset means agy's own default.
         RECLAW_AGY_MODEL = "gemini-4-neon-high";
+        # agy-backend.ts sets inheritCustomizations: false, so without this list agy chats
+        # discover no installed skills. Colon-separated absolute paths.
+        RECLAW_AGY_SKILLS = lib.concatStringsSep ":" [
+          "/home/peterstorm/dev/claude-plugins/obsidian/skills/obsidian-vault"
+          "/home/peterstorm/.dotfiles/claude/project/meta/skills"
+          "/home/peterstorm/.dotfiles/claude/global/skills"
+          "/home/peterstorm/.dotfiles/pi/skills/impeccable"
+          "/home/peterstorm/dev/claude-plugins/reclaw/workspace/skills/workstation-power"
+        ];
         # 2026-11-28: chat falls back to Claude when the pi provider cannot
         # serve (unreachable, rate limited, quota, auth — the same trigger set
         # as a skill's `fallback:`), like the scheduled skills already do. The
