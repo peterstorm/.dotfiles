@@ -204,7 +204,6 @@
       "everything": {
         "only": true,
         "backends": [
-          "gemini",
           {
             "model": "agy/gemini-4-neon",
             "thinkingLevel": "high"
@@ -227,25 +226,22 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "xhigh"
             },
-            "gemini",
             "local"
           ]
         },
         "implement": {
           "only": true,
           "backends": [
+            "local",
             {
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
-            },
-            "gemini",
-            "local"
+            }
           ]
         },
         "review": {
           "only": true,
           "backends": [
-            "gemini",
             {
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
@@ -260,7 +256,6 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "gemini",
             "local"
           ]
         }
@@ -273,7 +268,6 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "gemini",
             "local"
           ]
         },
@@ -284,7 +278,6 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "gemini",
             "local"
           ]
         },
@@ -295,8 +288,27 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "gemini",
             "local"
+          ]
+        },
+        "code-simplifier": {
+          "only": true,
+          "backends": [
+            "local",
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            }
+          ]
+        },
+        "comment-analyzer": {
+          "only": true,
+          "backends": [
+            "local",
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            }
           ]
         }
       }

@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkS
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { classifyModel, parseModelRoutingPolicy, type ModelRoutingPolicy } from "../model-routing/policy";
-import { NO_SESSION_BACKENDS, chosenBackends, chosenName, serializeSessionBackends, type ChosenBackend, type SessionBackends } from "../model-routing/session-backends";
+import { NO_SESSION_BACKENDS, chosenBackends, chosenName, serializeSessionBackends, type BackendPick, type ChosenBackend, type SessionBackends } from "../model-routing/session-backends";
 import { namedBackends } from "./backends-command";
 import {
 	MAX_SYMLINK_HOPS,
@@ -292,6 +292,15 @@ describe("the tracked dotfiles backend-presets.json", () => {
 		expect(hybridNames).toContain("local");
 		expect(hybridNames).toContain("gemini");
 		expect(hybridNames).toContain("agy/gemini-4-neon");
+
+		const firstBackend = (pick: BackendPick | undefined): string | undefined =>
+			pick === undefined ? undefined : chosenName(pick.backends[0]);
+		expect(firstBackend(localGemini.work.implement)).toBe("local");
+		expect(firstBackend(localGemini.work.plan)).toBe("agy/gemini-4-neon");
+		expect(firstBackend(localGemini.work.review)).toBe("agy/gemini-4-neon");
+		expect(firstBackend(localGemini.work.verify)).toBe("agy/gemini-4-neon");
+		expect(firstBackend(localGemini.agents["code-simplifier"])).toBe("local");
+		expect(firstBackend(localGemini.agents["comment-analyzer"])).toBe("local");
 	});
 });
 
