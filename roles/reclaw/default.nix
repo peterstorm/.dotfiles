@@ -38,6 +38,7 @@
         PREJ_API_KEY=${config.sops.placeholder."reclaw-prej-api-key"}
         SHELFATLAS_API_KEY=${config.sops.placeholder."reclaw-shelfatlas-api-key"}
         APIFY_TOKEN=${config.sops.placeholder."reclaw-apify-token"}
+        FUGUE_TOKEN=${config.sops.placeholder."fugue-team-token"}
       '';
       owner = "peterstorm";
       group = "users";
@@ -234,6 +235,8 @@
         # named a desktop model that does not exist on this provider.
         RECLAW_PI_MODEL = "claude-sonnet-5.5:medium";
         AUTHORIZED_USER_IDS = "5061662914";
+        # Reviews of the Fugue host in roles/fugue are shown in the chat (reclaw docs/adr/0027). The token is that role's.
+        FUGUE_URL = "http://127.0.0.1:3700";
         OBSIDIAN_VAULT_PATH = "/home/peterstorm/dev/notes/remotevault";
         TZ = "Europe/Copenhagen";
         # Location for skills that fetch weather/sun (open-meteo, etc).

@@ -188,7 +188,7 @@
 
           homelab = host.mkHost {
             name = "homelab";
-            roles = [ "core" "wifi" "efi" "bluetooth" "ssh" "k3s" "cloudflared" "reclaw" ];
+            roles = [ "core" "wifi" "efi" "bluetooth" "ssh" "k3s" "cloudflared" "reclaw" "fugue" ];
             hmUsers = [
               # HEADLESS: no X11/seat on this box (dunst's 201 boot failures
               # over 2 weeks are the proof), so no window-manager/dunst roles
