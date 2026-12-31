@@ -128,9 +128,11 @@ in
   };
 
   # extensions/ and prompts/ are hand-written source, so they stay whole-directory
-  # symlinks: adding, editing or removing a file needs no rebuild. models.json and
-  # model-routing.json are also live configuration. agents/ cannot work this way —
-  # see piAgents below.
+  # symlinks: adding, editing or removing a file needs no rebuild. models.json,
+  # model-routing.json and backend-presets.json are also live configuration
+  # (writePresets follows symlinks so `/backends save` and `/backends forget`
+  # replace the tracked file at its resolved path without replacing the link).
+  # agents/ cannot work this way — see piAgents below.
   #
   # On a loopback-vLLM host models.json is generated rather than symlinked, so
   # editing it there does need a rebuild (`./hm-apply.sh`). That is the price of the
@@ -142,7 +144,7 @@ in
     # Create managed resource symlinks (idempotent)
     for resource in extensions prompts ${
       lib.optionalString (!isLoopbackVllm) "models.json"
-    } model-routing.json; do
+    } model-routing.json backend-presets.json; do
       target="${piSrcDir}/$resource"
       link="$piAgentDir/$resource"
 
