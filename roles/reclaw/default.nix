@@ -1,5 +1,15 @@
 { config, pkgs, lib, util, ... }:
 
+let
+  # Who was logged in when the bot stopped, for telling a crash from a logout. A failed query is not zero sessions.
+  stopAudit = pkgs.writeShellScript "reclaw-stop-audit" ''
+    PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gnugrep pkgs.systemd ]}
+    dir=/home/peterstorm/.local/share/reclaw
+    mkdir -p "$dir"
+    if list=$(loginctl list-sessions --no-legend 2>/dev/null); then sessions=$(printf '%s' "$list" | grep -c .); else sessions=unknown; fi
+    echo "[$(date -Iseconds)] stopped: result=$SERVICE_RESULT exit=$EXIT_CODE/$EXIT_STATUS sessions=$sessions" >> "$dir/stop-audit.log"
+  '';
+in
 (util.sops.mkSecretsAndTemplatesConfig
   # 1. Secrets — decrypted to /run/secrets/
   [
@@ -18,8 +28,6 @@
     (util.sops.hostSecret "reclaw-shelfatlas-api-key" "reclaw.yaml" "shelfatlas_api_key" { owner = "peterstorm"; group = "users"; })
     # Apify API token for the ig-ingest skill (scripts/ig-ingest.ts → apify/instagram-scraper).
     (util.sops.hostSecret "reclaw-apify-token" "reclaw.yaml" "apify_token" { owner = "peterstorm"; group = "users"; })
-    # (util.sops.hostSecret "reclaw-notebooklm-auth-token" "reclaw.yaml" "notebooklm_auth_token" { owner = "peterstorm"; group = "users"; })
-    # (util.sops.hostSecret "reclaw-notebooklm-cookies" "reclaw.yaml" "notebooklm_cookies" { owner = "peterstorm"; group = "users"; })
   ]
 
   # 2. Templates — systemd env file (no 'export' prefix)
@@ -142,7 +150,7 @@
         WorkingDirectory = "/home/peterstorm/dev/claude-plugins/reclaw";
         EnvironmentFile = config.sops.templates."reclaw-env".path;
         ExecStart = "${pkgs.bun}/bin/bun run src/main.ts";
-        ExecStopPost = "${pkgs.bash}/bin/bash -c '${pkgs.coreutils}/bin/mkdir -p /home/peterstorm/.local/share/reclaw && echo \"[$(${ pkgs.coreutils}/bin/date -Iseconds)] stopped: result=$SERVICE_RESULT exit=$EXIT_CODE/$EXIT_STATUS sessions=$(${pkgs.systemd}/bin/loginctl list-sessions --no-legend 2>/dev/null | ${pkgs.coreutils}/bin/wc -l)\" >> /home/peterstorm/.local/share/reclaw/stop-audit.log'";
+        ExecStopPost = stopAudit;
         Restart = "on-failure";
         RestartSec = "10s";
       };
@@ -160,25 +168,10 @@
         WORKSPACE_PATH = "/home/peterstorm/dev/claude-plugins/reclaw/workspace";
         SKILLS_DIR = "/home/peterstorm/dev/claude-plugins/reclaw/workspace/skills";
         PERSONALITY_PATH = "/home/peterstorm/dev/claude-plugins/reclaw/workspace/personality.md";
-        # 2026-11-24: back on the Claude Code backend per user request (was
-        # pi since 2026-11-21). Runs without a per-skill model take the CLI
-        # default from ~/.claude/settings.json — managed in
-        # roles/home-manager/core-apps/claude, pinned to claude-opus-5.5 at
-        # effortLevel medium (same change, 2026-11-24). Claude uses ~/.claude
-        # OAuth (.credentials.json), not sops keys. The RECLAW_PI_* pins below
-        # only reach Pi runs (skills declaring `backend: pi`), so they stay —
-        # switching back is a one-line change.
-        # 2026-11-24 (afternoon): back on pi per user request, onto the local
-        # DeepSeek primary (see RECLAW_PI_MODEL below). A chat conversation
-        # keeps the backend it captured at ingress until /new, so this flips
-        # new conversations and scheduled skills; claude stays the CLI default.
-        # 2026-12-03: still pi; the inference target moved to GitHub Copilot's
-        # claude-sonnet-5.5 (RECLAW_PI_PROVIDER / RECLAW_PI_MODEL below). A
-        # conversation that fell back to Claude stays there until /new (reclaw
-        # ADR 0015), so /new is what moves chat onto the new pin.
-        # 2026-12-17: back on the Claude Code backend per user request (CLI
-        # default: claude-opus-5.5 at effortLevel medium, ~/.claude/settings.json).
-        # Pi pins below stay for skills declaring `backend: pi`.
+        # Claude is the primary (since 2026-12-17), with its own OAuth login in ~/.claude, not a sops key. Its model is
+        # RECLAW_CLAUDE_MODEL below. A chat keeps the backend it started or fell back on until /new (reclaw ADR 0015), so
+        # a change here reaches new chats and the scheduled skills. The RECLAW_PI_* pins reach every pi run: skills that
+        # declare `backend: pi`, the pi entry of RECLAW_CHAT_FALLBACK, and chats that are already on pi.
         AGENT_BACKEND = "claude";
         # 2026-11-28: chat falls back to Claude when the pi provider cannot
         # serve (unreachable, rate limited, quota, auth — the same trigger set
@@ -235,8 +228,9 @@
         # named a desktop model that does not exist on this provider.
         RECLAW_PI_MODEL = "claude-sonnet-5.5:medium";
         AUTHORIZED_USER_IDS = "5061662914";
-        # Reviews of the Fugue host in roles/fugue are shown in the chat (reclaw docs/adr/0027). The token is that role's.
-        FUGUE_URL = "http://127.0.0.1:3700";
+        # Reviews of the Fugue host in roles/fugue are shown in the chat (reclaw docs/adr/0027). The port and the token
+        # are that role's, so this role does not evaluate without it.
+        FUGUE_URL = "http://127.0.0.1:${config.systemd.user.services.fugue.environment.PORT}";
         OBSIDIAN_VAULT_PATH = "/home/peterstorm/dev/notes/remotevault";
         TZ = "Europe/Copenhagen";
         # Location for skills that fetch weather/sun (open-meteo, etc).

@@ -163,8 +163,7 @@
             name = "desktop";
             roles = [ "core" "ssh" "wifi" "efi" "bluetooth" "dual-desktop-plasma" "nvidia-graphics" ];
             hmUsers = [
-              # No sops-homelab: the Gemini key it carried is no longer needed
-              # (cortex embeds locally). Of the homelab-sync roles only the
+              # Of the homelab-sync roles only the
               # vault's git sync (~/dev/notes, pushed with a notes-only deploy
               # key); Obsidian Sync, vdirsyncer and sonarr run on the homelab box.
               { username = "peterstorm"; roles = [ "core-apps" "window-manager/xmonad" "dunst" "desktop-audio" "obsidian-git-sync" ]; }
