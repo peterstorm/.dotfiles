@@ -197,4 +197,13 @@ Replaced the retired 2.35 bpw TrellisMX core v4 behind the same `deepseek` prima
   6.40M <= 8.55M` KV, giving ARTEX 4 tasks × 3 workers instead of 2). Pi's catalog entry adds
   `"image"` input (vision) alongside `"text"`. Like Flare `0.7.9`, `0.8.0` takes `--mtp-draft-tokens 7
   --kv-cache-limit memory` with no adaptive-verification CLI flags.
-- **Desktop boot & verification.** *(Pending completion of the initial download; recorded below once booted and verified.)*
+- **Desktop boot & verification (2026-12-31, 400W TDP, disk Engram, 32G row cache, 16G prefix cache):**
+  - `download-ds41-1214-trellismx.sh --verify` re-hashed all 104 files (`372.26 GiB`): `PACKAGE OK`.
+  - **Boot + acceptance:** **26 s** wall time (`183.3 GiB` weights loaded in `20.5 s`, `208` CUDA
+    graphs uploaded in **`0.8 s`**); `90.76 GiB/GPU` loaded; **`8,635,136` pure-VRAM KV tokens**
+    (`7.3 GiB`, `33,731` KV pages/GPU, `1,022` shared snapshot slots); healthy, authenticated,
+    exact id (`deepseek-v4.1-flash-1214-trellismx-tp2`), `:8011` Prometheus bridge verified,
+    promoted to `restart=unless-stopped`.
+  - **Smoke checks (C=1, temperature 0, reasoning `low`):** cold Python coding (300 tok) decoded at
+    **`320.2 tok/s`** (`0.94 s`), warm Rust coding (512 tok) at **`435.7 tok/s`** (`1.18 s`);
+    two-color (red/blue) 64×64 PNG vision check read both halves accurately.
