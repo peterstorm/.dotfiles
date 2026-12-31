@@ -204,7 +204,7 @@ DeepSeek-V4.1-Flash-1017 model (`warmind`, the 1017 `deepseek`, `trellis`) retir
 with its weights; `warmind` returned on 2026-12-17 as WARMIND-1214. Every GLM-5.3 model retired on
 2026-12-26 with its weights. What Pi offers now:
 
-- `desktop-vllm/deepseek-v4.1-flash-1214-trellismx-tp2` — the `deepseek` primary since 2026-12-16 (Pi's default model until 2026-12-29): DeepSeek-V4.1-Flash-1214 as Local Inference Lab's signed TrellisMX 2.35 bpw package (calibrated pre-QAD) on their Flare 0.7.4, every weight resident on the GPUs, the Engram tables read from the NVMe (their own 16K-record dataset), DSpark MTP 7, 8 slots, ~6.60M KV tokens, text only (core v3). Measured headless on desktop: 229 tok/s decode at c1, 542 aggregate at c8, ~21-22k tok/s prefill; on the paired task bench's 8 tasks × 3 reps it passed 24/24 (mean 43 s, 12.6K completion tokens a task, no Flare HTTP 500). The engine serves 1,048,576 tokens; the catalog caps it at **400K**. Known risk carried over from the 1017 package: Flare answers HTTP 500 when the model emits a tool call with a repeated argument name. No toggle counterpart. Runbook `scripts/inference/runbooks/ds41-1214-trellismx-flare-runbook-2026-12-16.md`.
+- `desktop-vllm/deepseek-v4.1-flash-1214-trellismx-tp2` — the `deepseek` primary since 2026-12-16 (upgraded on 2026-12-31 from 2.35 bpw TrellisMX to Local Inference Lab's signed BVT v4.1 `HYB-E4M3` 2.54 bpw megakernel on Flare 0.8.0): `gb202-tp2-dcp2`, every weight resident on both GPUs, Engram tables read from NVMe (its own 16K-record dataset), DSpark MTP 7, 16 of 32 slots, 8.55M+ KV tokens, text and images (vision), **400K** catalog cap of the engine's 1M. No toggle counterpart. Runbook `scripts/inference/runbooks/ds41-1214-trellismx-flare-runbook-2026-12-16.md` (*BVT v4.1*).
 - `desktop-vllm/deepseek-v4.1-flash-1214-native` — the `deepseek-1214` primary since 2026-12-15: DeepSeek's 1214 release (DeepSeek-V4.1-Flash-1214) on ds4-native behind Maya's server, in its own container (`ds41-1214-native`), every served file built from its own released Checkpoint (no GGUF): Experts streamed from the NVMe, DSpark, the Engram copy, 262,144-token context, the 1017 profile's settings (4 Lanes). Toggles with `warmind`. Runbook `scripts/inference/runbooks/ds41-1214-native-runbook-2026-12-14.md`.
 - `desktop-vllm/warmind-1214-native` — the `warmind` primary since 2026-12-17: jcartu's WARMIND-1214 (a norm-preserving subspace abliteration of 1214's 132 `attn.wo_b` and `ffn.shared_experts.w2` tensors in layers 4-36; every other tensor DeepSeek's) on the same launcher as `deepseek-1214` (`WEIGHTS=warmind`), in its own container (`ds41-1214-warmind-native`): 1214's Checkpoint, Expert store, layout file and Engram copy with WARMIND's Backbone, which the build checks byte for byte against DeepSeek's. Same 262K context and 4 Lanes. Toggle counterpart of `deepseek-1214`, and what ARTEX runs after `/switch warmind`. Runbook: the `ds41-1214-native` one, *WARMIND-1214*.
 - `desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2` and `desktop-warmind/warmind-1214-duo-tp2` — the `duo` and `duo-warmind` primaries (since 2026-12-19; on jcartu's DUO **v4.0**, PAIR8K 2.60 bpw on Flare 0.7.9, since 2026-12-25): stock 1214 and WARMIND-1214 from **one** container, chosen per request by `steering_scale`. The stock one is **Pi's default model** since 2026-12-29. The second provider is desktop's `warmind-duo-proxy` (:8002), which adds the steering Pi cannot send. `/switch duo` ↔ `/switch duo-warmind`, or toggle from a session on either, reloads nothing. 8 slots shared by both, text and images, 400K catalog cap. Runbook `scripts/inference/runbooks/ds41-1214-duo-flare-runbook-2026-12-19.md`.
@@ -230,7 +230,7 @@ scripts/inference/switch-primary.sh status
 It refuses to cut over while :8000 has requests in flight, and brings the previous
 primary back if the new one fails to start. Every engine answers **any** model id with
 whatever is loaded, so a pinned session keeps working across a switch — with its
-entry's limits: the default, `deepseek` (1214 TrellisMX), is a 400K entry, so a session pinned to it
+entry's limits: Pi's default, `duo`, and `deepseek` (1214 BVT v4.1) are 400K entries, so a session pinned to either
 and switched to a 262K engine (`deepseek-1214`) keeps a window that engine cannot fill; `/switch`
 moves the session onto the served id's own entry. The switcher prints the id that matches what now serves.
 
@@ -264,13 +264,13 @@ ARTEX runs at once, all through ARTEX's HTTP API, hot-applied, no restart:
   ARTEX's other profiles are never edited, only deactivated by the activation.
 - **The agent shape.** Each engine decodes a fixed number of requests at once (its Lanes,
   read from the launchers by the tests): ds4-native 4, Flare what each
-  package's pins serve (8; Nano and Glimmer 16). An
+  package's pins serve (`duo` 8; `deepseek`, Nano and Glimmer 16). An
   ARTEX task calls the model from one planner plus `workers` workers, so `/switch` sets
   the widest shape whose callers fit, with task concurrency on:
 
   | primaries | Lanes | workers a task | tasks at once |
   |---|---|---|---|
-  | `deepseek` (Flare, 1214 TrellisMX) | 8 | 3 | 2 |
+  | `deepseek` (Flare, 1214 BVT v4.1) | 16 | 3 | 4 |
   | `duo`, `duo-warmind` (Flare, one DUO container) | 8 | 3 | 2 |
   | `nano`, `nano-warmind` (Flare, one DUO container) | 16 | 3 | 4 |
   | `glimmer`, `glimmer-warmind` (Flare, one DUO container) | 16 | 3 | 4 |
@@ -679,7 +679,7 @@ launcher, then restart every Pi session, and only then add a list. To go back, t
 
 A parallel `subagent` call names at most 8 tasks and runs up to 8 at once
 (`MAX_PARALLEL_TASKS`, `MAX_CONCURRENCY` in `extensions/subagent/index.ts`; separate knobs).
-8 matches desktop: `deepseek` and `duo` serve 8 slots (Nano and Glimmer 16), and ds4-native runs 4 Lanes and keeps the
+8 matches desktop's `duo` container (8 slots; `deepseek`, Nano and Glimmer serve 16), and ds4-native runs 4 Lanes and keeps the
 rest alive in its queue.
 
 Every child receives one routing decision snapshotted at the beginning of its parent tool

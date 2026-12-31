@@ -3,10 +3,9 @@
 # TRELLISMX_PROFILE names it from a fixed list, never a path, so nothing in the caller's
 # environment can make these scripts source an arbitrary file:
 #   1017 (default)  this directory: the `trellis` primary (since 2026-12-13)
-#   1214            deepseek/ds41-1214-trellismx, whose pins source these and override only
-#                   the package, the runtime image (Flare 0.7.5, its image tag and
-#                   TRELLISMX_RUNTIME_ENV), its names and its root; its run and switch scripts
-#                   are wrappers that set TRELLISMX_PROFILE=1214
+#   1214            deepseek/ds41-1214-trellismx: Local Inference Lab's BVT v4.1 HYB-E4M3 2.54 bpw
+#                   megakernel (gb202-tp2-dcp2, C=32 core, 16 slots, vision) on Flare 0.8.0; its
+#                   wrappers set TRELLISMX_PROFILE=1214, and switch-primary.sh serves it as deepseek
 #   duo             deepseek/ds41-1214-duo: jcartu's WARMIND-1214 DUO core (v4.0, 2.60 bpw, stock
 #                   and WARMIND per request) on Flare 0.7.9; its wrappers set
 #                   TRELLISMX_PROFILE=duo, and switch-primary.sh serves it as duo/duo-warmind

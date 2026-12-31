@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Switch desktop's primary model: nine served models on two engines, one container at a time.
-#   deepseek           deepseek-v4.1-flash-1214-trellismx-tp2       Flare 0.7.5  (deepseek/ds41-1214-trellismx/switch-ds41-1214-trellismx.sh: 1214's 2.35 bpw TrellisMX package)
+#   deepseek           deepseek-v4.1-flash-1214-trellismx-tp2       Flare 0.8.0  (deepseek/ds41-1214-trellismx/switch-ds41-1214-trellismx.sh: 1214's 2.54 bpw BVT v4.1 megakernel)
 #   deepseek-1214      deepseek-v4.1-flash-1214-native              ds4-native + Maya  (deepseek/ds41-1214-native/run-ds41-1214-native.sh: built from 1214's own Checkpoint)
 #   warmind            warmind-1214-native                          ds4-native + Maya  (same launcher, WEIGHTS=warmind: jcartu's WARMIND-1214 Backbone)
 #   duo                deepseek-v4.1-flash-1214-duo-tp2             Flare  (deepseek/ds41-1214-duo/switch-ds41-1214-duo.sh: jcartu's WARMIND-1214 DUO core, stock by default)
@@ -26,8 +26,9 @@
 # Retired: every GLM-5.3 primary (glm and uncensored on Hyperflare, 2026-12-26, with their weights,
 # images and scripts; the ds4-native ones on 2026-12-08) and the 1017 primaries (2026-12-16; their
 # launchers stay as catalog profiles: one that holds the GPUs is refused like any other, so stop
-# it by hand before switching). `deepseek` has been 1214's TrellisMX package since 2026-12-16, and
-# `warmind` 1214's own derivative since 2026-12-17.
+# it by hand before switching). `deepseek` was 1214's 2.35 bpw TrellisMX package from 2026-12-16
+# until 2026-12-31, when BVT v4.1 2.54 bpw replaced it, and `warmind` has been 1214's own
+# derivative since 2026-12-17.
 #
 # Usage: switch-primary.sh [toggle|PRIMARY|status]   (default: toggle)
 #   toggle    stock <-> uncensored on ds4-native: deepseek-1214 <-> warmind; refused on

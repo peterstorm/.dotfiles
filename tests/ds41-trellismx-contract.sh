@@ -28,7 +28,6 @@ SWITCH_LIB="$ROOT/scripts/inference/shared/hyperflare-switch.sh"
 WORKSTATION="$ROOT/scripts/inference/shared/hyperflare-workstation.sh"
 CATALOG="$ROOT/scripts/inference/shared/inference-profile-catalog.sh"
 SWITCH_PRIMARY="$ROOT/scripts/inference/switch-primary.sh"
-PI_MODELS="$ROOT/pi/models.json"
 RUNBOOK_NAME="ds41-trellismx-flare-runbook-2026-12-13.md"
 RUNBOOK="$ROOT/scripts/inference/runbooks/$RUNBOOK_NAME"
 INDEX="$ROOT/scripts/inference/INDEX.md"
@@ -232,17 +231,10 @@ contains "$SWITCH_PRIMARY" '-u TRELLISMX_PROFILE PCIE_PERF_CHECK=bypass)'
   || fail "select-pins.sh without TRELLISMX_PROFILE must serve the 1017 package"
 ! (TRELLISMX_PROFILE=../../etc bash -c "source '$DIR/select-pins.sh'" 2>/dev/null) || fail "select-pins.sh accepted a profile outside its list"
 bash "$ROOT/tests/switch-primary-unit.sh" >/dev/null || fail "switch-primary decision core failed its unit tests"
-# Pi no longer offers the 1017 package's id; the deepseek primary's entry (1214) carries the
-# 400K cap, text input and max thinking this one had (owner's choice, 2026-12-13).
+# Pi no longer offers the retired 1017 package's id (the 1214 contract verifies deepseek's own entry).
 # shellcheck source=tests/lib/pi-catalog.sh
 source "$ROOT/tests/lib/pi-catalog.sh"
 assert_not_in_pi_catalog "$SERVED"
-jq -e '
-  .providers["desktop-vllm"].models
-  | map(select(.id == "deepseek-v4.1-flash-1214-trellismx-tp2"))
-  | length == 1 and .[0].contextWindow == 400000 and .[0].input == ["text"]
-    and .[0].defaultThinkingLevel == "max" and .[0].compat.thinkingFormat == "deepseek"
-' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry the deepseek primary with its 400K cap, text input and max thinking"
 
 # --- documentation ---------------------------------------------------------------
 [ -f "$RUNBOOK" ] || fail "runbook missing: ${RUNBOOK#"$ROOT"/}"

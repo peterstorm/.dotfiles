@@ -105,7 +105,7 @@ const isPrimary = (word: string): word is Primary => (PRIMARIES as readonly stri
 
 const REQUEST_HELP: Readonly<Record<SwitchRequest, string>> = {
 	toggle: "stock <-> uncensored: deepseek-1214 <-> warmind (none on deepseek); duo <-> duo-warmind, nano <-> nano-warmind and glimmer <-> glimmer-warmind only from a session on one of the two, while its container serves",
-	deepseek: "DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare (8 slots, 400K context cap)",
+	deepseek: "DeepSeek-V4.1-Flash-1214 BVT v4.1 2.54 bpw megakernel on Flare 0.8.0 (16 slots, vision, 400K context cap)",
 	"deepseek-1214": "stock DeepSeek-V4.1-Flash-1214 on ds4-native (exact MXFP4), built from its own Checkpoint",
 	warmind: "WARMIND-1214 (jcartu's abliterated 1214) on ds4-native: deepseek-1214 with WARMIND's Backbone",
 	duo: "stock DeepSeek-V4.1-Flash-1214 from jcartu's WARMIND-1214 DUO v4.0 core (PAIR8K 2.60 bpw) on Flare (:8000; instant to and from duo-warmind)",

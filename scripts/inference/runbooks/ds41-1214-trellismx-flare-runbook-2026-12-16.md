@@ -2,8 +2,11 @@
 
 ## Status
 
-**The `deepseek` primary since 2026-12-16** (`switch-primary.sh deepseek`, Pi's `/switch deepseek`;
-Pi's default model). On the same day every DeepSeek-V4.1-Flash-1017 profile retired with its
+**Current (since 2026-12-31):** see [*BVT v4.1 HYB-E4M3 2.54 bpw Megakernel on Flare 0.8.0*](#bvt-v41-hyb-e4m3-254-bpw-megakernel-on-flare-080-2026-12-31)
+below (`deepseek` primary; `duo` replaced `deepseek` as Pi's default model on 2026-12-29). The
+sections between here and *BVT v4.1* record the retired 2.35 bpw TrellisMX history.
+
+**The `deepseek` primary since 2026-12-16** (`switch-primary.sh deepseek`, Pi's `/switch deepseek`). On the same day every DeepSeek-V4.1-Flash-1017 profile retired with its
 weights (`warmind`, the 1017 native `deepseek`, and `trellis`, this package's 1017 predecessor): see
 INDEX.md, *Retired 2026-12-16*. `deepseek-1214` (the same model, exact MXFP4 on ds4-native) stays a
 primary beside it.
@@ -160,3 +163,47 @@ from the Hub. Card KLD against native 1214 MXFP4: 0.1006 (2K) / 0.0995 (8K), aga
 - **Boot (desktop).** Healthy, authenticated, exact id, decodes, `:8011` bridge; **10,300,672 KV
   tokens** (80,474 pages a GPU; v3: 6,599,808, so +56 %). The card's stock-0.7.5 figure is 10.35M. A single unbenched C=1 request decoded at 217 tok/s.
   The paired task bench and the throughput probe have not been re-run on v4.
+
+## BVT v4.1 HYB-E4M3 2.54 bpw Megakernel on Flare 0.8.0 (2026-12-31)
+
+Replaced the retired 2.35 bpw TrellisMX core v4 behind the same `deepseek` primary names
+(`ds41-1214-flash-trellismx-tp2`, `deepseek-v4.1-flash-1214-trellismx-tp2`, dataset
+`/models/ds41/trellismx-1214`), as `duo` v4.0 replaced 2.65 v2.1:
+
+- **Package.** [`local-inference-lab/DeepSeek-V4.1-Flash-1214-BVT4.1-HYB-E4M3-2.54bpw-QAD-FLARE`](https://huggingface.co/local-inference-lab/DeepSeek-V4.1-Flash-1214-BVT4.1-HYB-E4M3-2.54bpw-QAD-FLARE)
+  @ `75f397ea` (`gb202-tp2-202612311813`: single-launch spill-free `Bvt33DecodeLayerKernel`
+  megakernel, Symmetric-KL `0.55/0.45` QAD v2.2 + EidoCal-PTQ v1.2.1-clean). One deployment
+  (`gb202-tp2-dcp2`, 100 % VRAM-resident, DCP=2 KV, vision `image_concurrency=4`, `MTP-7`).
+  Closure: **104 files, 372.26 GiB** (drops 3 card SVGs under `assets/`). Same Local Inference Lab
+  signing key (`937c0143…`, `publisher.json` byte-identical to 1017/2.35).
+  - Card fidelity vs native 1214 teacher: `2K` KLD `0.0948` (rev `0.0985`), `8K` KLD `0.0875`
+    (`90.49%` T1, rev `0.0924`), live `OOD-15` `0.02711` (`93.33%` T1), 8/8 polyglot coding
+    languages improved over 2.60 bpw (`-14.3%` fwd / `-18.8%` rev).
+  - Card speed (`2× RTX PRO 6000`, 600W, RAM Engram, `C=32`): `8.55M` pure-VRAM KV (`1,012`
+    snaps), `1.7 s` graph upload, `487–497 AVG / 705 MAX tok/s` coding, `317 → 2,129 tok/s`
+    decode @ 32K (`C=1..32`), `31.9K tok/s` 128K prefill.
+- **Storage & Engram block-clone.** The 8 Engram files (`188.83 GiB`,
+  `deployments/gb202-tp2-dcp2/engram-{0,1}-shard-{0,1}-{weights,scales}.safetensors`) are
+  byte-for-byte identical to `warmind-1214-duo-v4`'s (and retired 2.35's), so they were ZFS
+  block-cloned (`cp`) inside `rpool` directly into
+  `/models/ds41/trellismx-1214/package/deployments/gb202-tp2-dcp2/` (preserving 16K blocks with 0
+  extra pool allocation), and only the remaining 96 closure files (`183.42 GiB`) downloaded.
+- **Runtime.** Flare `v0.8.0` (`73a95ac8`) built via `Dockerfile.flare-binary` over LIL's pinned
+  base image (`sha256:9316fad2…`), verified by tarball SHA-256 (`58faeb0d…`) and `flare --version`:
+
+      TRELLISMX_PROFILE=1214 scripts/inference/deepseek/ds41-trellismx/build-ds41-trellismx-image.sh
+
+- **Serving & ARTEX.** Captured for `32` slots; serves **`16` slots** by default (`16 × 400K =
+  6.40M <= 8.55M` KV, giving ARTEX 4 tasks × 3 workers instead of 2). Pi's catalog entry adds
+  `"image"` input (vision) alongside `"text"`. Like Flare `0.7.9`, `0.8.0` takes `--mtp-draft-tokens 7
+  --kv-cache-limit memory` with no adaptive-verification CLI flags.
+- **Desktop boot & verification (2026-12-31, 400W TDP, disk Engram, 32G row cache, 16G prefix cache):**
+  - `download-ds41-1214-trellismx.sh --verify` re-hashed all 104 files (`372.26 GiB`): `PACKAGE OK`.
+  - **Boot + acceptance:** **26 s** wall time (`183.3 GiB` weights loaded in `20.5 s`, `208` CUDA
+    graphs uploaded in **`0.8 s`**); `90.76 GiB/GPU` loaded; **`8,635,136` pure-VRAM KV tokens**
+    (`7.3 GiB`, `33,731` KV pages/GPU, `1,022` shared snapshot slots); healthy, authenticated,
+    exact id (`deepseek-v4.1-flash-1214-trellismx-tp2`), `:8011` Prometheus bridge verified,
+    promoted to `restart=unless-stopped`.
+  - **Smoke checks (C=1, temperature 0, reasoning `low`):** cold Python coding (300 tok) decoded at
+    **`320.2 tok/s`** (`0.94 s`), warm Rust coding (512 tok) at **`435.7 tok/s`** (`1.18 s`);
+    two-color (red/blue) 64×64 PNG vision check read both halves accurately.

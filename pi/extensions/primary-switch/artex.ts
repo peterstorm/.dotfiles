@@ -19,7 +19,7 @@ import type { Primary } from "./switch.js";
 /**
  * The engines the primaries run on, as their launches configure them. `flare-duo`, `flare-nano`
  * and `flare-glimmer` are Flare serving the WARMIND-1214, Nano and Glimmer DUO cores, whose slot
- * counts are pinned apart from TrellisMX's.
+ * counts are pinned apart from the `deepseek` primary's (`ds41-1214-trellismx`, BVT v4.1).
  */
 export type Engine = "ds4-native" | "flare" | "flare-duo" | "flare-nano" | "flare-glimmer";
 
@@ -43,7 +43,7 @@ export const ENGINE_OF: Readonly<Record<Primary, Engine>> = Object.freeze({
  */
 export const ENGINE_LANES: Readonly<Record<Engine, number>> = Object.freeze({
 	"ds4-native": 4,
-	flare: 8,
+	flare: 16,
 	"flare-duo": 8,
 	"flare-nano": 16,
 	"flare-glimmer": 16,
