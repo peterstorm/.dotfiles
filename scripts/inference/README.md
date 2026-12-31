@@ -7,7 +7,7 @@ in `runbooks/` are the source of truth for rationale; the contract tests in
 launchers, runbooks and contracts; retired runbooks live in `runbooks/archive/`.
 
 **Primaries.** Pi offers nine local models, listed with their pins in
-[INDEX.md](INDEX.md): DeepSeek-V4.1-Flash-1214 as TrellisMX 2.35 bpw on Flare (`deepseek`),
+[INDEX.md](INDEX.md): DeepSeek-V4.1-Flash-1214 as BVT v4.1 2.54 bpw megakernel on Flare 0.8.0 (`deepseek`),
 on ds4-native (`deepseek-1214`, and `warmind` with jcartu's Backbone) and as the
 WARMIND-1214 DUO on Flare (`duo`, Pi's default, and `duo-warmind`: one container), and NemoChonk Nano-95B as a DUO
 on one GPU (`nano`, `nano-warmind`: one container), and Muse Glimmer 1.5 30B the same way

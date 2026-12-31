@@ -125,7 +125,7 @@ describe("syncing over HTTP", () => {
 			registry: registry(),
 			credentialsPath: goodCredentials(),
 		});
-		expect(sync).toMatchObject({ kind: "synced", target: { model: "deepseek-v4.1-flash-1214-trellismx-tp2", contextWindowK: 400, shape: { workers: 3, tasks: 2 } } });
+		expect(sync).toMatchObject({ kind: "synced", target: { model: "deepseek-v4.1-flash-1214-trellismx-tp2", contextWindowK: 400, shape: { workers: 3, tasks: 4 } } });
 		expect(requests.filter((r) => r === "POST /api/auth/login")).toHaveLength(1);
 		expect(fake.rows().find((row) => row.name === MANAGED_PROFILE)).toMatchObject({
 			model: "deepseek-v4.1-flash-1214-trellismx-tp2",
@@ -135,7 +135,7 @@ describe("syncing over HTTP", () => {
 			api_key: "desktop-key",
 		});
 		expect(fake.rows().find((row) => row.id === 3)?.is_default).toBe(false);
-		expect(fake.settings()).toEqual({ workers: 3, task_concurrency_enabled: true, task_concurrency_limit: 2 });
+		expect(fake.settings()).toEqual({ workers: 3, task_concurrency_enabled: true, task_concurrency_limit: 4 });
 
 		requests = [];
 		const again = await syncArtexToPrimary("deepseek", "deepseek-v4.1-flash-1214-trellismx-tp2", "apply", { registry: registry(), credentialsPath: goodCredentials() });

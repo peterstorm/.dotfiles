@@ -43,7 +43,7 @@ export const ENGINE_OF: Readonly<Record<Primary, Engine>> = Object.freeze({
  */
 export const ENGINE_LANES: Readonly<Record<Engine, number>> = Object.freeze({
 	"ds4-native": 4,
-	flare: 8,
+	flare: 16,
 	"flare-duo": 8,
 	"flare-nano": 16,
 	"flare-glimmer": 16,

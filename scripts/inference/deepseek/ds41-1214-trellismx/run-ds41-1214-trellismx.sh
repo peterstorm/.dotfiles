@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# DeepSeek-V4.1-Flash-1214 TrellisMX 2.35 bpw on Flare, TP2: the 1017 profile's run script
-# (deepseek/ds41-trellismx/run-ds41-trellismx.sh) serving this package. Everything but the
-# package, its names and its root is the 1017 profile's: the image, the trust pins, the card's
-# serving settings, every knob (MAX_CONCURRENCY, EMBEDDING_TABLES, ROW_CACHE, PREFIX_CACHE,
-# SCHEDULER, PCIE_PERF_CHECK) and the workstation gates. Same modes:
+# DeepSeek-V4.1-Flash-1214 BVT v4.1 HYB-E4M3 2.54 bpw on Flare 0.8.0, TP2 DCP=2: the shared
+# Flare run script (deepseek/ds41-trellismx/run-ds41-trellismx.sh) serving this package. Trust
+# pins, host budgets, knobs (MAX_CONCURRENCY, EMBEDDING_TABLES, ROW_CACHE, PREFIX_CACHE,
+# SCHEDULER, PCIE_PERF_CHECK) and workstation gates are shared; pins.sh pins the package, Flare
+# 0.8.0 runtime, deployment, 16-slot default concurrency, names and root. Same modes:
 #
 #   run-ds41-1214-trellismx.sh --preflight | --identity | [--launch]
 #
