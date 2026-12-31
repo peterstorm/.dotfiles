@@ -38,10 +38,6 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            {
-              "model": "google-ai-ultra/gemini-4-neon",
-              "thinkingLevel": "high"
-            },
             "local"
           ]
         },
@@ -138,10 +134,6 @@
           "backends": [
             {
               "model": "agy/gemini-4-neon",
-              "thinkingLevel": "high"
-            },
-            {
-              "model": "google-ai-ultra/gemini-4-neon",
               "thinkingLevel": "high"
             },
             "local"
