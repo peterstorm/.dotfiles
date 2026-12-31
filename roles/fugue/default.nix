@@ -1,0 +1,109 @@
+# A Fugue host for my own DAGs, and the merge desk that starts runs on it (github.com/peterstorm/home-dags). Reviews
+# are shown by reclaw (roles/reclaw: FUGUE_URL, FUGUE_TOKEN). Both services run from a checkout of that repository, as
+# reclaw does; its README says how to update them and what to do when the Redis below is lost.
+{ config, lib, pkgs, util, ... }:
+
+let
+  checkout = "/home/peterstorm/dev/agentic/home-dags";
+  port = 3700; # home-dags' README and FUGUE_URL in roles/reclaw name it too
+  redisPort = 6382;
+  owned = { owner = "peterstorm"; group = "users"; };
+
+  # `gh auth token` instead of a copy of the token in sops: it follows the login. The user is named, because the
+  # active account can be the company's.
+  withGitHub = name: command: pkgs.writeShellApplication {
+    inherit name;
+    runtimeInputs = [ pkgs.gh pkgs.bun pkgs.git ];
+    text = ''
+      GITHUB_TOKEN=$(gh auth token --hostname github.com --user peterstorm)
+      export GITHUB_TOKEN
+      exec ${command}
+    '';
+  };
+  host = withGitHub "fugue-host" "bun --preload ./scripts/loopback-only.ts node_modules/@fuguejs/host/src/main.ts";
+  desk = withGitHub "merge-desk" "bun scripts/merge-desk.ts";
+in
+(util.sops.mkSecretsAndTemplatesConfig
+  [
+    (util.sops.hostSecret "fugue-admin-token" "fugue.yaml" "admin_token" owned)
+    (util.sops.hostSecret "fugue-token-store-keys" "fugue.yaml" "token_store_keys" owned)
+    (util.sops.hostSecret "fugue-team-token" "fugue.yaml" "team_token" owned)
+  ]
+  [
+    ({ config }: {
+      name = "fugue-env";
+      content = ''
+        ADMIN_TOKEN=${config.sops.placeholder."fugue-admin-token"}
+        FUGUE_TOKEN_STORE_KEYS=${config.sops.placeholder."fugue-token-store-keys"}
+      '';
+    } // owned)
+    ({ config }: {
+      name = "merge-desk-env";
+      content = "FUGUE_TOKEN=${config.sops.placeholder."fugue-team-token"}\n";
+    } // owned)
+  ]
+  {
+    # Its own instance, not reclaw's: Fugue keeps waiting runs and the team token's digest here, so nothing may be
+    # evicted, and a full one must not take reclaw's queues with it.
+    services.redis.servers.fugue = {
+      enable = true;
+      port = redisPort;
+      settings = {
+        appendonly = "yes";
+        appendfsync = "everysec";
+        maxmemory = "256mb";
+        maxmemory-policy = "noeviction";
+      };
+    };
+
+    systemd.user.services.fugue = {
+      description = "Fugue host for my own DAGs";
+      after = [ "network.target" ];
+      wantedBy = [ "default.target" ];
+      startLimitBurst = 5;
+      startLimitIntervalSec = 300;
+      environment = {
+        PORT = toString port;
+        REDIS_URL = "redis://127.0.0.1:${toString redisPort}";
+        DAGS_LOCAL_PATH = checkout;
+        DAGS_REPO_URL = "https://github.com/peterstorm/home-dags"; # required, and unused with a local path
+        HITL_REVIEWS_VIA_API = "true";
+        # The host wants a model provider although no DAG here calls one. This is not a key.
+        LLM_PROVIDER = "anthropic";
+        ANTHROPIC_API_KEY = "no-dag-here-calls-a-model";
+        TZ = "Europe/Copenhagen";
+      };
+      serviceConfig = {
+        WorkingDirectory = checkout;
+        EnvironmentFile = config.sops.templates."fugue-env".path;
+        ExecStart = "${host}/bin/fugue-host";
+        # Measured with 50 runs: 140 MB.
+        MemoryMax = "512M";
+        Restart = "on-failure";
+        RestartSec = "10s";
+      };
+    };
+
+    systemd.user.services.merge-desk = {
+      description = "Asks about pull requests that wait for a merge";
+      after = [ "fugue.service" ];
+      environment.FUGUE_URL = "http://127.0.0.1:${toString port}";
+      serviceConfig = {
+        Type = "oneshot";
+        WorkingDirectory = checkout;
+        EnvironmentFile = config.sops.templates."merge-desk-env".path;
+        ExecStart = "${desk}/bin/merge-desk";
+        StateDirectory = "merge-desk";
+        MemoryMax = "512M";
+        TimeoutStartSec = "4min";
+      };
+    };
+    systemd.user.timers.merge-desk = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnStartupSec = "2min";
+        OnUnitInactiveSec = "5min";
+      };
+    };
+  }
+) { inherit config lib; }
