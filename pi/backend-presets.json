@@ -39,7 +39,109 @@
               "thinkingLevel": "high"
             },
             {
-              "model": "openai-codex/gpt-6.3-astra",
+              "model": "google-ai-ultra/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            "local"
+          ]
+        },
+        "review": {
+          "only": true,
+          "backends": [
+            "gemini",
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            }
+          ]
+        },
+        "verify": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/claude-opus-5-5",
+              "thinkingLevel": "high"
+            },
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            "claude"
+          ]
+        }
+      },
+      "agents": {
+        "code-reviewer": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            "gemini"
+          ]
+        },
+        "architecture-tech-lead": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            "gemini"
+          ]
+        },
+        "silent-failure-hunter": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            "gemini"
+          ]
+        }
+      }
+    },
+    "default": {
+      "off": [],
+      "everything": {
+        "only": true,
+        "backends": [
+          "gemini",
+          {
+            "model": "agy/gemini-4-neon",
+            "thinkingLevel": "high"
+          }
+        ]
+      },
+      "work": {
+        "explore": {
+          "only": true,
+          "backends": [
+            "local",
+            "gemini"
+          ]
+        },
+        "plan": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "xhigh"
+            },
+            "gemini"
+          ]
+        },
+        "implement": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            {
+              "model": "google-ai-ultra/gemini-4-neon",
               "thinkingLevel": "high"
             },
             "local"
