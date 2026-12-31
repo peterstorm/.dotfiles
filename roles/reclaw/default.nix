@@ -170,12 +170,15 @@ in
         WORKSPACE_PATH = "/home/peterstorm/dev/claude-plugins/reclaw/workspace";
         SKILLS_DIR = "/home/peterstorm/dev/claude-plugins/reclaw/workspace/skills";
         PERSONALITY_PATH = "/home/peterstorm/dev/claude-plugins/reclaw/workspace/personality.md";
-        # Claude is the primary (since 2026-12-17), with its own OAuth login in ~/.claude, not a sops key. Its model is
+        # agy is the primary (since 2026-12-31), with its own login in a file (reclaw ADR 0028); its model is RECLAW_AGY_MODEL.
+        # Claude serves what agy cannot, with its own OAuth login in ~/.claude, not a sops key. Its model is
         # RECLAW_CLAUDE_MODEL below. A chat keeps the backend it started or fell back on until /new (reclaw ADR 0015), so
         # a change here reaches new chats and the scheduled skills. The RECLAW_PI_* pins reach every pi run: skills that
         # declare `backend: pi`, the pi entry of any fallback chain (a skill's `fallback:` or RECLAW_CHAT_FALLBACK), and
         # chats that are already on pi.
-        AGENT_BACKEND = "claude";
+        AGENT_BACKEND = "agy";
+        # An id from `agy models`; it includes the effort. Unset means agy's own default.
+        RECLAW_AGY_MODEL = "gemini-4-neon-high";
         # 2026-11-28: chat falls back to Claude when the pi provider cannot
         # serve (unreachable, rate limited, quota, auth — the same trigger set
         # as a skill's `fallback:`), like the scheduled skills already do. The
