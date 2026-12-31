@@ -21,6 +21,19 @@ let
       exec ${command}
     '';
   };
+  # An older Fugue ignores BIND_ADDRESS and listens on every interface, and the checkout decides which one is installed.
+  firstWithBindAddress = "0.28.0";
+  onlyWithBindAddress = pkgs.writeShellApplication {
+    name = "fugue-has-bind-address";
+    runtimeInputs = [ pkgs.jq pkgs.coreutils ];
+    text = ''
+      installed=$(jq -er .version node_modules/@fuguejs/host/package.json)
+      if ! printf '%s\n' ${firstWithBindAddress} "$installed" | sort -V -C; then
+        echo "Fugue $installed would listen on every interface: install ${firstWithBindAddress} or newer" >&2
+        exit 1
+      fi
+    '';
+  };
   host = withGitHub "fugue-host" "bun node_modules/@fuguejs/host/src/main.ts";
   desk = withGitHub "merge-desk" "bun scripts/merge-desk.ts";
 in
@@ -69,7 +82,7 @@ in
       startLimitIntervalSec = 300;
       environment = {
         PORT = toString port;
-        # Without it Fugue (0.28.0 or newer) listens on every interface, and Cilium needs this machine's firewall off.
+        # Without it Fugue listens on every interface, and Cilium needs this machine's firewall off.
         BIND_ADDRESS = "127.0.0.1";
         REDIS_URL = "redis://127.0.0.1:${toString redisPort}";
         DAGS_LOCAL_PATH = checkout;
@@ -83,6 +96,7 @@ in
       serviceConfig = {
         WorkingDirectory = checkout;
         EnvironmentFile = config.sops.templates."fugue-env".path;
+        ExecStartPre = "${onlyWithBindAddress}/bin/fugue-has-bind-address";
         ExecStart = "${host}/bin/fugue-host";
         # Measured with 50 runs: 140 MB.
         MemoryMax = "512M";
