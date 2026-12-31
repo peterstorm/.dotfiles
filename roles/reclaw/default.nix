@@ -1,6 +1,15 @@
 { config, pkgs, lib, util, ... }:
 
 let
+  # Skill directories owned by this dotfiles repo, exposed to agy chats via RECLAW_AGY_SKILLS.
+  # Verified by NixOS assertions below so renaming or deleting one fails evaluation instead of
+  # silently dropping skills at runtime.
+  dotfilesSkillDirs = [
+    "claude/project/meta/skills"
+    "claude/global/skills"
+    "pi/skills/impeccable"
+  ];
+
   # How many login sessions there were when the bot stopped, for telling a crash from a logout. A failed query is not zero sessions.
   stopAudit = pkgs.writeShellScript "reclaw-stop-audit" ''
     PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gnugrep pkgs.systemd ]}
@@ -84,10 +93,15 @@ in
     # Redis >= 8.10.1 writes RDB format 15 into Reclaw's multipart AOF; older
     # releases (nixpkgs once regressed to 8.8.1) cannot read it and leave the
     # durable BullMQ state offline. Upgrades are safe, downgrades are not.
-    assertions = [{
-      assertion = lib.versionAtLeast config.services.redis.package.version "8.10.1";
-      message = "reclaw: services.redis.package is ${config.services.redis.package.version}; need >= 8.10.1 to read Reclaw's RDB format 15 AOF.";
-    }];
+    assertions = [
+      {
+        assertion = lib.versionAtLeast config.services.redis.package.version "8.10.1";
+        message = "reclaw: services.redis.package is ${config.services.redis.package.version}; need >= 8.10.1 to read Reclaw's RDB format 15 AOF.";
+      }
+    ] ++ map (rel: {
+      assertion = builtins.pathExists (../.. + "/${rel}");
+      message = "reclaw: RECLAW_AGY_SKILLS path ${rel} does not exist in this dotfiles checkout.";
+    }) dotfilesSkillDirs;
     services.redis.servers.reclaw = {
       enable = true;
       port = 6381;
@@ -179,6 +193,14 @@ in
         AGENT_BACKEND = "agy";
         # An id from `agy models`; it includes the effort. Unset means agy's own default.
         RECLAW_AGY_MODEL = "gemini-4-neon-high";
+        # agy-backend.ts sets inheritCustomizations: false, so without this list agy chats
+        # discover no installed skills. Colon-separated absolute paths. `workstation-power` is
+        # intentionally omitted: every subcommand connects to 192.168.0.58/80 and reads
+        # ~/.config/sops or SSH keys, which agy's chat sandbox blocks.
+        RECLAW_AGY_SKILLS = lib.concatStringsSep ":" (
+          [ "/home/peterstorm/dev/claude-plugins/obsidian/skills/obsidian-vault" ]
+          ++ map (rel: "/home/peterstorm/.dotfiles/${rel}") dotfilesSkillDirs
+        );
         # 2026-11-28: chat falls back to Claude when the pi provider cannot
         # serve (unreachable, rate limited, quota, auth — the same trigger set
         # as a skill's `fallback:`), like the scheduled skills already do. The
