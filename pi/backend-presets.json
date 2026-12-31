@@ -2,7 +2,9 @@
   "schemaVersion": 1,
   "presets": {
     "all_gemini": {
-      "off": [],
+      "off": [
+        "local"
+      ],
       "everything": {
         "only": true,
         "backends": [
@@ -17,8 +19,11 @@
         "explore": {
           "only": true,
           "backends": [
-            "local",
-            "gemini"
+            "gemini",
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            }
           ]
         },
         "plan": {
@@ -38,7 +43,7 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "local"
+            "gemini"
           ]
         },
         "review": {
@@ -55,14 +60,10 @@
           "only": true,
           "backends": [
             {
-              "model": "agy/claude-opus-5-5",
-              "thinkingLevel": "high"
-            },
-            {
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "claude"
+            "gemini"
           ]
         }
       },
@@ -100,7 +101,9 @@
       }
     },
     "default": {
-      "off": [],
+      "off": [
+        "local"
+      ],
       "everything": {
         "only": true,
         "backends": [
@@ -115,8 +118,11 @@
         "explore": {
           "only": true,
           "backends": [
-            "local",
-            "gemini"
+            "gemini",
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            }
           ]
         },
         "plan": {
@@ -136,7 +142,7 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "local"
+            "gemini"
           ]
         },
         "review": {
@@ -153,14 +159,10 @@
           "only": true,
           "backends": [
             {
-              "model": "agy/claude-opus-5-5",
-              "thinkingLevel": "high"
-            },
-            {
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "claude"
+            "gemini"
           ]
         }
       },
@@ -193,6 +195,108 @@
               "thinkingLevel": "high"
             },
             "gemini"
+          ]
+        }
+      }
+    },
+    "local_gemini": {
+      "off": [],
+      "everything": {
+        "only": true,
+        "backends": [
+          "gemini",
+          {
+            "model": "agy/gemini-4-neon",
+            "thinkingLevel": "high"
+          },
+          "local"
+        ]
+      },
+      "work": {
+        "explore": {
+          "only": true,
+          "backends": [
+            "local",
+            "gemini"
+          ]
+        },
+        "plan": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "xhigh"
+            },
+            "gemini",
+            "local"
+          ]
+        },
+        "implement": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            "gemini",
+            "local"
+          ]
+        },
+        "review": {
+          "only": true,
+          "backends": [
+            "gemini",
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            "local"
+          ]
+        },
+        "verify": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            "gemini",
+            "local"
+          ]
+        }
+      },
+      "agents": {
+        "code-reviewer": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            "gemini",
+            "local"
+          ]
+        },
+        "architecture-tech-lead": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            "gemini",
+            "local"
+          ]
+        },
+        "silent-failure-hunter": {
+          "only": true,
+          "backends": [
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            },
+            "gemini",
+            "local"
           ]
         }
       }

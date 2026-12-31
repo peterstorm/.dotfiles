@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkS
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { parseModelRoutingPolicy } from "../model-routing/policy";
-import { NO_SESSION_BACKENDS, serializeSessionBackends, type SessionBackends } from "../model-routing/session-backends";
+import { NO_SESSION_BACKENDS, chosenBackends, chosenName, serializeSessionBackends, type SessionBackends } from "../model-routing/session-backends";
 import { namedBackends } from "./backends-command";
 import {
 	MAX_SYMLINK_HOPS,
@@ -241,6 +241,33 @@ describe("the tracked dotfiles backend-presets.json", () => {
 		if (!parsedPolicy.ok) return;
 
 		expect(presetBackendDefects(parsedPresets.value, namedBackends(parsedPolicy.value))).toEqual([]);
+	});
+
+	it("keeps local and Claude out of the Gemini-only presets and mixes local with Gemini in the hybrid", () => {
+		const piDir = join(import.meta.dir, "..", "..");
+		const parsedPresets = parsePresets(readFileSync(join(piDir, "backend-presets.json"), "utf8"));
+		expect(parsedPresets.ok).toBe(true);
+		if (!parsedPresets.ok) return;
+
+		const { all_gemini: allGemini, default: defaultPreset, local_gemini: localGemini } = parsedPresets.value;
+		expect(allGemini).toBeDefined();
+		expect(defaultPreset).toBeDefined();
+		expect(localGemini).toBeDefined();
+		if (allGemini === undefined || defaultPreset === undefined || localGemini === undefined) return;
+
+		for (const session of [allGemini, defaultPreset]) {
+			expect(session.off).toContain("local");
+			const backends = chosenBackends(session);
+			expect(backends.map(chosenName)).not.toContain("local");
+			expect(backends.some((backend) => backend.kind === "named" && backend.name === "claude")).toBe(false);
+			expect(backends.some((backend) => backend.kind === "model" && ["desktop-vllm", "llama.cpp", "claude"].includes(backend.model.provider))).toBe(false);
+			expect(backends.some((backend) => backend.kind === "model" && backend.model.id.includes("claude"))).toBe(false);
+		}
+
+		const hybridNames = chosenBackends(localGemini).map(chosenName);
+		expect(hybridNames).toContain("local");
+		expect(hybridNames).toContain("gemini");
+		expect(hybridNames).toContain("agy/gemini-4-neon");
 	});
 });
 
