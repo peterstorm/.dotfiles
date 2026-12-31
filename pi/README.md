@@ -21,6 +21,7 @@ pi/
 │   └── creative/     # Cinema skills → ~/dev/creative/.pi/skills/
 ├── models.json       # Custom providers/models (→ ~/.pi/agent/models.json)
 ├── model-routing.json # Local/cloud child routing policy (symlinked)
+├── backend-presets.json # Saved /backends presets (symlinked)
 ├── settings.json     # Pi settings (copied, not symlinked — mutable at runtime)
 └── README.md         # This file
 ```
@@ -39,7 +40,11 @@ The nix home-manager module at `roles/home-manager/core-apps/pi/default.nix`:
 3. **Models**: Symlinks `~/.pi/agent/models.json` to the tracked custom-model catalog.
 4. **Model routing**: Symlinks `~/.pi/agent/model-routing.json` to the tracked
    model classification/default policy.
-5. **Skills**: `~/.pi/agent/skills` is a **real directory** (like `agents` — pi
+5. **Backend presets**: Symlinks `~/.pi/agent/backend-presets.json` to the
+   tracked `pi/backend-presets.json`. `/backends save` and `/backends forget`
+   follow the symlink so updates land directly in the dotfiles file without
+   replacing the link.
+6. **Skills**: `~/.pi/agent/skills` is a **real directory** (like `agents` — pi
    discovers skills there recursively, and other tools may add their own). Each
    skill under `pi/skills/` is linked per-directory:
    ```
@@ -48,7 +53,7 @@ The nix home-manager module at `roles/home-manager/core-apps/pi/default.nix`:
    Drop a new skill directory (with a `SKILL.md`) into `pi/skills/` and it
    appears on the next activation — no rebuild. Stale links to removed skills
    are pruned.
-6. **Creative project resources**: links four reviewed archive skills, MiniMax's
+7. **Creative project resources**: links four reviewed archive skills, MiniMax's
    revision-pinned official music-caption and H3 prompt-writing skills, and
    thirteen MIT-licensed authored production skills into `~/dev/creative/.pi/skills/`
    through Home Manager. The same project receives a revision-pinned MCP adapter
@@ -56,7 +61,7 @@ The nix home-manager module at `roles/home-manager/core-apps/pi/default.nix`:
    `creative-project-scope` extension exposes those resources only when the
    canonical cwd is `~/dev/creative` or a descendant; siblings and symlink escapes
    remain excluded.
-7. **Settings**: Copies `settings.json` on activation (preserves `lastChangelogVersion`).
+8. **Settings**: Copies `settings.json` on activation (preserves `lastChangelogVersion`).
 
 ### Global skills (`pi/skills`)
 
@@ -648,7 +653,7 @@ cloud. A task that Loom issued with an emission descriptor cannot name one: Loom
 
 **How long it lasts.** A choice belongs to its session, also when you resume it, and applies from the next `subagent` call;
 subagents already running stay where they are. A new session starts with the preset named `default`, if you saved one,
-or with nothing chosen; it keeps what it started with. A fork takes the choice along. Presets are in `~/.pi/agent/backend-presets.json`. A Pi started with `PI_BACKENDS_SESSION` set
+or with nothing chosen; it keeps what it started with. A fork takes the choice along. Presets are in `~/.pi/agent/backend-presets.json` (symlinked to `pi/backend-presets.json`; `/backends save` and `/backends forget` follow the symlink so edits stay tracked in dotfiles). A Pi started with `PI_BACKENDS_SESSION` set
 keeps to that: so do subagents, and the benchmarks, which must not depend on a preset.
 
 An outage is of a whole backend, or of one model: `agy` has a quota for each group of models, so when one is
