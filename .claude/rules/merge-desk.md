@@ -13,10 +13,12 @@ merge it. Hand it over, and I am asked in Telegram:
    - In a public repository everybody can read the reasons.
 2. `merge-desk wait <repo>#<number>` in the background. End your turn, and go on when it ends:
    - Claude Code: the Monitor tool with the longest timeout. When that runs out, start it again, up to eight times.
+     After that tell me that nobody waits for the answer any more.
    - pi: the `monitor` tool.
    - agy: a background command.
 
    It says `… is merged as <commit>`: clean up, and go on with what waited for it. Or it says `… is not merged:` and why: fix what
-   you can, push, and start at 1. After a no, stop and ask me what to change.
+   you can, push, and start at 1. After a no, stop and ask me what to change. When it ends with neither (exit code 2), nothing is
+   known: tell me what it says, and take it for no answer.
 
 Never merge it yourself, unless I tell you to in the session.

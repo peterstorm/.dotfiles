@@ -15,12 +15,12 @@ let
 
   # `gh auth token` instead of a copy of the token in sops: it follows the login. The user is named, because the
   # active account can be the company's.
+  exportGitHubToken = "GITHUB_TOKEN=$(gh auth token --hostname github.com --user peterstorm); export GITHUB_TOKEN";
   withGitHub = name: command: pkgs.writeShellApplication {
     inherit name;
     runtimeInputs = [ pkgs.gh pkgs.bun pkgs.git ];
     text = ''
-      GITHUB_TOKEN=$(gh auth token --hostname github.com --user peterstorm)
-      export GITHUB_TOKEN
+      ${exportGitHubToken}
       exec ${command}
     '';
   };
@@ -40,19 +40,22 @@ let
   host = withGitHub "fugue-host" "bun node_modules/@fuguejs/host/src/main.ts";
   desk = withGitHub "merge-desk-round" "bun scripts/merge-desk.ts";
   fugueUrl = "http://127.0.0.1:${toString port}";
-  # For the sessions that make pull requests. It runs in the checkout and not where the session is: Bun would read the .env
-  # and bunfig.toml there, with the tokens at hand. Only `wait` talks to Fugue, so nothing else gets that token.
+  # For the sessions that make pull requests. It runs in the checkout, not in the session's directory: Bun would load that
+  # directory's .env and bunfig.toml into a process that holds the tokens. Only `wait` talks to Fugue, so nothing else gets
+  # that token. Whatever fails out here ends with 2, "it cannot be told": 1 would mean that the pull request is not merged.
   command = pkgs.writeShellApplication {
     name = "merge-desk";
-    runtimeInputs = [ pkgs.coreutils pkgs.systemd ];
+    runtimeInputs = [ pkgs.bun pkgs.coreutils pkgs.gh pkgs.git pkgs.systemd ];
     text = ''
+      trap 'exit 2' ERR
       if [ "''${1:-}" = wait ]; then
         FUGUE_TOKEN=$(cat ${config.sops.secrets."fugue-team-token".path})
         export FUGUE_TOKEN
       fi
+      ${exportGitHubToken}
       export FUGUE_URL=${fugueUrl} MERGE_DESK_FROM="$PWD"
       cd ${checkout}
-      exec ${withGitHub "merge-desk-hand-over" ''bun scripts/hand-over.ts "$@"''}/bin/merge-desk-hand-over "$@"
+      exec bun scripts/hand-over.ts "$@"
     '';
   };
 in
@@ -93,8 +96,9 @@ in
     users.users.peterstorm.linger = true;
 
     environment.systemPackages = [ command ];
-    # Claude Code reads the rules of this repository in every session (~/.claude/rules). These are the files that pi and
-    # agy read in every session; `L` leaves one alone that is there already.
+    # Claude Code gets the rule through ~/.claude/rules, a link to this repository's .claude/rules that is made by hand, not
+    # here. The two links below are what pi and agy read in every session. `L` leaves a file alone that is there already: the
+    # rule then has to be added to it.
     systemd.user.tmpfiles.users.peterstorm.rules = [
       "L %h/.pi/agent/AGENTS.md - - - - ${rules}"
       "L %h/.gemini/GEMINI.md - - - - ${rules}"
