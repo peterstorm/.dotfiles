@@ -1,13 +1,16 @@
 # A Fugue host for my own DAGs, and the merge desk that starts runs on it (github.com/peterstorm/home-dags). Reviews
 # are shown by reclaw (roles/reclaw: FUGUE_URL, FUGUE_TOKEN). Both services run from a checkout of that repository, as
-# reclaw does; its README says how to update them and what to do when the Redis below is lost. When one of them stops
+# reclaw does; the README there says how to update them and what to do when the Redis below is lost. When one of them stops
 # working the chat only stays quiet: reclaw's homelab-watchdog skill looks at both every day.
+#
+# The command `merge-desk` is for the sessions that make pull requests; .claude/rules/merge-desk.md tells them when to use it.
 { config, lib, pkgs, util, ... }:
 
 let
   checkout = "/home/peterstorm/dev/agentic/home-dags";
   port = 3700; # home-dags' README names it too
   redisPort = 6382;
+  rules = "%h/.dotfiles/.claude/rules/merge-desk.md";
   owned = { owner = "peterstorm"; group = "users"; };
 
   # `gh auth token` instead of a copy of the token in sops: it follows the login. The user is named, because the
@@ -35,7 +38,23 @@ let
     '';
   };
   host = withGitHub "fugue-host" "bun node_modules/@fuguejs/host/src/main.ts";
-  desk = withGitHub "merge-desk" "bun scripts/merge-desk.ts";
+  desk = withGitHub "merge-desk-round" "bun scripts/merge-desk.ts";
+  fugueUrl = "http://127.0.0.1:${toString port}";
+  # For the sessions that make pull requests. It runs in the checkout and not where the session is: Bun would read the .env
+  # and bunfig.toml there, with the tokens at hand. Only `wait` talks to Fugue, so nothing else gets that token.
+  command = pkgs.writeShellApplication {
+    name = "merge-desk";
+    runtimeInputs = [ pkgs.coreutils pkgs.systemd ];
+    text = ''
+      if [ "''${1:-}" = wait ]; then
+        FUGUE_TOKEN=$(cat ${config.sops.secrets."fugue-team-token".path})
+        export FUGUE_TOKEN
+      fi
+      export FUGUE_URL=${fugueUrl} MERGE_DESK_FROM="$PWD"
+      cd ${checkout}
+      exec ${withGitHub "merge-desk-hand-over" ''bun scripts/hand-over.ts "$@"''}/bin/merge-desk-hand-over "$@"
+    '';
+  };
 in
 (util.sops.mkSecretsAndTemplatesConfig
   [
@@ -73,6 +92,14 @@ in
     # Both services and the timer run without a login. A user unit is there for every user, so each names the one it is for.
     users.users.peterstorm.linger = true;
 
+    environment.systemPackages = [ command ];
+    # Claude Code reads the rules of this repository in every session (~/.claude/rules). These are the files that pi and
+    # agy read in every session; `L` leaves one alone that is there already.
+    systemd.user.tmpfiles.users.peterstorm.rules = [
+      "L %h/.pi/agent/AGENTS.md - - - - ${rules}"
+      "L %h/.gemini/GEMINI.md - - - - ${rules}"
+    ];
+
     systemd.user.services.fugue = {
       description = "Fugue host for my own DAGs";
       after = [ "network.target" ];
@@ -109,12 +136,12 @@ in
       description = "Asks about pull requests that wait for a merge";
       after = [ "fugue.service" ];
       unitConfig.ConditionUser = "peterstorm";
-      environment.FUGUE_URL = "http://127.0.0.1:${toString port}";
+      environment.FUGUE_URL = fugueUrl;
       serviceConfig = {
         Type = "oneshot";
         WorkingDirectory = checkout;
         EnvironmentFile = config.sops.templates."merge-desk-env".path;
-        ExecStart = "${desk}/bin/merge-desk";
+        ExecStart = "${desk}/bin/merge-desk-round";
         StateDirectory = "merge-desk";
         MemoryMax = "512M";
         TimeoutStartSec = "4min";
