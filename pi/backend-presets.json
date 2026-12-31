@@ -101,28 +101,23 @@
       }
     },
     "default": {
-      "off": [
-        "local"
-      ],
+      "off": [],
       "everything": {
         "only": true,
         "backends": [
-          "gemini",
           {
             "model": "agy/gemini-4-neon",
             "thinkingLevel": "high"
-          }
+          },
+          "local"
         ]
       },
       "work": {
         "explore": {
           "only": true,
           "backends": [
-            "gemini",
-            {
-              "model": "agy/gemini-4-neon",
-              "thinkingLevel": "high"
-            }
+            "local",
+            "gemini"
           ]
         },
         "plan": {
@@ -132,27 +127,27 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "xhigh"
             },
-            "gemini"
+            "local"
           ]
         },
         "implement": {
+          "only": true,
+          "backends": [
+            "local",
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            }
+          ]
+        },
+        "review": {
           "only": true,
           "backends": [
             {
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "gemini"
-          ]
-        },
-        "review": {
-          "only": true,
-          "backends": [
-            "gemini",
-            {
-              "model": "agy/gemini-4-neon",
-              "thinkingLevel": "high"
-            }
+            "local"
           ]
         },
         "verify": {
@@ -162,7 +157,7 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "gemini"
+            "local"
           ]
         }
       },
@@ -174,7 +169,7 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "gemini"
+            "local"
           ]
         },
         "architecture-tech-lead": {
@@ -184,7 +179,7 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "gemini"
+            "local"
           ]
         },
         "silent-failure-hunter": {
@@ -194,7 +189,27 @@
               "model": "agy/gemini-4-neon",
               "thinkingLevel": "high"
             },
-            "gemini"
+            "local"
+          ]
+        },
+        "code-simplifier": {
+          "only": true,
+          "backends": [
+            "local",
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            }
+          ]
+        },
+        "comment-analyzer": {
+          "only": true,
+          "backends": [
+            "local",
+            {
+              "model": "agy/gemini-4-neon",
+              "thinkingLevel": "high"
+            }
           ]
         }
       }

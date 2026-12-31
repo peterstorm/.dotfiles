@@ -244,7 +244,7 @@ describe("the tracked dotfiles backend-presets.json", () => {
 		expect(presetBackendDefects(presets, namedBackends(policy))).toEqual([]);
 	});
 
-	it("keeps local and Claude out of the Gemini-only presets and mixes local with Gemini in the hybrid", () => {
+	it("keeps all_gemini pure and makes the local + agy-neon hybrid the default", () => {
 		const { presets, policy } = tracked();
 		const { all_gemini: allGemini, default: defaultPreset, local_gemini: localGemini } = presets;
 		expect(allGemini).toBeDefined();
@@ -276,31 +276,30 @@ describe("the tracked dotfiles backend-presets.json", () => {
 			return classified.ok && classified.value === "local";
 		};
 
-		for (const session of [allGemini, defaultPreset]) {
-			expect(session.off).toContain("local");
-			expectClosedPicks(session);
-			expect(chosenBackends(session).some(isLocal)).toBe(false);
-			expectNoClaude(session);
-		}
-		expect(defaultPreset).toEqual(allGemini);
-
-		expect(localGemini.off).toEqual([]);
-		expectClosedPicks(localGemini);
-		expect(chosenBackends(localGemini).some(isLocal)).toBe(true);
-		expectNoClaude(localGemini);
-		const hybridNames = chosenBackends(localGemini).map(chosenName);
-		expect(hybridNames).toContain("local");
-		expect(hybridNames).toContain("gemini");
-		expect(hybridNames).toContain("agy/gemini-4-neon");
+		expect(allGemini.off).toContain("local");
+		expectClosedPicks(allGemini);
+		expect(chosenBackends(allGemini).some(isLocal)).toBe(false);
+		expectNoClaude(allGemini);
+		expect(defaultPreset).toEqual(localGemini);
 
 		const firstBackend = (pick: BackendPick | undefined): string | undefined =>
 			pick === undefined ? undefined : chosenName(pick.backends[0]);
-		expect(firstBackend(localGemini.work.implement)).toBe("local");
-		expect(firstBackend(localGemini.work.plan)).toBe("agy/gemini-4-neon");
-		expect(firstBackend(localGemini.work.review)).toBe("agy/gemini-4-neon");
-		expect(firstBackend(localGemini.work.verify)).toBe("agy/gemini-4-neon");
-		expect(firstBackend(localGemini.agents["code-simplifier"])).toBe("local");
-		expect(firstBackend(localGemini.agents["comment-analyzer"])).toBe("local");
+		for (const session of [localGemini, defaultPreset]) {
+			expect(session.off).toEqual([]);
+			expectClosedPicks(session);
+			expect(chosenBackends(session).some(isLocal)).toBe(true);
+			expectNoClaude(session);
+			const hybridNames = chosenBackends(session).map(chosenName);
+			expect(hybridNames).toContain("local");
+			expect(hybridNames).toContain("gemini");
+			expect(hybridNames).toContain("agy/gemini-4-neon");
+			expect(firstBackend(session.work.implement)).toBe("local");
+			expect(firstBackend(session.work.plan)).toBe("agy/gemini-4-neon");
+			expect(firstBackend(session.work.review)).toBe("agy/gemini-4-neon");
+			expect(firstBackend(session.work.verify)).toBe("agy/gemini-4-neon");
+			expect(firstBackend(session.agents["code-simplifier"])).toBe("local");
+			expect(firstBackend(session.agents["comment-analyzer"])).toBe("local");
+		}
 	});
 });
 
