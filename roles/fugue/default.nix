@@ -97,22 +97,14 @@ in
 
     environment.systemPackages = [ command ];
     # Claude Code gets the rule through ~/.claude/rules, a link to this repository's .claude/rules that is made by hand, not
-    # here. The link below is what pi reads in every session. `L` leaves a file alone that is there already: the rule then has
-    # to be added to it. The file ends with a rule for every session, on how to stop when it needs me: keep that one when the
-    # merge desk goes. Do not link ~/.gemini/GEMINI.md here: Loom (ADR-0183) refuses `agy` as a subagent backend whenever a
-    # global ~/.gemini/GEMINI.md exists.
+    # here. The two links below are what pi and agy read in every session. `L` leaves a file alone that is there already: the
+    # rule then has to be added to it. The file ends with a rule for every session, on how to stop when it needs me: keep that
+    # one when the merge desk goes. A Loom without peterstorm/loom#635 refuses `agy` as a subagent backend while the second
+    # link is there: update Loom first.
     systemd.user.tmpfiles.users.peterstorm.rules = [
       "L %h/.pi/agent/AGENTS.md - - - - ${rules}"
+      "L %h/.gemini/GEMINI.md - - - - ${rules}"
     ];
-
-    # Clean up the old ~/.gemini/GEMINI.md symlink on hosts that previously activated it, without touching any
-    # hand-authored file or unrelated symlink.
-    system.activationScripts.removeFugueGeminiMd.text = ''
-      link="/home/peterstorm/.gemini/GEMINI.md"
-      if [ -L "$link" ] && [ "$(${pkgs.coreutils}/bin/readlink "$link")" = "/home/peterstorm/.dotfiles/.claude/rules/merge-desk.md" ]; then
-        ${pkgs.coreutils}/bin/rm "$link"
-      fi
-    '';
 
     systemd.user.services.fugue = {
       description = "Fugue host for my own DAGs";

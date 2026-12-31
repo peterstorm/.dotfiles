@@ -610,7 +610,8 @@ shown the same way. The limits:
 
 A subagent without `bash` gets a throwaway copy of the repository from `agy`, with your uncommitted
 changes in it, and only inside a Git repository. `agy` takes no subagent at all while you have global
-hooks, plugins, rules or a `GEMINI.md` of your own in `~/.gemini`; the reason names them.
+hooks, plugins, rules or an `AGENTS.md` of your own in `~/.gemini`; the reason names them. A `GEMINI.md` there is
+fine since peterstorm/loom#635: Loom's subagents do not read it.
 
 **What you see.** The footer says which backends subagents use while that is not the usual, or while you have
 chosen something: `subagents: local · review gpt-6.2-sol · verify gemini`. A notice appears once when a backend goes
