@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { parseModelRoutingPolicy } from "../model-routing/policy";
-import { NO_SESSION_BACKENDS, serializeSessionBackends, type SessionBackends } from "../model-routing/session-backends";
+import { classifyModel, parseModelRoutingPolicy, type ModelRoutingPolicy } from "../model-routing/policy";
+import { NO_SESSION_BACKENDS, chosenBackends, chosenName, serializeSessionBackends, type BackendPick, type ChosenBackend, type SessionBackends } from "../model-routing/session-backends";
 import { namedBackends } from "./backends-command";
 import {
 	MAX_SYMLINK_HOPS,
@@ -14,6 +14,7 @@ import {
 	readPresets,
 	serializePresets,
 	startingBackends,
+	type BackendPresets,
 	type StartingFrom,
 	withPreset,
 	writePresets,
@@ -228,19 +229,77 @@ describe("presetBackendDefects", () => {
 });
 
 describe("the tracked dotfiles backend-presets.json", () => {
+	const piDir = join(import.meta.dir, "..", "..");
+	const tracked = (): Readonly<{ presets: BackendPresets; policy: ModelRoutingPolicy }> => {
+		const presets = parsePresets(readFileSync(join(piDir, "backend-presets.json"), "utf8"));
+		expect(presets.ok).toBe(true);
+		const policy = parseModelRoutingPolicy(JSON.parse(readFileSync(join(piDir, "model-routing.json"), "utf8")) as unknown);
+		expect(policy.ok).toBe(true);
+		if (!presets.ok || !policy.ok) throw new Error("tracked presets or routing policy failed to parse");
+		return { presets: presets.value, policy: policy.value };
+	};
+
 	it("parses cleanly and references only backends known to pi/model-routing.json", () => {
-		const piDir = join(import.meta.dir, "..", "..");
-		const presetsRaw = readFileSync(join(piDir, "backend-presets.json"), "utf8");
-		const parsedPresets = parsePresets(presetsRaw);
-		expect(parsedPresets.ok).toBe(true);
-		if (!parsedPresets.ok) return;
+		const { presets, policy } = tracked();
+		expect(presetBackendDefects(presets, namedBackends(policy))).toEqual([]);
+	});
 
-		const routingRaw: unknown = JSON.parse(readFileSync(join(piDir, "model-routing.json"), "utf8"));
-		const parsedPolicy = parseModelRoutingPolicy(routingRaw);
-		expect(parsedPolicy.ok).toBe(true);
-		if (!parsedPolicy.ok) return;
+	it("keeps all_gemini pure and makes the local + agy-neon hybrid the default", () => {
+		const { presets, policy } = tracked();
+		const { all_gemini: allGemini, default: defaultPreset, local_gemini: localGemini } = presets;
+		expect(allGemini).toBeDefined();
+		expect(defaultPreset).toBeDefined();
+		expect(localGemini).toBeDefined();
+		if (allGemini === undefined || defaultPreset === undefined || localGemini === undefined) return;
 
-		expect(presetBackendDefects(parsedPresets.value, namedBackends(parsedPolicy.value))).toEqual([]);
+		const expectNoClaude = (session: SessionBackends): void => {
+			const backends = chosenBackends(session);
+			expect(backends.some((backend) => backend.kind === "named" && backend.name === "claude")).toBe(false);
+			expect(
+				backends.some(
+					(backend) =>
+						backend.kind === "model" &&
+						(backend.model.provider === "claude" || backend.model.id.toLowerCase().includes("claude")),
+				),
+			).toBe(false);
+		};
+		const expectClosedPicks = (session: SessionBackends): void => {
+			expect(session.everything?.only ?? false).toBe(true);
+			for (const pick of [...Object.values(session.work), ...Object.values(session.agents)]) {
+				expect(pick.only).toBe(true);
+			}
+		};
+		const isLocal = (backend: ChosenBackend): boolean => {
+			if (backend.kind === "named") return backend.name === "local";
+			const classified = classifyModel(policy, backend.model);
+			expect(classified.ok).toBe(true);
+			return classified.ok && classified.value === "local";
+		};
+
+		expect(allGemini.off).toContain("local");
+		expectClosedPicks(allGemini);
+		expect(chosenBackends(allGemini).some(isLocal)).toBe(false);
+		expectNoClaude(allGemini);
+		expect(defaultPreset).toEqual(localGemini);
+
+		const firstBackend = (pick: BackendPick | undefined): string | undefined =>
+			pick === undefined ? undefined : chosenName(pick.backends[0]);
+		for (const session of [localGemini, defaultPreset]) {
+			expect(session.off).toEqual([]);
+			expectClosedPicks(session);
+			expect(chosenBackends(session).some(isLocal)).toBe(true);
+			expectNoClaude(session);
+			const hybridNames = chosenBackends(session).map(chosenName);
+			expect(hybridNames).toContain("local");
+			expect(hybridNames).toContain("gemini");
+			expect(hybridNames).toContain("agy/gemini-4-neon");
+			expect(firstBackend(session.work.implement)).toBe("local");
+			expect(firstBackend(session.work.plan)).toBe("agy/gemini-4-neon");
+			expect(firstBackend(session.work.review)).toBe("agy/gemini-4-neon");
+			expect(firstBackend(session.work.verify)).toBe("agy/gemini-4-neon");
+			expect(firstBackend(session.agents["code-simplifier"])).toBe("local");
+			expect(firstBackend(session.agents["comment-analyzer"])).toBe("local");
+		}
 	});
 });
 
