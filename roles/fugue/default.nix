@@ -21,7 +21,7 @@ let
       exec ${command}
     '';
   };
-  host = withGitHub "fugue-host" "bun --preload ./scripts/loopback-only.ts node_modules/@fuguejs/host/src/main.ts";
+  host = withGitHub "fugue-host" "bun node_modules/@fuguejs/host/src/main.ts";
   desk = withGitHub "merge-desk" "bun scripts/merge-desk.ts";
 in
 (util.sops.mkSecretsAndTemplatesConfig
@@ -69,6 +69,8 @@ in
       startLimitIntervalSec = 300;
       environment = {
         PORT = toString port;
+        # Without it Fugue (0.28.0 or newer) listens on every interface, and Cilium needs this machine's firewall off.
+        BIND_ADDRESS = "127.0.0.1";
         REDIS_URL = "redis://127.0.0.1:${toString redisPort}";
         DAGS_LOCAL_PATH = checkout;
         DAGS_REPO_URL = "https://github.com/peterstorm/home-dags"; # required, and unused with a local path
