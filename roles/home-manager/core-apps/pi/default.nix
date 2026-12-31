@@ -130,9 +130,9 @@ in
   # extensions/ and prompts/ are hand-written source, so they stay whole-directory
   # symlinks: adding, editing or removing a file needs no rebuild. models.json,
   # model-routing.json and backend-presets.json are also live configuration
-  # (writePresets follows symlinks so `/backends save` updates the tracked file in
-  # place without replacing the link). agents/ cannot work this way — see piAgents
-  # below.
+  # (writePresets follows symlinks so `/backends save` and `/backends forget`
+  # replace the tracked file at its resolved path without replacing the link).
+  # agents/ cannot work this way — see piAgents below.
   #
   # On a loopback-vLLM host models.json is generated rather than symlinked, so
   # editing it there does need a rebuild (`./hm-apply.sh`). That is the price of the

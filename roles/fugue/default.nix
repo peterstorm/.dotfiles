@@ -104,6 +104,15 @@ in
       "L %h/.pi/agent/AGENTS.md - - - - ${rules}"
     ];
 
+    # Clean up the old ~/.gemini/GEMINI.md symlink on hosts that previously activated it, without touching any
+    # hand-authored file or unrelated symlink.
+    system.activationScripts.removeFugueGeminiMd.text = ''
+      link="/home/peterstorm/.gemini/GEMINI.md"
+      if [ -L "$link" ] && [ "$(${pkgs.coreutils}/bin/readlink "$link")" = "/home/peterstorm/.dotfiles/.claude/rules/merge-desk.md" ]; then
+        ${pkgs.coreutils}/bin/rm "$link"
+      fi
+    '';
+
     systemd.user.services.fugue = {
       description = "Fugue host for my own DAGs";
       after = [ "network.target" ];

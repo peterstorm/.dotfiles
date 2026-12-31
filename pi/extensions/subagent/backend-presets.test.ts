@@ -3,9 +3,21 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkS
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { parseModelRoutingPolicy } from "../model-routing/policy";
-import { chosenBackends, NO_SESSION_BACKENDS, serializeSessionBackends, type SessionBackends } from "../model-routing/session-backends";
+import { NO_SESSION_BACKENDS, serializeSessionBackends, type SessionBackends } from "../model-routing/session-backends";
 import { namedBackends } from "./backends-command";
-import { parsePresets, presetsPath, readPresets, serializePresets, startingBackends, type StartingFrom, withPreset, writePresets } from "./backend-presets";
+import {
+	MAX_SYMLINK_HOPS,
+	parsePresets,
+	presetBackendDefects,
+	presetsPath,
+	PresetsWriteTargetError,
+	readPresets,
+	serializePresets,
+	startingBackends,
+	type StartingFrom,
+	withPreset,
+	writePresets,
+} from "./backend-presets";
 
 const only = (name: string): SessionBackends => ({ ...NO_SESSION_BACKENDS, everything: { only: true, backends: [{ kind: "named", name }] } });
 
@@ -127,19 +139,91 @@ describe("the presets file", () => {
 		symlinkSync(other, link);
 		symlinkSync(link, other);
 
-		expect(() => writePresets(dir, { night: only("local") })).toThrow(/ELOOP|Too many symbolic links/u);
+		let caught: unknown;
+		try {
+			writePresets(dir, { night: only("local") });
+		} catch (cause) {
+			caught = cause;
+		}
+		expect(caught).toBeInstanceOf(PresetsWriteTargetError);
+		expect((caught as PresetsWriteTargetError).code).toBe("ELOOP");
 		expect(lstatSync(link).isSymbolicLink()).toBe(true);
 	});
 
-	it("cleans up the temporary draft when renaming onto an unwritable target fails", () => {
+	it("accepts a symlink chain at MAX_SYMLINK_HOPS and refuses one hop deeper with ELOOP", () => {
+		withTempDir("backend-presets-hops-", (store) => {
+			const target = join(store, "target.json");
+			writeFileSync(target, serializePresets({}));
+			let previous = target;
+			for (let hop = 1; hop <= MAX_SYMLINK_HOPS; hop += 1) {
+				const link = join(store, `hop-${hop}.json`);
+				symlinkSync(previous, link);
+				previous = link;
+			}
+			// 40 hops from agentDir (hop-39 -> ... -> target, with link itself as hop 40) succeeds.
+			const atLimitDir = mkdtempSync(join(tmpdir(), "backend-presets-at-limit-"));
+			try {
+				symlinkSync(join(store, `hop-${MAX_SYMLINK_HOPS - 1}.json`), presetsPath(atLimitDir));
+				const updated = { night: only("local") };
+				writePresets(atLimitDir, updated);
+				expect(parsePresets(readFileSync(target, "utf8"))).toEqual({ ok: true, value: updated });
+			} finally {
+				rmSync(atLimitDir, { recursive: true, force: true });
+			}
+			// 41 hops (link -> hop-40 -> ... -> target) refuses with ELOOP.
+			symlinkSync(previous, presetsPath(dir));
+			let caught: unknown;
+			try {
+				writePresets(dir, { night: only("claude") });
+			} catch (cause) {
+				caught = cause;
+			}
+			expect(caught).toBeInstanceOf(PresetsWriteTargetError);
+			expect((caught as PresetsWriteTargetError).code).toBe("ELOOP");
+		});
+	});
+
+	it("refuses a directory target with EISDIR and leaves no temporary draft behind", () => {
 		withTempDir("backend-presets-dir-", (store) => {
 			const targetDir = join(store, "is-a-dir");
 			mkdirSync(targetDir);
 			symlinkSync(targetDir, presetsPath(dir));
 
-			expect(() => writePresets(dir, { night: only("local") })).toThrow();
+			let caught: unknown;
+			try {
+				writePresets(dir, { night: only("local") });
+			} catch (cause) {
+				caught = cause;
+			}
+			expect(caught).toBeInstanceOf(PresetsWriteTargetError);
+			expect((caught as PresetsWriteTargetError).code).toBe("EISDIR");
 			expect(readdirSync(store)).toEqual(["is-a-dir"]);
 		});
+	});
+});
+
+describe("presetBackendDefects", () => {
+	it("accepts presets whose named rows and off entries are known or canonical models", () => {
+		const presets = {
+			clean: {
+				...only("local"),
+				off: ["gemini", "openai-codex/gpt-6.3-astra"],
+			},
+		};
+		expect(presetBackendDefects(presets, ["parent", "local", "gemini"])).toEqual([]);
+	});
+
+	it("reports unknown named backends in both rows and off lists", () => {
+		const presets = {
+			broken: {
+				...only("ghost"),
+				off: ["phantom"],
+			},
+		};
+		expect(presetBackendDefects(presets, ["parent", "local"])).toEqual([
+			"preset 'broken' references unknown named backend 'ghost'",
+			"preset 'broken' switches off unknown backend 'phantom'",
+		]);
 	});
 });
 
@@ -156,15 +240,7 @@ describe("the tracked dotfiles backend-presets.json", () => {
 		expect(parsedPolicy.ok).toBe(true);
 		if (!parsedPolicy.ok) return;
 
-		const allowedNames = new Set(namedBackends(parsedPolicy.value));
-		expect(Object.keys(parsedPresets.value)).toContain("all_gemini");
-		for (const [presetName, session] of Object.entries(parsedPresets.value)) {
-			for (const backend of chosenBackends(session)) {
-				if (backend.kind === "named") {
-					expect(allowedNames.has(backend.name), `preset '${presetName}' references unknown named backend '${backend.name}'`).toBe(true);
-				}
-			}
-		}
+		expect(presetBackendDefects(parsedPresets.value, namedBackends(parsedPolicy.value))).toEqual([]);
 	});
 });
 

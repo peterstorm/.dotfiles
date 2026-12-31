@@ -20,7 +20,8 @@ import { cliRefusalsBy, NO_BACKEND_OBSERVATION, providersToObserve, resolveModel
 import { catalogDefects, LOCAL_CATALOG } from "./extensions/primary-switch/local-catalog";
 import { PRIMARY_PROVIDER } from "./extensions/primary-switch/switch";
 import { discoverAgents, resolvePackageAgentDirs } from "./extensions/subagent/agents";
-import { readPresets } from "./extensions/subagent/backend-presets";
+import { namedBackends } from "./extensions/subagent/backends-command";
+import { presetBackendDefects, readPresets } from "./extensions/subagent/backend-presets";
 
 const requiredPanelAgents = [
   "arch-interviewer-agent",
@@ -102,34 +103,28 @@ for (const entry of readdirSync(ownedAgentsDir)) {
   }
 }
 
-const modelsLink = join(agentDir, "models.json");
-const expectedModelsFile = resolve(process.env.HOME ?? "", ".dotfiles/pi/models.json");
-if (!existsSync(modelsLink)) fail(`${modelsLink} is missing`);
-if (!lstatSync(modelsLink).isSymbolicLink()) fail(`${modelsLink} is not Home Manager's model-catalog symlink`);
-if (resolve(dirname(modelsLink), readlinkSync(modelsLink)) !== expectedModelsFile) {
-  fail(`${modelsLink} points to ${readlinkSync(modelsLink)}, expected ${expectedModelsFile}`);
+function requireManagedSymlink(fileName: string, label: string): string {
+  const link = join(agentDir, fileName);
+  const expected = resolve(process.env.HOME ?? "", `.dotfiles/pi/${fileName}`);
+  if (!existsSync(link)) fail(`${link} is missing`);
+  if (!lstatSync(link).isSymbolicLink()) fail(`${link} is not Home Manager's ${label} symlink`);
+  const target = readlinkSync(link);
+  if (resolve(dirname(link), target) !== expected) {
+    fail(`${link} points to ${target}, expected ${expected}`);
+  }
+  return link;
 }
 
-const routingLink = join(agentDir, "model-routing.json");
-const expectedRoutingFile = resolve(process.env.HOME ?? "", ".dotfiles/pi/model-routing.json");
-if (!existsSync(routingLink)) fail(`${routingLink} is missing`);
-if (!lstatSync(routingLink).isSymbolicLink()) fail(`${routingLink} is not Home Manager's routing-policy symlink`);
-if (resolve(dirname(routingLink), readlinkSync(routingLink)) !== expectedRoutingFile) {
-  fail(`${routingLink} points to ${readlinkSync(routingLink)}, expected ${expectedRoutingFile}`);
-}
-
-const presetsLink = join(agentDir, "backend-presets.json");
-const expectedPresetsFile = resolve(process.env.HOME ?? "", ".dotfiles/pi/backend-presets.json");
-if (!existsSync(presetsLink)) fail(`${presetsLink} is missing`);
-if (!lstatSync(presetsLink).isSymbolicLink()) fail(`${presetsLink} is not Home Manager's backend-presets symlink`);
-if (resolve(dirname(presetsLink), readlinkSync(presetsLink)) !== expectedPresetsFile) {
-  fail(`${presetsLink} points to ${readlinkSync(presetsLink)}, expected ${expectedPresetsFile}`);
-}
-const loadedPresets = readPresets(agentDir);
-if (!loadedPresets.ok) fail(`invalid backend presets: ${loadedPresets.error}`);
+const modelsLink = requireManagedSymlink("models.json", "model-catalog");
+const routingLink = requireManagedSymlink("model-routing.json", "routing-policy");
+requireManagedSymlink("backend-presets.json", "backend-presets");
 
 const loadedRouting = loadModelRoutingPolicy(agentDir);
 if (!loadedRouting.ok) fail(`invalid model routing policy: ${loadedRouting.error.message}`);
+const loadedPresets = readPresets(agentDir);
+if (!loadedPresets.ok) fail(`invalid backend presets: ${loadedPresets.error}`);
+const presetDefects = presetBackendDefects(loadedPresets.value, namedBackends(loadedRouting.value.policy));
+if (presetDefects.length > 0) fail(`invalid backend presets: ${presetDefects.join("; ")}`);
 const requireModelRef = (raw: string) => {
   const parsed = parseModelReference(raw);
   if (!parsed.ok) fail(`invalid verification model reference ${raw}: ${parsed.error}`);
@@ -646,9 +641,8 @@ for (const packageDir of packageAgentDirs) {
     let name: string | undefined;
     try {
       name = parseFrontmatter<Record<string, string>>(raw).frontmatter.name;
-    } catch {
-      // unread-failure: non-agent markdown files without valid frontmatter are skipped
-      continue;
+    } catch (cause) {
+      fail(`malformed agent frontmatter in ${filePath}: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
     if (name && !discoveredByName.has(name)) fail(`${name} from ${filePath} was not discovered`);
   }
