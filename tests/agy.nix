@@ -8,6 +8,7 @@ let
   # one file, so that their order shows too. `exitVar` names the variable that holds its exit code.
   fake = name: exitVar: pkgs.writeShellScriptBin name ''
     { echo "${name} in $PWD, given <$(cat)>"; printf ' <%s>\n' "$@"; } >> "$LOG"
+    [ -z "''${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" ] || echo " file login: $AGY_CLI_FORCE_FILE_TOKEN_STORAGE" >> "$LOG"
     echo "${name} speaks"
     exit "''${${exitVar}:-0}"
   '';
@@ -71,6 +72,21 @@ pkgs.runCommand "agy-check"
     grep -q "^agy in" "$LOG" || fail "$shell: agy did not start after a failed install"
     grep -q "is /the plugins/cortex up to date" err || fail "$shell: a failed install went unsaid: $(cat err)"
     [ "$rc" = 7 ] || fail "$shell: exit $rc, want agy's 7"
+
+    # A login in the file is used, by agy alone and also without the function. An empty file is no login.
+    login="$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"
+    mkdir -p "$(dirname "$login")"; : > "$login"
+    run $shell plain models
+    logged "agy in $root/plain, given <the prompt>" " <models>" || fail "$shell: with an empty login file"
+    echo token > "$login"
+    AGY_EXIT=7 run $shell "repo with space" -p "two words" ""
+    logged "bun in /, given <>" " </the plugins/cortex/engine/src/cli.ts>" " <agy-install>" " <--workspace=$root/repo with space>" \
+      "agy in $root/repo with space, given <the prompt>" " <-p>" " <two words>" " <>" " file login: true" || fail "$shell: with a login file"
+    [ "$rc" = 7 ] || fail "$shell: with a login file: exit $rc, want agy's 7"
+    : > "$LOG"; (cd plain && agy models < /dev/null > /dev/null)
+    logged "agy in $root/plain, given <>" " <models>" " file login: true" || fail "the program itself, with a login file"
+    [ -z "''${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" ] || fail "the setting leaked"
+    rm "$login"
   done
   touch "$out"
 ''
