@@ -2,8 +2,11 @@
 
 ## Status
 
-**The `deepseek` primary since 2026-12-16** (`switch-primary.sh deepseek`, Pi's `/switch deepseek`;
-Pi's default model). On the same day every DeepSeek-V4.1-Flash-1017 profile retired with its
+**Current (since 2026-12-31):** see [*BVT v4.1 HYB-E4M3 2.54 bpw Megakernel on Flare 0.8.0*](#bvt-v41-hyb-e4m3-254-bpw-megakernel-on-flare-080-2026-12-31)
+below (`deepseek` primary; `duo` replaced `deepseek` as Pi's default model on 2026-12-29). The
+sections between here and *BVT v4.1* record the retired 2.35 bpw TrellisMX history.
+
+**The `deepseek` primary since 2026-12-16** (`switch-primary.sh deepseek`, Pi's `/switch deepseek`). On the same day every DeepSeek-V4.1-Flash-1017 profile retired with its
 weights (`warmind`, the 1017 native `deepseek`, and `trellis`, this package's 1017 predecessor): see
 INDEX.md, *Retired 2026-12-16*. `deepseek-1214` (the same model, exact MXFP4 on ds4-native) stays a
 primary beside it.
@@ -182,9 +185,9 @@ Replaced the retired 2.35 bpw TrellisMX core v4 behind the same `deepseek` prima
 - **Storage & Engram block-clone.** The 8 Engram files (`188.83 GiB`,
   `deployments/gb202-tp2-dcp2/engram-{0,1}-shard-{0,1}-{weights,scales}.safetensors`) are
   byte-for-byte identical to `warmind-1214-duo-v4`'s (and retired 2.35's), so they were ZFS
-  block-cloned (`cp`) inside `rpool` directly into `/models/ds41/trellismx-1214` (preserving 16K
-  blocks with 0 extra pool allocation), and only the remaining 96 closure files (`183.42 GiB`)
-  downloaded.
+  block-cloned (`cp`) inside `rpool` directly into
+  `/models/ds41/trellismx-1214/package/deployments/gb202-tp2-dcp2/` (preserving 16K blocks with 0
+  extra pool allocation), and only the remaining 96 closure files (`183.42 GiB`) downloaded.
 - **Runtime.** Flare `v0.8.0` (`73a95ac8`) built via `Dockerfile.flare-binary` over LIL's pinned
   base image (`sha256:9316fad2…`), verified by tarball SHA-256 (`58faeb0d…`) and `flare --version`:
 

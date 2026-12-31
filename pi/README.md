@@ -230,7 +230,7 @@ scripts/inference/switch-primary.sh status
 It refuses to cut over while :8000 has requests in flight, and brings the previous
 primary back if the new one fails to start. Every engine answers **any** model id with
 whatever is loaded, so a pinned session keeps working across a switch — with its
-entry's limits: the default, `deepseek` (1214 TrellisMX), is a 400K entry, so a session pinned to it
+entry's limits: Pi's default, `duo`, and `deepseek` (1214 BVT v4.1) are 400K entries, so a session pinned to either
 and switched to a 262K engine (`deepseek-1214`) keeps a window that engine cannot fill; `/switch`
 moves the session onto the served id's own entry. The switcher prints the id that matches what now serves.
 

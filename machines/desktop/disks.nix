@@ -188,7 +188,7 @@ in
         # 2.35 bpw TrellisMX before it). Flare reads its Engram tables from disk at random, ~48
         # rows a token, like the engine above: under the parent's 1M records with no data caching
         # that capped decode at ~148 tok/s (2026-12-16: the pool at 6.4K reads/s, 6.1 GB/s; the
-        # card's 251-270 on the same core). Block size is per file, fixed when it is written: the
+        # card's 251-270 on the same 2.35 bpw core). Block size is per file, fixed when it is written: the
         # eight engram-*.safetensors keep 16K blocks (block-cloned from warmind-1214-duo-v4, whose
         # Engram tables descended from the 16K dd copy).
         "models/ds41/trellismx-1214" = {

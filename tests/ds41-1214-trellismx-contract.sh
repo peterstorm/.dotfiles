@@ -50,7 +50,9 @@ bash -n "$PINS" || fail "pins.sh does not parse"
 base="$(bash -c "source '$SHARED/pins.sh'; printf '%s\n' \"\$TRELLISMX_FLARE_IMAGE\" \"\$TRELLISMX_SIGNING_KEY_FINGERPRINT\" \
   \"\$TRELLISMX_PUBLISHER\" \"\$TRELLISMX_CONTAINER\" \"\$TRELLISMX_SERVED\" \
   \"\$TRELLISMX_DEFAULT_ROOT\" \"\$TRELLISMX_BOOT_RECEIPT_NAME\" \"\$TRELLISMX_PUBLISHER_KEYS_SHA256\"")"
-mapfile -t B <<<"$base"
+IFS=$'\n' read -r -d '' \
+  base_flare_image base_signing_key base_publisher base_container base_served \
+  base_root base_boot_receipt base_publisher_keys_sha256 < <(printf '%s\0' "$base")
 
 # --- the 1214 pins agree with the manifest ---------------------------------------------
 # shellcheck source=scripts/inference/deepseek/ds41-1214-trellismx/pins.sh
@@ -65,7 +67,15 @@ source "$PINS"
 while read -r _sha _size path; do
   trellismx_in_closure "$path" || fail "package.manifest's $path is outside TRELLISMX_CLOSURE_PATTERNS"
 done <"$MANIFEST"
-! grep -Eo ' deployments/[^/]+/' "$MANIFEST" | sort -u | grep -vFx " deployments/$TRELLISMX_DEPLOYMENT/" >/dev/null \
+for excluded in \
+  assets/bench.svg \
+  weights/tp1/rank-0/layer-000.safetensors \
+  weights/shared/group-000.safetensors \
+  deployments/gb202-tp2/rank-0/graphs.safetensors \
+  ../model.safetensors; do
+  ! trellismx_in_closure "$excluded" || fail "TRELLISMX_CLOSURE_PATTERNS must exclude $excluded"
+done
+! grep -Eo ' deployments/[^/]+/' "$MANIFEST" | grep -vFx " deployments/$TRELLISMX_DEPLOYMENT/" >/dev/null \
   || fail "package.manifest holds a deployment that is not served"
 grep -Eq "^$TRELLISMX_CORE_SHA256 [1-9][0-9]* model\.safetensors$" "$MANIFEST" || fail "the core is not the manifest's model.safetensors"
 # The same Local Inference Lab key signs both packages: publisher.json is byte-identical to 1017's.
@@ -82,7 +92,7 @@ done
 
 # --- runtime: LIL's pinned base image + upstream Flare 0.8.0 release binary ------------
 [ "$TRELLISMX_FLARE_IMAGE" = "$FLARE_IMAGE" ] && [ "$TRELLISMX_FLARE_VERSION" = 0.8.0 ] || fail "1214 BVT v4.1 must run the pinned Flare 0.8.0 runtime"
-[ "$TRELLISMX_FLARE_IMAGE" != "${B[0]}" ] || fail "1214 must not run 1017's Flare 0.7.4"
+[ "$TRELLISMX_FLARE_IMAGE" != "$base_flare_image" ] || fail "1214 must not run 1017's Flare 0.7.4"
 [ "$TRELLISMX_FLARE_REVISION" = "$FLARE_REVISION" ] || fail "1214 must pin Flare 0.8.0's revision $FLARE_REVISION"
 [ "$TRELLISMX_DOCKERFILE" = Dockerfile.flare-binary ] || fail "1214 Flare 0.8.0 image must build with Dockerfile.flare-binary"
 [ "$TRELLISMX_FLARE_BINARY_SHA256" = "$FLARE_BINARY_SHA256" ] || fail "Flare 0.8.0 binary sha256 changed"
@@ -94,13 +104,24 @@ contains "$DOCKERFILE" 'sha256sum -c -'
 contains "$BUILD" '--build-arg "FLARE_BINARY_SHA256=$TRELLISMX_FLARE_BINARY_SHA256"'
 
 # --- trust inherited from 1017; serving & profile pins for BVT v4.1 megakernel ---------
-[ "$TRELLISMX_SIGNING_KEY_FINGERPRINT" = "${B[1]}" ] && [ "$TRELLISMX_PUBLISHER" = "${B[2]}" ] || fail "1214 must keep 1017's trust pins"
-[ "$TRELLISMX_PUBLISHER_KEYS_SHA256" = "${B[7]}" ] || fail "1214 must keep 1017's publisher profile"
+[ "$TRELLISMX_SIGNING_KEY_FINGERPRINT" = "$base_signing_key" ] && [ "$TRELLISMX_PUBLISHER" = "$base_publisher" ] || fail "1214 must keep 1017's trust pins"
+[ "$TRELLISMX_PUBLISHER_KEYS_SHA256" = "$base_publisher_keys_sha256" ] || fail "1214 must keep 1017's publisher profile"
 [ "$TRELLISMX_DEPLOYMENT" = gb202-tp2-dcp2 ] || fail "1214 BVT v4.1 serves the resident gb202-tp2-dcp2 deployment"
 [ "$TRELLISMX_CORE_SLOTS" = 32 ] && [ "$TRELLISMX_DEFAULT_CONCURRENCY" = 16 ] || fail "1214 BVT v4.1 is captured for 32 slots and serves 16"
-# Every slot holds a whole conversation at Pi's 400K cap inside the card's 8.55M KV tokens.
+[ "$(trellismx_resolve_concurrency "$TRELLISMX_DEFAULT_CONCURRENCY")" = 16 ] || fail "trellismx_resolve_concurrency rejected 1214's default concurrency"
+[ "$(trellismx_resolve_concurrency 32)" = 32 ] || fail "trellismx_resolve_concurrency rejected 1214's 32-slot core cap"
+! trellismx_resolve_concurrency 33 >/dev/null 2>&1 || fail "trellismx_resolve_concurrency accepted 33 slots (> 32)"
+# Pi's catalog entry for deepseek carries the 400K cap, text+image input and max thinking,
+# and every slot fits a full conversation inside the card's 8.55M KV tokens.
+jq -e --arg id "$SERVED" '
+  .providers["desktop-vllm"].models
+  | map(select(.id == $id))
+  | length == 1 and .[0].contextWindow == 400000 and .[0].input == ["text", "image"]
+    and .[0].defaultThinkingLevel == "max" and .[0].compat.thinkingFormat == "deepseek"
+' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry $SERVED with its 400K cap, text+image input and max thinking"
 KV_TOKENS=8550000
-context_cap="$(jq --arg id "$SERVED" '.providers["desktop-vllm"].models[] | select(.id == $id) | .contextWindow' "$PI_MODELS")"
+context_cap="$(jq -r --arg id "$SERVED" '.providers["desktop-vllm"].models[] | select(.id == $id) | .contextWindow' "$PI_MODELS")"
+[[ "$context_cap" =~ ^[1-9][0-9]*$ ]] || fail "pi/models.json lacks a positive numeric contextWindow for $SERVED (got '$context_cap')"
 ((TRELLISMX_DEFAULT_CONCURRENCY * context_cap <= KV_TOKENS)) || fail "$TRELLISMX_DEFAULT_CONCURRENCY slots at Pi's $context_cap tokens do not fit $KV_TOKENS KV tokens"
 card=" ${TRELLISMX_CARD_ARGS[*]} "
 for arg in '--mtp-draft-tokens 7 ' '--kv-cache-limit memory '; do
@@ -109,10 +130,10 @@ done
 # Flare 0.8.0's CLI has no adaptive-verification flags: the core's own settings apply.
 [[ "$card" != *adaptive-verification* && "$card" != *verification-token-budget* ]] \
   || fail "TRELLISMX_CARD_ARGS passes an adaptive-verification flag, which Flare 0.8.0's CLI refuses"
-[ "$TRELLISMX_CONTAINER" != "${B[3]}" ] || fail "1214 shares 1017's container"
-[ "$TRELLISMX_SERVED" != "${B[4]}" ] || fail "1214 shares 1017's served model id"
-[ "$TRELLISMX_DEFAULT_ROOT" != "${B[5]}" ] || fail "1214 shares 1017's package root"
-[ "$TRELLISMX_BOOT_RECEIPT_NAME" != "${B[6]}" ] || fail "1214 shares 1017's boot receipt"
+[ "$TRELLISMX_CONTAINER" != "$base_container" ] || fail "1214 shares 1017's container"
+[ "$TRELLISMX_SERVED" != "$base_served" ] || fail "1214 shares 1017's served model id"
+[ "$TRELLISMX_DEFAULT_ROOT" != "$base_root" ] || fail "1214 shares 1017's package root"
+[ "$TRELLISMX_BOOT_RECEIPT_NAME" != "$base_boot_receipt" ] || fail "1214 shares 1017's boot receipt"
 [ "$TRELLISMX_PROFILE_LABEL" = ds41-1214-trellismx ] || fail "the switch's label must name 1214"
 # The Engram tables are read from the package while serving: local NVMe (the pool), 16K dataset.
 [[ "$TRELLISMX_DEFAULT_ROOT" == /models/ds41/* ]] || fail "the 1214 package defaults to the pool"

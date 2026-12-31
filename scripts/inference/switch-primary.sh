@@ -26,8 +26,9 @@
 # Retired: every GLM-5.3 primary (glm and uncensored on Hyperflare, 2026-12-26, with their weights,
 # images and scripts; the ds4-native ones on 2026-12-08) and the 1017 primaries (2026-12-16; their
 # launchers stay as catalog profiles: one that holds the GPUs is refused like any other, so stop
-# it by hand before switching). `deepseek` has been 1214's TrellisMX package since 2026-12-16, and
-# `warmind` 1214's own derivative since 2026-12-17.
+# it by hand before switching). `deepseek` was 1214's 2.35 bpw TrellisMX package from 2026-12-16
+# until 2026-12-31, when BVT v4.1 2.54 bpw replaced it, and `warmind` has been 1214's own
+# derivative since 2026-12-17.
 #
 # Usage: switch-primary.sh [toggle|PRIMARY|status]   (default: toggle)
 #   toggle    stock <-> uncensored on ds4-native: deepseek-1214 <-> warmind; refused on

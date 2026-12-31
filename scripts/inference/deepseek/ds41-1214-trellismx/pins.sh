@@ -45,7 +45,7 @@ TRELLISMX_FLARE_IMAGE="ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d89
 TRELLISMX_FLARE_VERSION="0.8.0"
 TRELLISMX_FLARE_REVISION="73a95ac8c240535f869a648079dcdf17b6620189"
 TRELLISMX_DOCKERFILE="Dockerfile.flare-binary"
-TRELLISMX_FLARE_BINARY_URL="https://github.com/NVIDIA/hyperflare-inference/releases/download/v0.8.0/flare-linux-amd64.tgz"
+TRELLISMX_FLARE_BINARY_URL="https://github.com/NVIDIA/hyperflare-inference/releases/download/v${TRELLISMX_FLARE_VERSION}/flare-linux-amd64.tgz"
 TRELLISMX_FLARE_BINARY_SHA256="58faeb0de9ca79742f5b4bddaa3dbe79d0823846c19bebf9bda9de080a8c573f"
 TRELLISMX_IMAGE="peterstorm/flare-ds41-trellismx:flare-${TRELLISMX_FLARE_VERSION}-${TRELLISMX_FLARE_IMAGE: -64:12}"
 TRELLISMX_RUNTIME_ENV=(CUDA_DEVICE_MAX_CONNECTIONS=32)

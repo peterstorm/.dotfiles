@@ -19,7 +19,7 @@ import type { Primary } from "./switch.js";
 /**
  * The engines the primaries run on, as their launches configure them. `flare-duo`, `flare-nano`
  * and `flare-glimmer` are Flare serving the WARMIND-1214, Nano and Glimmer DUO cores, whose slot
- * counts are pinned apart from TrellisMX's.
+ * counts are pinned apart from the `deepseek` primary's (`ds41-1214-trellismx`, BVT v4.1).
  */
 export type Engine = "ds4-native" | "flare" | "flare-duo" | "flare-nano" | "flare-glimmer";
 

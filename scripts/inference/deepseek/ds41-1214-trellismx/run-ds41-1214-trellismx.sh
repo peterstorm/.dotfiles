@@ -7,7 +7,7 @@
 #
 #   run-ds41-1214-trellismx.sh --preflight | --identity | [--launch]
 #
-# Runbook: scripts/inference/runbooks/ds41-1214-trellismx-flare-runbook-2026-12-16.md
+# Runbook: scripts/inference/runbooks/ds41-1214-trellismx-flare-runbook-2026-12-16.md (*BVT v4.1*)
 set -euo pipefail
 export TRELLISMX_PROFILE=1214
 exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../ds41-trellismx/run-ds41-trellismx.sh" "$@"

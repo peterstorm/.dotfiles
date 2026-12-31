@@ -45,8 +45,8 @@ The 2.35 bpw DUO v2.0 was dropped on 2026-12-17 because ARTEX could not steer it
 ## Retired 2026-12-16: every DeepSeek-V4.1-Flash-1017 profile
 
 `warmind` (`warmind-1017-native`), the 1017 `deepseek` (`deepseek-v4.1-flash-native`) and `trellis`
-(`deepseek-v4.1-flash-trellismx-tp2`) left the primaries and Pi's catalog; `deepseek` is now 1214's
-TrellisMX package. **Their weights were deleted** the same day (the 1017 GGUF, Expert store, Backbones,
+(`deepseek-v4.1-flash-trellismx-tp2`) left the primaries and Pi's catalog; `deepseek` moved to
+1214's TrellisMX package (replaced by 2.54 bpw BVT v4.1 on 2026-12-31). **Their weights were deleted** the same day (the 1017 GGUF, Expert store, Backbones,
 WARMIND v1.0/v1.1, HF checkpoint pieces, the Store replica and Engram copy on nvme2, and the 1017
 TrellisMX package), so their launchers' preflights now refuse. The scripts stay: the 1017 TrellisMX
 scripts serve 1214 through `select-pins.sh`, the 1214 native launcher reuses the 1017 one's Maya patch,
