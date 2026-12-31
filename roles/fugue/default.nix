@@ -98,7 +98,8 @@ in
     environment.systemPackages = [ command ];
     # Claude Code gets the rule through ~/.claude/rules, a link to this repository's .claude/rules that is made by hand, not
     # here. The link below is what pi reads in every session. `L` leaves a file alone that is there already: the rule then has
-    # to be added to it. Do not link ~/.gemini/GEMINI.md here: Loom (ADR-0183) refuses `agy` as a subagent backend whenever a
+    # to be added to it. The file ends with a rule for every session, on how to stop when it needs me: keep that one when the
+    # merge desk goes. Do not link ~/.gemini/GEMINI.md here: Loom (ADR-0183) refuses `agy` as a subagent backend whenever a
     # global ~/.gemini/GEMINI.md exists.
     systemd.user.tmpfiles.users.peterstorm.rules = [
       "L %h/.pi/agent/AGENTS.md - - - - ${rules}"
