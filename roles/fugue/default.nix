@@ -1,23 +1,26 @@
 # A Fugue host for my own DAGs, and the merge desk that starts runs on it (github.com/peterstorm/home-dags). Reviews
 # are shown by reclaw (roles/reclaw: FUGUE_URL, FUGUE_TOKEN). Both services run from a checkout of that repository, as
-# reclaw does; its README says how to update them and what to do when the Redis below is lost. When one of them stops
+# reclaw does; the README there says how to update them and what to do when the Redis below is lost. When one of them stops
 # working the chat only stays quiet: reclaw's homelab-watchdog skill looks at both every day.
+#
+# The command `merge-desk` is for the sessions that make pull requests; .claude/rules/merge-desk.md tells them when to use it.
 { config, lib, pkgs, util, ... }:
 
 let
   checkout = "/home/peterstorm/dev/agentic/home-dags";
   port = 3700; # home-dags' README names it too
   redisPort = 6382;
+  rules = "%h/.dotfiles/.claude/rules/merge-desk.md";
   owned = { owner = "peterstorm"; group = "users"; };
 
   # `gh auth token` instead of a copy of the token in sops: it follows the login. The user is named, because the
   # active account can be the company's.
+  exportGitHubToken = "GITHUB_TOKEN=$(gh auth token --hostname github.com --user peterstorm); export GITHUB_TOKEN";
   withGitHub = name: command: pkgs.writeShellApplication {
     inherit name;
     runtimeInputs = [ pkgs.gh pkgs.bun pkgs.git ];
     text = ''
-      GITHUB_TOKEN=$(gh auth token --hostname github.com --user peterstorm)
-      export GITHUB_TOKEN
+      ${exportGitHubToken}
       exec ${command}
     '';
   };
@@ -35,7 +38,26 @@ let
     '';
   };
   host = withGitHub "fugue-host" "bun node_modules/@fuguejs/host/src/main.ts";
-  desk = withGitHub "merge-desk" "bun scripts/merge-desk.ts";
+  desk = withGitHub "merge-desk-round" "bun scripts/merge-desk.ts";
+  fugueUrl = "http://127.0.0.1:${toString port}";
+  # For the sessions that make pull requests. It runs in the checkout, not in the session's directory: Bun would load that
+  # directory's .env and bunfig.toml into a process that holds the tokens. Only `wait` talks to Fugue, so nothing else gets
+  # that token. Whatever fails out here ends with 2, "it cannot be told": 1 would mean that the pull request is not merged.
+  command = pkgs.writeShellApplication {
+    name = "merge-desk";
+    runtimeInputs = [ pkgs.bun pkgs.coreutils pkgs.gh pkgs.git pkgs.systemd ];
+    text = ''
+      trap 'exit 2' ERR
+      if [ "''${1:-}" = wait ]; then
+        FUGUE_TOKEN=$(cat ${config.sops.secrets."fugue-team-token".path})
+        export FUGUE_TOKEN
+      fi
+      ${exportGitHubToken}
+      export FUGUE_URL=${fugueUrl} MERGE_DESK_FROM="$PWD"
+      cd ${checkout}
+      exec bun scripts/hand-over.ts "$@"
+    '';
+  };
 in
 (util.sops.mkSecretsAndTemplatesConfig
   [
@@ -73,6 +95,15 @@ in
     # Both services and the timer run without a login. A user unit is there for every user, so each names the one it is for.
     users.users.peterstorm.linger = true;
 
+    environment.systemPackages = [ command ];
+    # Claude Code gets the rule through ~/.claude/rules, a link to this repository's .claude/rules that is made by hand, not
+    # here. The two links below are what pi and agy read in every session. `L` leaves a file alone that is there already: the
+    # rule then has to be added to it.
+    systemd.user.tmpfiles.users.peterstorm.rules = [
+      "L %h/.pi/agent/AGENTS.md - - - - ${rules}"
+      "L %h/.gemini/GEMINI.md - - - - ${rules}"
+    ];
+
     systemd.user.services.fugue = {
       description = "Fugue host for my own DAGs";
       after = [ "network.target" ];
@@ -109,12 +140,12 @@ in
       description = "Asks about pull requests that wait for a merge";
       after = [ "fugue.service" ];
       unitConfig.ConditionUser = "peterstorm";
-      environment.FUGUE_URL = "http://127.0.0.1:${toString port}";
+      environment.FUGUE_URL = fugueUrl;
       serviceConfig = {
         Type = "oneshot";
         WorkingDirectory = checkout;
         EnvironmentFile = config.sops.templates."merge-desk-env".path;
-        ExecStart = "${desk}/bin/merge-desk";
+        ExecStart = "${desk}/bin/merge-desk-round";
         StateDirectory = "merge-desk";
         MemoryMax = "512M";
         TimeoutStartSec = "4min";
