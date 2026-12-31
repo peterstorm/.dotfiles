@@ -98,7 +98,8 @@ in
     environment.systemPackages = [ command ];
     # Claude Code gets the rule through ~/.claude/rules, a link to this repository's .claude/rules that is made by hand, not
     # here. The two links below are what pi and agy read in every session. `L` leaves a file alone that is there already: the
-    # rule then has to be added to it.
+    # rule then has to be added to it. The file ends with a rule for every session, on how to stop when it needs me: keep that one
+    # when the merge desk goes.
     systemd.user.tmpfiles.users.peterstorm.rules = [
       "L %h/.pi/agent/AGENTS.md - - - - ${rules}"
       "L %h/.gemini/GEMINI.md - - - - ${rules}"

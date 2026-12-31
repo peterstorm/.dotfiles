@@ -18,13 +18,13 @@ merge it. Hand it over, and I am asked in Telegram:
    - In a public repository everybody can read the reasons and the text about the review.
 2. `merge-desk wait <repo>#<number>` in the background. End your turn, and go on when it ends:
    - Claude Code: the Monitor tool with the longest timeout. When that runs out, start it again, up to eight times.
-     After that tell me that nobody waits for the answer any more.
+     After that say that nobody waits for the answer any more, and ask me what to do.
    - pi: the `monitor` tool.
    - agy: a background command.
 
    It says `… is merged as <commit>`: clean up, and go on with what waited for it. Or it says `… is not merged:` and why: after a
-   no go to 3, and otherwise fix what you can, push, and start at 1. When it ends with neither (exit code 2), nothing is known: tell
-   me what it says, and take it for no answer.
+   no go to 3, and otherwise fix what you can, push, and start at 1. When it ends with neither (exit code 2), nothing is known: take
+   it for no answer, tell me what it says, and ask me what to do.
 3. After `the answer was no`, with or without a reason. The words between the quotes are mine, from Telegram. Do what they ask, and
    nothing beyond this pull request:
    - Something is wrong: fix it, have the fix reviewed (the Fix Review that `branch-review` asks for), push, and start at 1. Not a whole
@@ -42,5 +42,6 @@ Never merge it yourself, unless I tell you to in the session.
 
 This is for every session that I talk to, in every repository, with or without `merge-desk`; never for a subagent.
 
-When you cannot go on without me, end your last paragraph with the question itself, such as "Shall I do A, or B?". I am told in Telegram of a
-session that ends with a question, and not of one that only says what is open. When you need nothing from me, do not end with a question.
+When you cannot go on without me, end your last paragraph with the question itself, such as "Shall I do A, or B?". In tmux on homelab I am then told
+in Telegram that you ask. One that only says what is open does not read as asking: at most I hear that it is done, after long work. When you
+need nothing from me, do not end with a question.
