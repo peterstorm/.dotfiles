@@ -1,11 +1,12 @@
 # A Fugue host for my own DAGs, and the merge desk that starts runs on it (github.com/peterstorm/home-dags). Reviews
 # are shown by reclaw (roles/reclaw: FUGUE_URL, FUGUE_TOKEN). Both services run from a checkout of that repository, as
-# reclaw does; its README says how to update them and what to do when the Redis below is lost.
+# reclaw does; its README says how to update them and what to do when the Redis below is lost. When one of them stops
+# working the chat only stays quiet: reclaw's homelab-watchdog skill looks at both every day.
 { config, lib, pkgs, util, ... }:
 
 let
   checkout = "/home/peterstorm/dev/agentic/home-dags";
-  port = 3700; # home-dags' README and FUGUE_URL in roles/reclaw name it too
+  port = 3700; # home-dags' README names it too
   redisPort = 6382;
   owned = { owner = "peterstorm"; group = "users"; };
 
@@ -56,10 +57,14 @@ in
       };
     };
 
+    # Both services and the timer run without a login. A user unit is there for every user, so each names the one it is for.
+    users.users.peterstorm.linger = true;
+
     systemd.user.services.fugue = {
       description = "Fugue host for my own DAGs";
       after = [ "network.target" ];
       wantedBy = [ "default.target" ];
+      unitConfig.ConditionUser = "peterstorm";
       startLimitBurst = 5;
       startLimitIntervalSec = 300;
       environment = {
@@ -87,6 +92,7 @@ in
     systemd.user.services.merge-desk = {
       description = "Asks about pull requests that wait for a merge";
       after = [ "fugue.service" ];
+      unitConfig.ConditionUser = "peterstorm";
       environment.FUGUE_URL = "http://127.0.0.1:${toString port}";
       serviceConfig = {
         Type = "oneshot";
@@ -100,6 +106,7 @@ in
     };
     systemd.user.timers.merge-desk = {
       wantedBy = [ "timers.target" ];
+      unitConfig.ConditionUser = "peterstorm";
       timerConfig = {
         OnStartupSec = "2min";
         OnUnitInactiveSec = "5min";

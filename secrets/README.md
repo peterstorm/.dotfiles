@@ -6,16 +6,17 @@ This directory contains encrypted secrets using [SOPS](https://github.com/getsop
 
 ```
 secrets/
-├── common/          # Shared across all hosts/users
-│   ├── fugue-live-e2e.yaml   # state of fugue's live Teams/Entra tests (examples/live-e2e) on the throwaway Microsoft 365 trial tenant (trial ends 2027-01-05): one JSON file per key; also sealed to homelab. See "Fugue live-test state" below
-│   └── github-org.yaml
+├── common/          # For the operator keys (peterstorm, hansen142) on any machine. No host key opens it, unless .sops.yaml adds one
+│   └── fugue-live-e2e.yaml   # state of fugue's live Teams/Entra tests (examples/live-e2e) on the throwaway Microsoft 365 trial tenant (trial ends 2027-01-05): one JSON file per key; also sealed to homelab. See "Fugue live-test state" below
 ├── hosts/{hostname}/ # Host-specific secrets (NixOS)
 │   ├── desktop/
+│   │   ├── cloudflared-tunnel.json # the desktop's Cloudflare tunnel credentials
 │   │   ├── router.yaml           # nr5111_user, nr5111_admin_password (3Bredband NR5111): the source to copy into homelab/router.yaml (below), then delete; nothing reads it any more
 │   │   ├── shelly.yaml           # Shelly Plug login, sealed to the desktop's own age key (/var/lib/sops-nix/keys.txt) so desktop services can read it
-│   │   ├── telegram.yaml         # telegram_token: reclaw's bot token (the same value as homelab/reclaw.yaml), for the electricity-price warnings (machines/desktop/electricity-price.nix). Copied without being written out: `sops -d --extract '["telegram_token"]' secrets/hosts/homelab/reclaw.yaml | jq -Rs '{telegram_token: .}' | sops -e --input-type json --output-type yaml --filename-override secrets/hosts/desktop/telegram.yaml /dev/stdin > secrets/hosts/desktop/telegram.yaml`; repeat it when the bot token is rotated
+│   │   ├── telegram.yaml         # telegram_token: reclaw's bot token (the same value as homelab/reclaw.yaml), for the electricity-price warnings (machines/desktop/electricity-price.nix). Copy it again when the bot token is rotated: see "Copying a secret between files" below
 │   │   └── wifi.yaml             # bredband-psk, freebritney-psk: the desktop's NetworkManager profiles (machines/desktop/wifi.nix)
 │   ├── homelab/
+│   │   ├── cloudflared-tunnel.json # the homelab's Cloudflare tunnel credentials
 │   │   ├── cloudflare.yaml       # Terraform's Cloudflare API token (api_token only; read ephemerally)
 │   │   ├── cloudflare-ids.yaml   # zone and account ids (identifiers; Terraform may keep these in state)
 │   │   ├── fugue.yaml            # the Fugue host for my own DAGs (roles/fugue): admin_token, token_store_keys (JSON: the key under which team tokens are digested), team_token (of the team `home`, made by the host with POST /admin/teams; the merge desk and reclaw use it)
@@ -23,16 +24,16 @@ secrets/
 │   │   ├── router.yaml           # the home routers' admin logins: ex3600_user/ex3600_admin_password (FreeBritney EX3600-T0), and nr5111_user/nr5111_admin_password (3Bredband NR5111) once copied in (see below); both answer at 192.168.0.1, never at once. For the router-state tool: scripts/network/routers.json `secrets` names every key it reads, machines/homelab/router-state.nix checks hourly
 │   │   ├── shelly.yaml           # Shelly Plug (ai-workstation, shellyplugmg3-9070696e53ac.local) login (shelly_user, shelly_password), for reclaw scripts/workstation-power.ts
 │   │   └── wifi.yaml             # freebritney-psk, and bredband-psk once copied in: the homelab's NetworkManager profiles (machines/homelab/network.nix) and the router-state tool
-│   ├── scaleway/                 # the chatbot's node (machines/scaleway, k8s/terraform-scaleway)
-│   │   ├── scw.yaml              # Terraform's project-scoped API key and its project (access_key, secret_key, project_id); operator only, read ephemerally. Sealed by scripts/seal-scaleway-key.sh
-│   │   ├── age-key.yaml          # the node's own age identity (age_key), placed at /var/lib/sops-nix/keys.txt by scripts/install-scaleway-node.sh; operator only. Its public half is &scaleway in .sops.yaml
-│   │   ├── postgres-admin.yaml   # managed PostgreSQL admin password (admin_password); operator only, sent as write-only password_wo
-│   │   ├── postgres.yaml         # the chatbot's database password (chatbot_password); sealed to the node too, sent as write-only password_wo. The chatbot gets it through a ksops secret in k8s/argocd-scaleway/chatbot
-│   │   └── backup.yaml           # the nightly off-region dump (machines/scaleway/backup.nix): the write-only bucket key (s3_access_key, s3_secret_key) and the managed instance's address and CA (db_host, db_port, db_ca). Sealed by scripts/seal-scaleway-backup.sh, after `terraform apply`
-│   └── laptop-xps/
-│       └── example.yaml
+│   └── scaleway/                 # the chatbot's node (machines/scaleway, k8s/terraform-scaleway)
+│       ├── scw.yaml              # Terraform's project-scoped API key and its project (access_key, secret_key, project_id); operator only, read ephemerally. Sealed by scripts/seal-scaleway-key.sh
+│       ├── age-key.yaml          # the node's own age identity (age_key), placed at /var/lib/sops-nix/keys.txt by scripts/install-scaleway-node.sh; operator only. Its public half is &scaleway in .sops.yaml
+│       ├── postgres-admin.yaml   # managed PostgreSQL admin password (admin_password); operator only, sent as write-only password_wo
+│       ├── postgres.yaml         # the chatbot's database password (chatbot_password); sealed to the node too, sent as write-only password_wo. The chatbot gets it through a ksops secret in k8s/argocd-scaleway/chatbot
+│       └── backup.yaml           # the nightly off-region dump (machines/scaleway/backup.nix): the write-only bucket key (s3_access_key, s3_secret_key) and the managed instance's address and CA (db_host, db_port, db_ca). Sealed by scripts/seal-scaleway-backup.sh, after `terraform apply`
 └── users/{username}/ # User-specific secrets (home-manager)
     ├── hansen142/
+    │   ├── cloudflare-access.yaml, db_secrets.yaml, inference-api.yaml, keycloak.yaml, openshift.yaml # read by roles/home-manager/core-apps/darwin
+    │   ├── gemini.yaml           # no module reads it
     │   ├── azure-foundry.yaml    # Azure AI Foundry test project in Hi3G-Infra-Tools / rg-infra-tools-ai (appinsights_connection_string of the `fugue` Application Insights resource that the OpenAI-Infra-PH/proj-default Tracing tab reads; openai_endpoint and openai_api_key of OpenAI-Infra-PH) for running fugue against Foundry; company-only, not sealed to homelab. Exposed as the `azure-foundry-env` template (APPLICATIONINSIGHTS_CONNECTION_STRING, AZURE_OPENAI_ENDPOINT/API_KEY, plus the non-secret AZURE_OPENAI_DEPLOYMENT/MODEL=gpt-4o-mini), loaded with `with-secrets azure-foundry -- <cmd>`. Rotate straight from Azure, never through a terminal: `nix shell nixpkgs#azure-cli -c az cognitiveservices account keys list -g rg-infra-tools-ai -n OpenAI-Infra-PH --subscription Hi3G-Infra-Tools --query key1 -o json | sops set --value-stdin secrets/users/hansen142/azure-foundry.yaml '["openai_api_key"]'`
     │   ├── jira-cloud.yaml       # Atlassian Cloud API token (site = the REST base URL the token works at: https://<site>.atlassian.net, or https://api.atlassian.com/ex/jira/<cloudId> for a scoped token; email; api_token) for reading Jira Cloud; company-only, not sealed to homelab. Exposed as the `jira-cloud-env` template (JIRA_CLOUD_SITE/EMAIL/API_TOKEN), loaded with `with-secrets jira-cloud -- <cmd>`; Basic auth email:token, handed to curl on stdin (`-K -`). Set a value with a hidden prompt: `read -rs v; printf '"%s"' "$v" | sops set --value-stdin secrets/users/hansen142/jira-cloud.yaml '["api_token"]'`
     │   ├── jira.yaml             # pat; company-only, not sealed to homelab. Exposed as the `jira-env` template (JIRA_PAT), loaded with `with-secrets jira -- <cmd>`
@@ -40,6 +41,8 @@ secrets/
     │   ├── maven.yaml            # classic PAT of peterstorm-oi-flex with ONLY read:packages (github_packages_token), for oister-flexii GitHub Packages; company-only, not sealed to homelab. Rendered as the `maven-settings` template, linked to ~/.m2/settings.xml. Add/rotate it with a hidden prompt, never in argv: `printf '"%s"' "$TOKEN" | sops set --value-stdin secrets/users/hansen142/maven.yaml '["github_packages_token"]'`
     │   └── uptrends.yaml         # alert-bridge's Uptrends API account (api_username, api_password); company-only, not sealed to homelab. Exposed as the `uptrends-env` template (UPTRENDS_API_USERNAME/PASSWORD), the source for the OpenShift SealedSecret
     └── peterstorm/
+        ├── gemini.yaml           # no module reads it
+        ├── icloud.yaml           # read by roles/home-manager/vdirsyncer
         └── personal-github.yaml
 ```
 
@@ -52,17 +55,30 @@ sops-nix failing the whole activation, and every homelab rebuild prints a warnin
 that opens both directories (the peterstorm key; the host keys each open only their own), from a checkout:
 
 ```bash
+(set -euo pipefail   # with `copy_secret` from "Copying a secret between files" below
 for k in nr5111_user nr5111_admin_password; do
-  sops -d --extract "[\"$k\"]" secrets/hosts/desktop/router.yaml | jq -Rs . \
-    | sops set --value-stdin secrets/hosts/homelab/router.yaml "[\"$k\"]"
+  copy_secret secrets/hosts/desktop/router.yaml "$k" secrets/hosts/homelab/router.yaml "$k"
 done
-sops -d --extract '["bredband-psk"]' secrets/hosts/desktop/wifi.yaml | jq -Rs . \
-  | sops set --value-stdin secrets/hosts/homelab/wifi.yaml '["bredband-psk"]'
-git rm secrets/hosts/desktop/router.yaml
+copy_secret secrets/hosts/desktop/wifi.yaml bredband-psk secrets/hosts/homelab/wifi.yaml bredband-psk
+git rm secrets/hosts/desktop/router.yaml)
 ```
 
 Then empty `NOT_YET_SEALED` in `tests/router-state.test.ts` (the test fails until you do), and rebuild the homelab:
 the warnings go, `homelab-wifi-bredband` appears and the hourly check can log in to the NR5111.
+
+## Copying a secret between files
+
+The value is never written out or shown. It is read before anything is written: in a plain pipe a failed `sops -d`
+gives an empty value, and that would be sealed as if it were the secret.
+
+```bash
+copy_secret() {   # source file, its key, destination file, its key
+  local v; v=$(sops -d --extract "[\"$2\"]" "$1") || return
+  [ -n "$v" ] || { echo "$1: $2 is empty" >&2; return 1; }
+  printf '%s' "$v" | jq -Rs . | sops set --value-stdin "$3" "[\"$4\"]"
+}
+copy_secret secrets/hosts/homelab/reclaw.yaml telegram_token secrets/hosts/desktop/telegram.yaml telegram_token
+```
 
 ## Fugue live-test state
 
@@ -74,9 +90,11 @@ new one. Write the files back outside any repository, where the kit reads them:
 
 ```bash
 export E2E_STATE=~/.local/state/fugue-live-e2e
-(umask 077; mkdir -p "$E2E_STATE"
+(set -euo pipefail; umask 077; mkdir -p "$E2E_STATE"
 for k in tenant teams frontend m365 admin_client user_entra approver; do
-  sops -d --extract "[\"${k}_json\"]" secrets/common/fugue-live-e2e.yaml > "$E2E_STATE/${k/_/-}.json"
+  f="$E2E_STATE/${k/_/-}.json"   # replaced only by a value that could be read
+  sops -d --extract "[\"${k}_json\"]" secrets/common/fugue-live-e2e.yaml > "$f.new"
+  mv "$f.new" "$f"
 done)
 ```
 
@@ -92,7 +110,9 @@ state" in `k8s/README.md`.
 - **`.yaml`** - Key-value secrets (most common)
 - **`.env`** - Environment file format  
 - **`.json`** - JSON format
-- **`.txt`** - Plain text (for single values)
+- **`.ini`** - INI format
+
+`.sops.yaml` has no rule for other extensions, so `sops -e` refuses them.
 
 ## Creating and Encrypting Secrets
 
@@ -139,9 +159,9 @@ Templates solve a critical security issue: **secrets never enter the Nix store**
 
 ### The Problem with Direct Secrets
 ```nix
-# ❌ INSECURE: This puts secrets in /nix/store/!
+# ❌ INSECURE: Nix reads the value while it evaluates, and copies it to /nix/store/
 programs.git.extraConfig = {
-  token = "${config.sops.secrets.github-token.path}";  # Nix evaluates this!
+  token = builtins.readFile config.sops.secrets.github-token.path;
 };
 ```
 
@@ -204,7 +224,7 @@ sops.templates."app-config".content = ''
 ### Template Helpers
 
 #### Environment File Templates
-Creates `.env` files with secret values:
+Creates a file for a shell to `source` (`with-secrets` does that too), with secret values:
 ```nix
 (util.sops.envTemplate "my-app-env" {
   API_KEY = "api-secret";      # References sops.secrets.api-secret  
@@ -215,18 +235,19 @@ Creates `.env` files with secret values:
 Generates:
 ```bash
 # /run/secrets/rendered/my-app-env (home-manager: ~/.config/sops-nix/secrets/rendered/my-app-env)
-API_KEY=actual_secret_value_here
-DB_PASS=actual_password_here
+export API_KEY='actual_secret_value_here'
+export DB_PASS='actual_password_here'
 ```
+
+A systemd `EnvironmentFile` cannot use it: systemd ignores lines that start with `export`. Write that template out, as
+the NixOS example below and `roles/reclaw` do.
 
 #### Config File Templates
 Creates configuration files with secret substitution:
 ```nix
-(util.sops.configTemplate "nginx-config" ''
-  server {
-    ssl_certificate ${config.sops.placeholder."ssl-cert"};
-    ssl_certificate_key ${config.sops.placeholder."ssl-key"};
-  }
+(util.sops.configTemplate "app.ini" ''
+  [api]
+  key = ${config.sops.placeholder."api-secret"}
 '')
 ```
 
@@ -248,26 +269,26 @@ Creates configuration files with secret substitution:
     # Development environment
     (util.sops.envTemplate "dev-env" {
       GITHUB_TOKEN = "github-token";
-      SSH_KEY_PATH = "ssh-key";
     })
     
     # Git credentials file
     (util.sops.configTemplate "git-credentials" ''
-      https://github.com
-      	login=${config.sops.placeholder."github-token"}
-      	password=${config.sops.placeholder."github-token"}
+      https://my-user:${config.sops.placeholder."github-token"}@github.com
     '')
     
-    # SSH config with secrets
-    (util.sops.configTemplate "ssh-config" ''
-      Host github.com
-        IdentityFile ${config.sops.placeholder."ssh-key"}
-        User git
-    '')
   ]
   
   # Configuration
   {
+    # A key is a file already, so no template: name the path of the decrypted secret.
+    programs.ssh = {
+      enable = true;
+      matchBlocks."github.com" = {
+        user = "git";
+        identityFile = config.sops.secrets."ssh-key".path;
+      };
+    };
+
     programs.git = {
       enable = true;
       extraConfig = {
@@ -278,12 +299,12 @@ Creates configuration files with secret substitution:
     
     # Script that uses environment template
     home.file."bin/dev-setup".text = ''
-      #!/bin/sh
+      #!/usr/bin/env bash
       # Source the rendered environment file
       source ${config.sops.templates."dev-env".path}
       
-      # Now GITHUB_TOKEN is available as environment variable
-      gh auth login --with-token <<< "$GITHUB_TOKEN"
+      # gh reads GITHUB_TOKEN from the environment, so it needs no `gh auth login` (which refuses while it is set)
+      gh repo list
     '';
     home.file."bin/dev-setup".executable = true;
   }
@@ -310,28 +331,43 @@ Creates configuration files with secret substitution:
       owner = "nginx";
       group = "nginx";
     })
+    (util.sops.hostSecret "ssl-key" "ssl.yaml" "key" {
+      owner = "nginx";
+      group = "nginx";
+    })
   ]
   
   # Templates
   [
-    # Service environment file
-    (util.sops.envTemplate "myservice-env" {
-      API_KEY = "api-key";
-      DATABASE_PASSWORD = "db-password";
+    # Service environment file: plain KEY=value lines for systemd, so not envTemplate
+    ({ config }: {
+      name = "myservice-env";
+      owner = "myservice";
+      group = "myservice";
+      content = ''
+        API_KEY=${config.sops.placeholder."api-key"}
+        DATABASE_PASSWORD=${config.sops.placeholder."db-password"}
+      '';
     })
     
-    # Nginx configuration
-    (util.sops.configTemplate "nginx-ssl-config" ''
-      server {
-        listen 443 ssl;
-        ssl_certificate ${config.sops.placeholder."ssl-cert"};
-        
-        location /api {
-          proxy_pass http://localhost:8080;
-          proxy_set_header Authorization "Bearer ${config.sops.placeholder."api-key"}";
+    # Nginx configuration. A certificate is a file already: name its path. The API key is a value, so it needs a template.
+    ({ config }: {
+      name = "nginx-ssl-config";
+      owner = "nginx";
+      group = "nginx";
+      content = ''
+        server {
+          listen 443 ssl;
+          ssl_certificate ${config.sops.secrets."ssl-cert".path};
+          ssl_certificate_key ${config.sops.secrets."ssl-key".path};
+
+          location /api {
+            proxy_pass http://localhost:8080;
+            proxy_set_header Authorization "Bearer ${config.sops.placeholder."api-key"}";
+          }
         }
-      }
-    '')
+      '';
+    })
   ]
   
   # Configuration
@@ -358,8 +394,9 @@ Creates configuration files with secret substitution:
     
     services.nginx = {
       enable = true;
-      # Include the rendered nginx config (contains actual SSL cert path)
-      appendConfig = builtins.readFile config.sops.templates."nginx-ssl-config".path;
+      # nginx reads the rendered file when it starts. `builtins.readFile` would read it while Nix evaluates, and copy
+      # the API key into the store.
+      appendHttpConfig = "include ${config.sops.templates."nginx-ssl-config".path};";
     };
   }
 ) { inherit config lib; }
@@ -390,7 +427,7 @@ $ ls -la ~/.config/sops-nix/secrets/rendered/
 ✅ **Runtime-only secret access**
 ```bash
 $ cat ~/.config/sops-nix/secrets/rendered/dev-env
-GITHUB_TOKEN=ghp_actual_secret_here  # Only exists at runtime!
+export GITHUB_TOKEN='ghp_actual_secret_here'  # Only exists at runtime!
 ```
 
 ---
