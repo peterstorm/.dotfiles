@@ -1,7 +1,7 @@
 { config, pkgs, lib, util, ... }:
 
 let
-  # Who was logged in when the bot stopped, for telling a crash from a logout. A failed query is not zero sessions.
+  # How many login sessions there were when the bot stopped, for telling a crash from a logout. A failed query is not zero sessions.
   stopAudit = pkgs.writeShellScript "reclaw-stop-audit" ''
     PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gnugrep pkgs.systemd ]}
     dir=/home/peterstorm/.local/share/reclaw
@@ -132,6 +132,8 @@ in
       description = "Reclaw Telegram AI Agent";
       after = [ "network.target" ];
       wantedBy = [ "default.target" ];
+      # A user unit is there for every user, and a second bot would take the first one's messages.
+      unitConfig.ConditionUser = "peterstorm";
 
       # Stop the crash-loop after 5 restarts within 5 minutes — without
       # these, an unhandled rejection at boot would loop forever every 10s.
@@ -171,7 +173,8 @@ in
         # Claude is the primary (since 2026-12-17), with its own OAuth login in ~/.claude, not a sops key. Its model is
         # RECLAW_CLAUDE_MODEL below. A chat keeps the backend it started or fell back on until /new (reclaw ADR 0015), so
         # a change here reaches new chats and the scheduled skills. The RECLAW_PI_* pins reach every pi run: skills that
-        # declare `backend: pi`, the pi entry of RECLAW_CHAT_FALLBACK, and chats that are already on pi.
+        # declare `backend: pi`, the pi entry of any fallback chain (a skill's `fallback:` or RECLAW_CHAT_FALLBACK), and
+        # chats that are already on pi.
         AGENT_BACKEND = "claude";
         # 2026-11-28: chat falls back to Claude when the pi provider cannot
         # serve (unreachable, rate limited, quota, auth — the same trigger set

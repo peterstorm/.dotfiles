@@ -159,9 +159,9 @@ Templates solve a critical security issue: **secrets never enter the Nix store**
 
 ### The Problem with Direct Secrets
 ```nix
-# ❌ INSECURE: This puts secrets in /nix/store/!
+# ❌ INSECURE: Nix reads the value while it evaluates, and copies it to /nix/store/
 programs.git.extraConfig = {
-  token = "${config.sops.secrets.github-token.path}";  # Nix evaluates this!
+  token = builtins.readFile config.sops.secrets.github-token.path;
 };
 ```
 
@@ -281,9 +281,12 @@ Creates configuration files with secret substitution:
   # Configuration
   {
     # A key is a file already, so no template: name the path of the decrypted secret.
-    programs.ssh.matchBlocks."github.com" = {
-      user = "git";
-      identityFile = config.sops.secrets."ssh-key".path;
+    programs.ssh = {
+      enable = true;
+      matchBlocks."github.com" = {
+        user = "git";
+        identityFile = config.sops.secrets."ssh-key".path;
+      };
     };
 
     programs.git = {
@@ -296,12 +299,12 @@ Creates configuration files with secret substitution:
     
     # Script that uses environment template
     home.file."bin/dev-setup".text = ''
-      #!/bin/sh
+      #!/usr/bin/env bash
       # Source the rendered environment file
       source ${config.sops.templates."dev-env".path}
       
-      # Now GITHUB_TOKEN is available as environment variable
-      gh auth login --with-token <<< "$GITHUB_TOKEN"
+      # gh reads GITHUB_TOKEN from the environment, so it needs no `gh auth login` (which refuses while it is set)
+      gh repo list
     '';
     home.file."bin/dev-setup".executable = true;
   }
