@@ -1,54 +1,75 @@
-# Check for roles/home-manager/core-apps/agy/agy.sh in both shells that source it, with a fake agy
-# and bun in the build sandbox. Build: nix build .#checks.<system>.agy
+# Check for roles/home-manager/core-apps/agy: what the role gives each shell, run in that shell, with
+# a fake agy and bun in the build sandbox. Build: nix build .#checks.<system>.agy
 { pkgs }:
 let
-  # Each fake logs its arguments, one to a line, into the one log, so that their order shows too.
-  agy = pkgs.writeShellScriptBin "agy" ''
-    { echo "agy in $PWD, given <$(cat)>"; printf ' <%s>\n' "$@"; } >> "$LOG"
-    exit "''${AGY_EXIT:-0}"
+  inherit (pkgs) lib;
+
+  # A program that logs where it runs, its input and its arguments, one to a line. All log into the
+  # one file, so that their order shows too. `exitVar` names the variable that holds its exit code.
+  fake = name: exitVar: pkgs.writeShellScriptBin name ''
+    { echo "${name} in $PWD, given <$(cat)>"; printf ' <%s>\n' "$@"; } >> "$LOG"
+    echo "${name} speaks"
+    exit "''${${exitVar}:-0}"
   '';
-  bun = pkgs.writeShellScriptBin "bun" ''
-    { echo "bun in $PWD, given <$(cat)>"; printf ' <%s>\n' "$@"; } >> "$LOG"
-    echo "chatter"
-    exit "''${BUN_EXIT:-0}"
-  '';
-  agySh = ../roles/home-manager/core-apps/agy/agy.sh;
+
+  role = plugins: import ../roles/home-manager/core-apps/agy {
+    inherit pkgs lib;
+    config.dotfiles.claude = { inherit plugins; pluginsDir = "/the plugins"; };
+    inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.antigravity-cli = fake "agy" "AGY_EXIT";
+  };
+  holds = plugins: lib.all (a: a.assertion) (role plugins).assertions;
+  given = role [ "loom" "cortex" ];
 in
-pkgs.runCommand "agy-check" { nativeBuildInputs = [ agy bun pkgs.git pkgs.zsh pkgs.shellcheck ]; } ''
+assert lib.assertMsg (holds [ "loom" "cortex" ]) "the role refuses a machine that has cortex";
+assert lib.assertMsg (!holds [ "loom" ]) "the role accepts a machine that has no cortex";
+pkgs.runCommand "agy-check"
+{
+  # agy comes from the role's own packages.
+  nativeBuildInputs = given.home.packages ++ [ (fake "bun" "BUN_EXIT") pkgs.git pkgs.zsh pkgs.shellcheck ];
+  bashInit = given.programs.bash.initExtra;
+  zshInit = given.programs.zsh.initContent;
+  passAsFile = [ "bashInit" "zshInit" ];
+} ''
   fail() { echo "FAIL: $*" >&2; exit 1; }
-  shellcheck ${agySh}
+  cp "$bashInitPath" bash.init; cp "$zshInitPath" zsh.init
+  shellcheck bash.init zsh.init
 
   export HOME="$PWD/home" LOG="$PWD/log"
-  mkdir -p "$HOME" plain "repo with space/sub"
-  git init -q "repo with space"
   root="$PWD"
-  installer=" <$HOME/dev/claude-plugins/cortex/engine/src/cli.ts>"
+  mkdir -p "$HOME" plain "repo with space/sub" broken
+  git init -q "repo with space"
+  git init -q broken; echo "[core" > broken/.git/config
 
   # run <shell> <directory> <agy arguments...>: what a prompt in that directory would do.
   run() {
     local shell="$1" dir="$2"; shift 2
     : > "$LOG"; rc=0
-    (cd "$dir" && printf 'the prompt' | "$shell" -c 'source "$0"; agy "$@"' ${agySh} "$@") > out 2> err || rc=$?
+    (cd "$dir" && printf 'the prompt' | "$shell" -c 'source "$0"; agy "$@"' "$root/$shell.init" "$@") > out 2> err || rc=$?
   }
+  logged() { printf '%s\n' "$@" > want; diff want "$LOG"; }
 
   for shell in bash zsh; do
     # In a repository: cortex goes into its root first, then agy starts where it was called, with its
     # arguments and its input whole. bun runs in /, where no repository's bunfig.toml is loaded.
     run $shell "repo with space/sub" -p "two words" ""
-    printf '%s\n' "bun in /, given <>" "$installer" " <agy-install>" " <--workspace=$root/repo with space>" \
-      "agy in $root/repo with space/sub, given <the prompt>" " <-p>" " <two words>" " <>" > want
-    diff want "$LOG" || fail "$shell: in a repository"
-    [ "$rc" = 0 ] && [ ! -s out ] && [ ! -s err ] || fail "$shell: said something, or exit $rc: $(cat out err)"
+    logged "bun in /, given <>" " </the plugins/cortex/engine/src/cli.ts>" " <agy-install>" " <--workspace=$root/repo with space>" \
+      "agy in $root/repo with space/sub, given <the prompt>" " <-p>" " <two words>" " <>" || fail "$shell: in a repository"
+    [ "$rc" = 0 ] && [ "$(cat out)" = "agy speaks" ] && [ ! -s err ] || fail "$shell: exit $rc, said: $(cat out err)"
 
-    # Outside one there is nothing to install into.
+    # Outside one there is nothing to install into, and nothing to say.
     run $shell plain models
-    printf '%s\n' "agy in $root/plain, given <the prompt>" " <models>" > want
-    diff want "$LOG" || fail "$shell: outside a repository"
+    logged "agy in $root/plain, given <the prompt>" " <models>" || fail "$shell: outside a repository"
+    [ ! -s err ] || fail "$shell: outside a repository, said: $(cat err)"
 
-    # A failed install is said, and never keeps agy from starting. agy's own exit code is the result.
+    # A repository git cannot read is said, with git's reason, and agy starts.
+    run $shell broken models
+    logged "agy in $root/broken, given <the prompt>" " <models>" || fail "$shell: in a broken repository"
+    grep -q "cortex was not installed.*bad config" err || fail "$shell: a broken repository went unsaid: $(cat err)"
+
+    # A failed install is said, with what to update, and agy starts. Its exit code is the result.
     BUN_EXIT=1 AGY_EXIT=7 run $shell "repo with space" -c
     grep -q "^agy in" "$LOG" || fail "$shell: agy did not start after a failed install"
-    grep -q "cortex was not installed" err || fail "$shell: a failed install went unsaid"
+    grep -q "is /the plugins/cortex up to date" err || fail "$shell: a failed install went unsaid: $(cat err)"
     [ "$rc" = 7 ] || fail "$shell: exit $rc, want agy's 7"
   done
   touch "$out"

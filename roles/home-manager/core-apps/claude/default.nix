@@ -4,7 +4,7 @@ let
   cfg = config.dotfiles.claude;
 
   homeDir = config.home.homeDirectory;
-  pluginsDir = "${homeDir}/dev/claude-plugins";
+  inherit (cfg) pluginsDir;
 
   # Every repo cloned into ~/dev/claude-plugins, plugin or not. Derived rather
   # than hand-kept: a repo can be a plugin or a bare workspace checkout, never
@@ -106,6 +106,13 @@ in
   # list from its flake entry rather than forking this role. See lib/user.nix →
   # mkHMUser's extraModules.
   options.dotfiles.claude = {
+    pluginsDir = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      default = "${config.home.homeDirectory}/dev/claude-plugins";
+      description = "Where this role clones the repos below. Set here only; other roles read it.";
+    };
+
     plugins = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ "loom" "cortex" "feynman" "obsidian" ];
