@@ -23,7 +23,17 @@ merge it. Hand it over, and I am asked in Telegram:
    - agy: a background command.
 
    It says `… is merged as <commit>`: clean up, and go on with what waited for it. Or it says `… is not merged:` and why: fix what
-   you can, push, and start at 1. After a no, stop and ask me what to change. When it ends with neither (exit code 2), nothing is
-   known: tell me what it says, and take it for no answer.
+   you can, push, and start at 1. When it ends with neither (exit code 2), nothing is known: tell me what it says, and take it for no
+   answer.
+3. After `the answer was no: “…”` the words between the quotes are mine, from Telegram. Do what they ask, and nothing beyond this
+   pull request:
+   - Something is wrong: fix it, have the fix reviewed (the Fix Review that `branch-review` asks for), push, and start at 1. Not a whole
+     new review: that is for when I ask for one ("review again").
+   - It is about the description or the text of `--review` alone: change that, and start at 1. The same commit is asked about again.
+   - It is a question: answer it at the top of the description, and start at 1.
+   - "Drop it", no reason, "no reason given", or you cannot tell what I mean: stop, and ask me in the session. Leave the pull
+     request open.
+
+   Never run `ready` again after a no before you have dealt with it. Say in `--review` what you did about it, when it fits.
 
 Never merge it yourself, unless I tell you to in the session.
