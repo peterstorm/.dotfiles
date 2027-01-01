@@ -3,7 +3,7 @@
 // message) plus the journal-poking utilities the e2e contracts share.
 // SSE shape mirrors the heredoc servers in tests/pi-*-contract.sh (those stay
 // self-contained: separate processes that cannot import TS).
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 
 export type JournalEntry = Readonly<{
 	type: string;
@@ -29,6 +29,17 @@ export const waitFor = async (predicate: () => boolean, what: string, timeoutMs 
 
 export type FakeModelServer = Readonly<{ port: number; close: () => Promise<void> }>;
 
+/** Write a complete OpenAI-compatible streaming stop response with one text block. */
+export const writeTextStopSse = (res: ServerResponse, text: string): void => {
+	res.writeHead(200, { "content-type": "text/event-stream" });
+	const base = { id: "chatcmpl-fake", object: "chat.completion.chunk", created: 0, model: "fakemodel" };
+	res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: text }, finish_reason: null }] })}\n\n`);
+	res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+	res.write(`data: ${JSON.stringify({ ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })}\n\n`);
+	res.write("data: [DONE]\n\n");
+	res.end();
+};
+
 export const startFakeModelServer = async (): Promise<FakeModelServer> => {
 	const server: Server = createServer((req, res) => {
 		if (req.method !== "POST" || !req.url?.includes("/chat/completions")) {
@@ -36,15 +47,7 @@ export const startFakeModelServer = async (): Promise<FakeModelServer> => {
 			return;
 		}
 		req.resume();
-		req.on("end", () => {
-			res.writeHead(200, { "content-type": "text/event-stream" });
-			const base = { id: "chatcmpl-fake", object: "chat.completion.chunk", created: 0, model: "fakemodel" };
-			res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: "Acknowledged." }, finish_reason: null }] })}\n\n`);
-			res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
-			res.write(`data: ${JSON.stringify({ ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })}\n\n`);
-			res.write("data: [DONE]\n\n");
-			res.end();
-		});
+		req.on("end", () => writeTextStopSse(res, "Acknowledged."));
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const port = (server.address() as { port: number }).port;
