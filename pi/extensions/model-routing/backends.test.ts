@@ -128,6 +128,16 @@ it("tells when an outage ends in local time, with the date once that is a day aw
 	expect(outageEnd(new Date(2026, 11, 28, 9, 30).getTime(), noon)).toBe("2026-12-28 09:30");
 });
 
+describe("the Reclaw role chat fallback", () => {
+	it("names the pinned Copilot and local Pi targets and requires reclaw PR #72", () => {
+		const role = readFileSync(join(import.meta.dir, "../../../roles/reclaw/default.nix"), "utf8");
+		expect(role).toContain(
+			'RECLAW_CHAT_FALLBACK = "claude:sonnet,pi:github-copilot/claude-sonnet-5.5:medium,pi:desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max";'
+		);
+		expect(role).toContain("Needs reclaw PR #72");
+	});
+});
+
 describe("the outage books", () => {
 	let dir: string;
 	beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "backend-outages-")); });

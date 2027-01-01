@@ -217,6 +217,9 @@ in
         # availableModelIds exposes only 5.5 (and 5), so 5.5 is the newest usable.
         # A Copilot quota is provider-scoped and skips only the Copilot target;
         # the local desktop-vllm target is last.
+        # Needs reclaw PR #72 (merged 2027-01-01, commit 834e7bf9): older reclaw
+        # rejects a model on a pi fallback target at startup. Keep the reclaw
+        # checkout on main at or after that merge before applying this role.
         RECLAW_CHAT_FALLBACK = "claude:sonnet,pi:github-copilot/claude-sonnet-5.5:medium,pi:desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max";
         # Model of every Claude run that pins none (chat, skills, research), so
         # the interactive /model default no longer decides it. An alias or a
