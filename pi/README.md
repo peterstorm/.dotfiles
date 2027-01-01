@@ -12,6 +12,7 @@ pi/
 │   ├── monitor/      # Background monitors whose completion wakes the session
 │   ├── model-routing/ # Pure child-model routing policy
 │   ├── subagent/     # Generic subagent tool with skill injection
+│   ├── device-recovery.ts      # Auto-continue after the model server reports a device error
 │   ├── global-instructions.ts  # Standalone extension
 │   └── reload-runtime.ts       # LLM-callable parent-session reload with auto-continue
 ├── prompts/          # Prompt templates (→ ~/.pi/agent/prompts/)
@@ -969,6 +970,25 @@ down while that extension-triggered turn is still starting, and a finished
 one-shot prompt should not be resumed anyway — the same completed-answer
 carve-out the compaction auto-continue applies.
 
+`device-recovery.ts` handles the local model server's transient device failure. Flare
+logs it as `stage=stream code=server_error message="prepared model reported device error
+6"` (or error `1`; codes vary), and Pi records a failed assistant response whose
+`errorMessage` is that bare device message. Pi's retry classifier does not match that wording, so
+the run would end with `stopReason: "error"` and wait for a human prompt. The extension
+listens on `agent_before_settle`: when the newest assistant response is a matching
+error, it appends a `context_edit` omitting the failed attempt and a
+`"[device-recovered] Continue from where you left off."` custom message, then requests
+one continuation. The model normally answers the next request, without a human
+prompt. The pure `decideDeviceRecovery()` counts recovery prompts in the projected
+journal and bounds recovery to `MAX_DEVICE_RECOVERY_ATTEMPTS` (3) attempts, giving up
+on the fourth consecutive device failure; any user message or non-matching assistant
+response (a successful answer, aborted run, or unrelated error) starts a fresh budget. This runs in
+print, JSON/RPC and rpc-mode subagent sessions too, so Loom subagents recover from the
+same server error. Contracts: `pi/tests/device-recovery.test.ts` (unit),
+`pi/tests/device-recovery-autocontinue.test.ts` (SDK end-to-end against a scripted
+server: recovery, unrelated-error negative control, and the loop limit) and
+`tests/pi-device-recovery-contract.sh` (real CLI binary).
+
 Run `./pi/verify.sh --tests` after extension changes (including the real SDK
 command-dispatch test).
 
@@ -982,7 +1002,7 @@ so upgrading is:
 ```bash
 nix flake update llm-agents
 ./hm-apply.sh            # Mac;  ./system-apply.sh on NixOS hosts
-./pi/verify.sh --tests && ./pi/verify.sh && bash tests/pi-compaction-autocontinue-contract.sh && bash tests/pi-reload-autocontinue-contract.sh
+./pi/verify.sh --tests && ./pi/verify.sh && bash tests/pi-compaction-autocontinue-contract.sh && bash tests/pi-reload-autocontinue-contract.sh && bash tests/pi-device-recovery-contract.sh
 ```
 
 The patches apply to the unbundled `dist/` tree of the npm tarball (the overlay

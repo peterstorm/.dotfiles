@@ -42,6 +42,7 @@ if [ "${1:-}" = "--tests" ]; then
   bash "$here/../tests/pi-compaction-autocontinue-contract.sh"
   bash "$here/../tests/pi-reload-autocontinue-contract.sh"
   bash "$here/../tests/pi-monitor-contract.sh"
+  bash "$here/../tests/pi-device-recovery-contract.sh"
   bun test \
     "$here/extensions/model-routing" \
     "$here/extensions/subagent" \
@@ -52,6 +53,8 @@ if [ "${1:-}" = "--tests" ]; then
     "$here/tests/reload-command-dispatch.test.ts" \
     "$here/tests/reload-autocontinue.test.ts" \
     "$here/tests/reload-continue-regression.test.ts" \
+    "$here/tests/device-recovery.test.ts" \
+    "$here/tests/device-recovery-autocontinue.test.ts" \
     "$here/tests/monitor-spawn-failure.test.ts" \
     "$here/tests/monitor-regression.test.ts" \
     "$here/tests/monitor.test.ts" \
