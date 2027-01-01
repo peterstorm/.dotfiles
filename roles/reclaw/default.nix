@@ -187,9 +187,10 @@ in
         # agy is the primary (since 2026-12-31), with its own login in a file (reclaw ADR 0028); its model is RECLAW_AGY_MODEL.
         # Claude serves what agy cannot, with its own OAuth login in ~/.claude, not a sops key. Its model is
         # RECLAW_CLAUDE_MODEL below. A chat keeps the backend it started or fell back on until /new (reclaw ADR 0015), so
-        # a change here reaches new chats and the scheduled skills. The RECLAW_PI_* pins reach every pi run: skills that
-        # declare `backend: pi`, the pi entry of any fallback chain (a skill's `fallback:` or RECLAW_CHAT_FALLBACK), and
-        # chats that are already on pi.
+        # a change here reaches new chats and the scheduled skills. The RECLAW_PI_* pins are the defaults for every bare
+        # `pi` target: skills that declare `backend: pi` and the bare pi entry of a skill's `fallback:` or
+        # RECLAW_CHAT_FALLBACK. A fallback target pinned as `pi:<provider>/<model>[:thinking]` overrides both for that
+        # target.
         AGENT_BACKEND = "agy";
         # An id from `agy models`; it includes the effort. Unset means agy's own default.
         RECLAW_AGY_MODEL = "gemini-4-neon-high";
@@ -211,8 +212,15 @@ in
         # AGENT_BACKEND was claude. Sonnet first: when only the primary model is
         # refused, the conversation keeps its context. A Claude usage limit or
         # outage skips to pi, and that turn moves the conversation until /new.
-        # Needs reclaw PR #29; older code ignores this name (no chat fallback).
-        RECLAW_CHAT_FALLBACK = "claude:sonnet,pi";
+        # 2027-01-01: Claude Sonnet → pi Copilot Sonnet 5.5 → pi local desktop
+        # DeepSeek. Copilot's catalog lists Sonnet 5.6, but this account's
+        # availableModelIds exposes only 5.5 (and 5), so 5.5 is the newest usable.
+        # A Copilot quota is provider-scoped and skips only the Copilot target;
+        # the local desktop-vllm target is last.
+        # Needs reclaw PR #72 (merged 2027-01-01, commit 834e7bf9): older reclaw
+        # rejects a model on a pi fallback target at startup. Keep the reclaw
+        # checkout on main at or after that merge before applying this role.
+        RECLAW_CHAT_FALLBACK = "claude:sonnet,pi:github-copilot/claude-sonnet-5.5:medium,pi:desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max";
         # Model of every Claude run that pins none (chat, skills, research), so
         # the interactive /model default no longer decides it. An alias or a
         # hyphenated id: reclaw refuses to start on a dotted one.
