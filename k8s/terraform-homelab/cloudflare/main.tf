@@ -117,6 +117,7 @@ locals {
     "overseerr",
     "transmission",
     "artex",
+    "chat-looks",
   ]
 }
 

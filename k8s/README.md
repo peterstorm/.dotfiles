@@ -178,6 +178,7 @@ because there is no public path to protect. They work from two places —
 | Prowlarr | https://prowlarr.peterstorm.io | Cilium ingress `192.168.0.242` |
 | Overseerr | https://overseerr.peterstorm.io | Cilium ingress `192.168.0.242` |
 | Transmission | https://transmission.peterstorm.io | Cilium ingress `192.168.0.242` |
+| Chat looks | https://chat-looks.peterstorm.io | Cilium ingress `192.168.0.242` |
 | Plex | http://plex.peterstorm.io:32400 | dedicated LB `192.168.0.241` |
 | vLLM inference | http://vllm.peterstorm.io:8000 | `desktop` `192.168.0.80` |
 | Inference stats heatmap | http://vllm-stats.peterstorm.io:8090 | `desktop` `192.168.0.80` |
@@ -631,5 +632,6 @@ argocd-homelab/        # App manifests (auto-discovered by ApplicationSet)
   radarr/              # Movie management
   prowlarr/            # Indexer management
   overseerr/           # Request management
+  chat-looks/          # Chatbot design gallery (static nginx)
   monitoring/          # kube-prometheus-stack (helm)
 ```

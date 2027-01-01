@@ -83,6 +83,7 @@ Commit and push; ArgoCD syncs, and cert-manager reads the Secret at its next cha
 | radarr | kustomize | none | /var/data/configs/radarr, /var/data/media, /var/data/torrents |
 | prowlarr | kustomize | none | /var/data/configs/prowlarr |
 | overseerr | kustomize | none | /var/data/configs/overseerr |
+| chat-looks | kustomize + ksops | GHCR pull secret | none |
 | monitoring | helm (Chart.yaml) | none | emptyDir (ephemeral) |
 
 ## Storage
