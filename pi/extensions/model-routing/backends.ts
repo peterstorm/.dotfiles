@@ -128,19 +128,32 @@ function outageKind(message: string, transient: boolean): OutageKind | undefined
 	return KEY_REFUSED.test(message) ? LOGIN : undefined;
 }
 
-const STATED_DURATION = /(?:try again|resets?) in ~?((?:\d+\s*(?:d|h|m|s)\s*)+)/iu;
-const DURATION_PART = /(\d+)\s*(d|h|m|s)/giu;
-const UNIT_MS: Readonly<Record<string, number>> = Object.freeze({ d: 24 * 60 * MINUTE, h: 60 * MINUTE, m: MINUTE, s: 1_000 });
+type DurationUnit = "d" | "h" | "m" | "s";
+
+const UNIT_MS: Readonly<Record<DurationUnit, number>> = Object.freeze({ d: 24 * 60 * MINUTE, h: 60 * MINUTE, m: MINUTE, s: 1_000 });
+const UNIT_TOKENS: ReadonlyMap<string, DurationUnit> = new Map([
+	["d", "d"], ["day", "d"], ["days", "d"],
+	["h", "h"], ["hr", "h"], ["hrs", "h"], ["hour", "h"], ["hours", "h"],
+	["m", "m"], ["min", "m"], ["mins", "m"], ["minute", "m"], ["minutes", "m"],
+	["s", "s"], ["sec", "s"], ["secs", "s"], ["second", "s"], ["seconds", "s"],
+]);
+const UNIT_PATTERN = [...UNIT_TOKENS.keys()].sort((left, right) => right.length - left.length).join("|");
+const STATED_DURATION = new RegExp(String.raw`(?:try again|resets?) in ~?((?:\d+\s*(?:${UNIT_PATTERN})(?![a-z])\s*)+)`, "iu");
+const DURATION_PART = new RegExp(String.raw`(\d+)\s*(${UNIT_PATTERN})(?![a-z])`, "giu");
 
 /** The reset time an error states, such as `Try again in ~42 min` or `Resets in 2h23m39s`. */
 function statedHoldMs(errorMessage: string): number | undefined {
-	const phrase = STATED_DURATION.exec(errorMessage)?.[1];
-	if (phrase === undefined) return undefined;
+	const stated = STATED_DURATION.exec(errorMessage);
+	const phrase = stated?.[1];
+	if (stated === null || phrase === undefined) return undefined;
+	if (/^[\s,;]*\d/u.test(errorMessage.slice(stated.index + stated[0].length))) return undefined;
 	let holdMs = 0;
-	for (const [, amount, unit] of phrase.matchAll(DURATION_PART)) {
-		holdMs += Number(amount) * UNIT_MS[unit.toLowerCase()];
+	for (const [, amount, token] of phrase.matchAll(DURATION_PART)) {
+		const unit = UNIT_TOKENS.get(token.toLowerCase());
+		if (unit === undefined) return undefined;
+		holdMs += Number(amount) * UNIT_MS[unit];
 	}
-	return holdMs === 0 ? MINUTE : Math.min(Math.max(holdMs, 1_000), MAX_OUTAGE_MS);
+	return Math.min(Math.max(holdMs, MINUTE), MAX_OUTAGE_MS);
 }
 
 /**
