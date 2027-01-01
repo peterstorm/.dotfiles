@@ -1,5 +1,5 @@
-# Check for roles/home-manager/core-apps/agy: what the role gives each shell, run in that shell, with
-# a fake agy and bun in the build sandbox. Build: nix build .#checks.<system>.agy
+# Check for roles/home-manager/core-apps/agy: what the role gives each shell and activation, run
+# with a fake agy and bun in the build sandbox. Build: nix build .#checks.<system>.agy
 { pkgs }:
 let
   inherit (pkgs) lib;
@@ -13,27 +13,54 @@ let
     exit "''${${exitVar}:-0}"
   '';
 
-  role = plugins: import ../roles/home-manager/core-apps/agy {
-    inherit pkgs lib;
-    config.dotfiles.claude = { inherit plugins; pluginsDir = "/the plugins"; };
+  fakeBun = fake "bun" "BUN_EXIT";
+  hmLib = lib // {
+    hm.dag.entryAfter = after: data: { inherit after data; };
+  };
+
+  obsidianCheckout = pkgs.runCommand "obsidian-plugins" { } ''
+    mkdir -p "$out/with space/obsidian/scripts"
+    : > "$out/with space/obsidian/scripts/agy-install.ts"
+  '';
+  staleCheckout = pkgs.runCommand "stale-obsidian-plugins" { } ''
+    mkdir -p "$out/obsidian"
+  '';
+
+  role = plugins: pluginsDir: import ../roles/home-manager/core-apps/agy {
+    pkgs = pkgs // { bun = fakeBun; };
+    lib = hmLib;
+    config.dotfiles.claude = { inherit plugins pluginsDir; };
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.antigravity-cli = fake "agy" "AGY_EXIT";
   };
-  holds = plugins: lib.all (a: a.assertion) (role plugins).assertions;
-  given = role [ "loom" "cortex" ];
+  holds = plugins: lib.all (a: a.assertion) (role plugins "/the plugins").assertions;
+  given = role [ "loom" "cortex" ] "/the plugins";
+  withObsidian = role [ "loom" "cortex" "obsidian" ] "${obsidianCheckout}/with space";
+  withStaleObsidian = role [ "loom" "cortex" "obsidian" ] "${staleCheckout}";
 in
 assert lib.assertMsg (holds [ "loom" "cortex" ]) "the role refuses a machine that has cortex";
 assert lib.assertMsg (!holds [ "loom" ]) "the role accepts a machine that has no cortex";
+assert lib.assertMsg (withObsidian.home.activation.agyObsidian.after == [ "writeBoundary" "claudePluginsWorkspace" ])
+  "agyObsidian activation must run after writeBoundary and claudePluginsWorkspace";
+assert lib.assertMsg (given.home.activation.agyObsidian.after == [ "writeBoundary" "claudePluginsWorkspace" ])
+  "agyObsidian prune activation must run after writeBoundary and claudePluginsWorkspace";
 pkgs.runCommand "agy-check"
 {
   # agy comes from the role's own packages.
-  nativeBuildInputs = given.home.packages ++ [ (fake "bun" "BUN_EXIT") pkgs.git pkgs.zsh pkgs.shellcheck ];
+  nativeBuildInputs = given.home.packages ++ [ fakeBun pkgs.git pkgs.zsh pkgs.shellcheck ];
   bashInit = given.programs.bash.initExtra;
   zshInit = given.programs.zsh.initContent;
-  passAsFile = [ "bashInit" "zshInit" ];
+  obsidianInstallAct = withObsidian.home.activation.agyObsidian.data;
+  obsidianStaleAct = withStaleObsidian.home.activation.agyObsidian.data;
+  obsidianPruneAct = given.home.activation.agyObsidian.data;
+  passAsFile = [ "bashInit" "zshInit" "obsidianInstallAct" "obsidianStaleAct" "obsidianPruneAct" ];
 } ''
   fail() { echo "FAIL: $*" >&2; exit 1; }
   cp "$bashInitPath" bash.init; cp "$zshInitPath" zsh.init
+  cp "$obsidianInstallActPath" obsidian-install.sh
+  cp "$obsidianStaleActPath" obsidian-stale.sh
+  cp "$obsidianPruneActPath" obsidian-prune.sh
   shellcheck bash.init zsh.init
+  shellcheck -s bash obsidian-install.sh obsidian-stale.sh obsidian-prune.sh
 
   export HOME="$PWD/home" LOG="$PWD/log"
   root="$PWD"
@@ -88,5 +115,105 @@ pkgs.runCommand "agy-check"
     [ -z "''${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" ] || fail "the setting leaked"
     rm "$login"
   done
+
+  # Activation tests run under `bash -euo pipefail`, matching Home Manager's strict activation shell.
+
+  # Activation: obsidian enabled with installer present (including a space in pluginsDir) runs bun
+  # from / with --global and closed stdin.
+  : > "$LOG"; rc=0
+  (printf 'ignored' | bash -euo pipefail obsidian-install.sh) > out 2> err || rc=$?
+  [ "$rc" = 0 ] && [ ! -s err ] || fail "obsidian install activation: exit $rc, err: $(cat err)"
+  logged "bun in /, given <>" " <${obsidianCheckout}/with space/obsidian/scripts/agy-install.ts>" " <--global>" \
+    || fail "obsidian install activation log mismatch"
+
+  # Activation: DRY_RUN=1 skips running bun.
+  : > "$LOG"; rc=0
+  (DRY_RUN=1 bash -euo pipefail obsidian-install.sh) > out 2> err || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$LOG" ] && [ ! -s err ] || fail "obsidian install dry-run: exit $rc, log: $(cat "$LOG"), err: $(cat err)"
+  grep -q "dry-run" out || fail "obsidian install dry-run did not report dry-run: $(cat out)"
+
+  # Activation: installer failure warns and does not abort activation.
+  : > "$LOG"; rc=0
+  (BUN_EXIT=1 bash -euo pipefail obsidian-install.sh) > out 2> err || rc=$?
+  [ "$rc" = 0 ] || fail "obsidian failed install aborted activation ($rc)"
+  grep -q "obsidian plugin install failed" err || fail "obsidian failed install went unsaid: $(cat err)"
+
+  # Activation: stale checkout without agy-install.ts warns cleanly without calling bun.
+  : > "$LOG"; rc=0
+  bash -euo pipefail obsidian-stale.sh > out 2> err || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$LOG" ] || fail "obsidian stale checkout: exit $rc, log: $(cat "$LOG")"
+  grep -q "no obsidian agy-install" err || fail "obsidian stale checkout went unsaid: $(cat err)"
+
+  # Activation: obsidian disabled when ~/.gemini is absent (steady-state hansen142) is silent and exits 0.
+  rm -rf "$HOME/.gemini"
+  bash -euo pipefail obsidian-prune.sh > out 2> err
+  [ ! -s out ] && [ ! -s err ] || fail "obsidian prune absent ~/.gemini produced output: $(cat out err)"
+
+  # Activation: obsidian disabled with DRY_RUN=1 leaves a generated directory in place.
+  target="$HOME/.gemini/config/plugins/obsidian"
+  mkdir -p "$target"
+  printf '{"generator":"obsidian"}\n' > "$target/.obsidian-generated"
+  DRY_RUN=1 bash -euo pipefail obsidian-prune.sh > out 2> err
+  [ -d "$target" ] && [ ! -s err ] || fail "obsidian prune dry-run removed dir or errored: $(cat err)"
+  grep -q "dry-run" out || fail "obsidian prune dry-run did not report dry-run: $(cat out)"
+
+  # Activation: obsidian disabled prunes a genuine generated directory.
+  bash -euo pipefail obsidian-prune.sh > out 2> err
+  [ ! -e "$target" ] || fail "obsidian prune did not remove generated dir"
+  grep -q "pruned obsidian plugin" out || fail "obsidian prune did not log removal: $(cat out)"
+
+  # Activation: obsidian disabled leaves foreign directories, malformed/wrong markers, and symlinks alone.
+  mkdir -p "$target"
+  printf 'mine\n' > "$target/plugin.json"
+  bash -euo pipefail obsidian-prune.sh > out 2> err
+  [ -f "$target/plugin.json" ] || fail "obsidian prune removed foreign dir without marker"
+
+  printf '{not valid json\n' > "$target/.obsidian-generated"
+  bash -euo pipefail obsidian-prune.sh > out 2> err
+  [ -f "$target/plugin.json" ] || fail "obsidian prune removed dir with malformed marker"
+
+  printf '{"generator":"other"}\n' > "$target/.obsidian-generated"
+  bash -euo pipefail obsidian-prune.sh > out 2> err
+  [ -f "$target/plugin.json" ] || fail "obsidian prune removed dir with foreign generator"
+
+  # Symlinked marker is refused.
+  printf '{"generator":"obsidian"}\n' > "$root/real-marker.json"
+  rm "$target/.obsidian-generated"
+  ln -s "$root/real-marker.json" "$target/.obsidian-generated"
+  bash -euo pipefail obsidian-prune.sh > out 2> err
+  [ -f "$target/plugin.json" ] || fail "obsidian prune followed symlinked marker"
+
+  # Symlinked target dir is refused.
+  rm -rf "$target"
+  mkdir -p "$root/elsewhere"
+  printf '{"generator":"obsidian"}\n' > "$root/elsewhere/.obsidian-generated"
+  ln -s "$root/elsewhere" "$target"
+  bash -euo pipefail obsidian-prune.sh > out 2> err
+  [ -L "$target" ] && [ -f "$root/elsewhere/.obsidian-generated" ] || fail "obsidian prune followed symlinked target"
+
+  # Symlinked ~/.gemini/config/plugins ancestor is refused.
+  rm -rf "$HOME/.gemini/config/plugins"
+  mkdir -p "$root/real-plugins/obsidian"
+  printf '{"generator":"obsidian"}\n' > "$root/real-plugins/obsidian/.obsidian-generated"
+  ln -s "$root/real-plugins" "$HOME/.gemini/config/plugins"
+  bash -euo pipefail obsidian-prune.sh > out 2> err
+  [ -f "$root/real-plugins/obsidian/.obsidian-generated" ] || fail "obsidian prune traversed symlinked plugins ancestor"
+
+  # Symlinked ~/.gemini/config ancestor is refused.
+  rm -rf "$HOME/.gemini/config"
+  mkdir -p "$root/real-config/plugins/obsidian"
+  printf '{"generator":"obsidian"}\n' > "$root/real-config/plugins/obsidian/.obsidian-generated"
+  ln -s "$root/real-config" "$HOME/.gemini/config"
+  bash -euo pipefail obsidian-prune.sh > out 2> err
+  [ -f "$root/real-config/plugins/obsidian/.obsidian-generated" ] || fail "obsidian prune traversed symlinked config ancestor"
+
+  # Symlinked ~/.gemini ancestor is refused.
+  rm -rf "$HOME/.gemini"
+  mkdir -p "$root/real-gemini/config/plugins/obsidian"
+  printf '{"generator":"obsidian"}\n' > "$root/real-gemini/config/plugins/obsidian/.obsidian-generated"
+  ln -s "$root/real-gemini" "$HOME/.gemini"
+  bash -euo pipefail obsidian-prune.sh > out 2> err
+  [ -f "$root/real-gemini/config/plugins/obsidian/.obsidian-generated" ] || fail "obsidian prune traversed symlinked .gemini ancestor"
+
   touch "$out"
 ''
