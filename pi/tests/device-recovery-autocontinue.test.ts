@@ -4,12 +4,18 @@
 // next request without a human prompt. Drives the real extension through createAgentSession
 // against a scripted OpenAI-compatible server.
 import { afterEach, describe, expect, it } from "bun:test";
-import { createServer } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { fakeProviderModelsJson, fakeProviderSettings, JournalEntry, textOf, writeTextStopSse } from "./helpers/fake-model-server";
+import {
+	fakeProviderModelsJson,
+	fakeProviderSettings,
+	type FakeModelResponsePlan,
+	type JournalEntry,
+	startFakeModelServer,
+	textOf,
+} from "./helpers/fake-model-server";
 import deviceRecovery, {
 	DEVICE_RECOVERY_CUSTOM_TYPE,
 	DEVICE_RECOVERY_MESSAGE,
@@ -23,67 +29,6 @@ afterEach(async () => {
 	for (const directory of scratch.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-type Plan =
-	| Readonly<{ kind: "device-error"; code: number }>
-	| Readonly<{ kind: "error"; message: string }>
-	| Readonly<{ kind: "stop"; text: string }>;
-
-type ScriptedServer = Readonly<{
-	port: number;
-	requests: () => number;
-	bodies: () => readonly unknown[];
-	close: () => Promise<void>;
-}>;
-
-const startScriptedServer = async (plans: readonly Plan[]): Promise<ScriptedServer> => {
-	let requests = 0;
-	const bodies: unknown[] = [];
-	const server = createServer((req, res) => {
-		if (req.method !== "POST" || !req.url?.includes("/chat/completions")) {
-			res.writeHead(404).end();
-			return;
-		}
-		let raw = "";
-		req.on("data", (chunk) => {
-			raw += chunk;
-		});
-		req.on("end", () => {
-			requests++;
-			try {
-				bodies.push(JSON.parse(raw));
-			} catch {
-				bodies.push(raw);
-			}
-			const plan = plans[Math.min(requests - 1, plans.length - 1)];
-			if (plan.kind === "device-error" || plan.kind === "error") {
-				// Flare reports a device failure inside an HTTP 200 SSE stream: the OpenAI
-				// SDK throws an APIError whose message is just the error message (no status),
-				// which is why Pi records the bare "prepared model reported device error N".
-				res.writeHead(200, { "content-type": "text/event-stream" });
-				res.write(`data: ${JSON.stringify({
-					error: {
-						type: plan.kind === "device-error" ? "server_error" : "invalid_request_error",
-						message: plan.kind === "device-error" ? `prepared model reported device error ${plan.code}` : plan.message,
-						param: null,
-						code: plan.kind === "device-error" ? "server_error" : null,
-					},
-				})}\n\n`);
-				res.end();
-				return;
-			}
-			writeTextStopSse(res, plan.text);
-		});
-	});
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const port = (server.address() as { port: number }).port;
-	return {
-		port,
-		requests: () => requests,
-		bodies: () => bodies,
-		close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-	};
-};
-
 type Entry = JournalEntry &
 	Readonly<{
 		id?: string;
@@ -93,8 +38,8 @@ type Entry = JournalEntry &
 		message?: JournalEntry["message"] & Readonly<{ errorMessage?: string }>;
 	}>;
 
-const setupSession = async (plans: readonly Plan[]) => {
-	const server = await startScriptedServer(plans);
+const setupSession = async (plans: readonly [FakeModelResponsePlan, ...FakeModelResponsePlan[]]) => {
+	const server = await startFakeModelServer(plans);
 	closers.push(server.close);
 	const agentDir = mkdtempSync(join(tmpdir(), "pi-device-recovery-agent-"));
 	const cwd = mkdtempSync(join(tmpdir(), "pi-device-recovery-cwd-"));
@@ -112,7 +57,7 @@ const setupSession = async (plans: readonly Plan[]) => {
 	});
 	await session.bindExtensions({ mode: "print", commandContextActions: { reload: () => session.reload() } });
 	const entries = (): Entry[] => session.sessionManager.getEntries() as Entry[];
-	return { session, server, entries };
+	return { session, server, entries, cwd };
 };
 
 const assistantMessages = (entries: readonly Entry[], stopReason: string): Entry[] =>
@@ -130,10 +75,11 @@ describe("device error auto-continue", () => {
 		try {
 			await session.prompt("Start the task.");
 
-			expect(server.requests()).toBe(2);
+			expect(server.bodies()).toHaveLength(2);
 			const requests = server.bodies().map((body) => JSON.stringify(body));
 			expect(requests[0]).not.toContain(DEVICE_RECOVERY_MESSAGE);
 			expect(requests[1]).toContain(DEVICE_RECOVERY_MESSAGE);
+			expect(requests[1]).not.toContain('"role":"assistant"');
 
 			const journal = entries();
 			const errors = assistantMessages(journal, "error");
@@ -162,7 +108,7 @@ describe("device error auto-continue", () => {
 		try {
 			await session.prompt("Start the task.");
 
-			expect(server.requests()).toBe(1);
+			expect(server.bodies()).toHaveLength(1);
 			expect(assistantMessages(entries(), "error")).toHaveLength(1);
 			expect(recoveryPrompts(entries())).toHaveLength(0);
 		} finally {
@@ -171,13 +117,42 @@ describe("device error auto-continue", () => {
 	}, 20_000);
 
 	it("gives up after the recovery budget instead of looping", async () => {
-		const plans = Array.from({ length: MAX_DEVICE_RECOVERY_ATTEMPTS + 4 }, () => ({ kind: "device-error", code: 1 }) as const);
+		const plans: readonly [FakeModelResponsePlan, ...FakeModelResponsePlan[]] = [
+			{ kind: "device-error", code: 1 },
+			...Array.from(
+				{ length: MAX_DEVICE_RECOVERY_ATTEMPTS + 3 },
+				(): FakeModelResponsePlan => ({ kind: "device-error", code: 1 }),
+			),
+		];
 		const { session, server, entries } = await setupSession(plans);
 		try {
 			await session.prompt("Start the task.");
 
 			const journal = entries();
-			expect(server.requests()).toBe(1 + MAX_DEVICE_RECOVERY_ATTEMPTS);
+			expect(server.bodies()).toHaveLength(1 + MAX_DEVICE_RECOVERY_ATTEMPTS);
+			expect(assistantMessages(journal, "error")).toHaveLength(1 + MAX_DEVICE_RECOVERY_ATTEMPTS);
+			expect(assistantMessages(journal, "stop")).toHaveLength(0);
+			expect(recoveryPrompts(journal)).toHaveLength(MAX_DEVICE_RECOVERY_ATTEMPTS);
+		} finally {
+			session.dispose();
+		}
+	}, 20_000);
+
+	it("stays bounded after a successful tool call", async () => {
+		const plans: readonly [FakeModelResponsePlan, ...FakeModelResponsePlan[]] = [
+			{ kind: "tool-call", name: "read", arguments: JSON.stringify({ path: "note.txt" }) },
+			...Array.from(
+				{ length: MAX_DEVICE_RECOVERY_ATTEMPTS + 3 },
+				(): FakeModelResponsePlan => ({ kind: "device-error", code: 6 }),
+			),
+		];
+		const { session, server, entries, cwd } = await setupSession(plans);
+		writeFileSync(join(cwd, "note.txt"), "tool payload");
+		try {
+			await session.prompt("Read note.txt, then finish.");
+
+			const journal = entries();
+			expect(server.bodies()).toHaveLength(2 + MAX_DEVICE_RECOVERY_ATTEMPTS);
 			expect(assistantMessages(journal, "error")).toHaveLength(1 + MAX_DEVICE_RECOVERY_ATTEMPTS);
 			expect(assistantMessages(journal, "stop")).toHaveLength(0);
 			expect(recoveryPrompts(journal)).toHaveLength(MAX_DEVICE_RECOVERY_ATTEMPTS);

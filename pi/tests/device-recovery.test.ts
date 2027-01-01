@@ -129,10 +129,47 @@ describe("decideDeviceRecovery", () => {
 		const entries = [
 			...failureStreak(MAX_DEVICE_RECOVERY_ATTEMPTS),
 			assistantSuccess("s1"),
-			user("u2"),
+			message("t1", "toolResult"),
 			assistantError("a-new"),
 		];
 		expect(decideDeviceRecovery(entries)).toEqual({ kind: "recover", failedEntryId: "a-new", attempts: 0 });
+	});
+
+	it("counts and limits recoveries after a successful assistant response and tool result", () => {
+		const entries: RecoveryContextEntry[] = [
+			user("u1"),
+			assistantSuccess("s1"),
+			message("t1", "toolResult"),
+			assistantError("a0"),
+		];
+		for (let attempt = 0; attempt < MAX_DEVICE_RECOVERY_ATTEMPTS; attempt++) {
+			entries.push(contextEdit(`e${attempt}`), recoveryPrompt(`r${attempt}`), assistantError(`a${attempt + 1}`));
+		}
+		expect(decideDeviceRecovery(entries)).toEqual({
+			kind: "give-up",
+			failedEntryId: `a${MAX_DEVICE_RECOVERY_ATTEMPTS}`,
+			attempts: MAX_DEVICE_RECOVERY_ATTEMPTS,
+		});
+	});
+
+	it("does not recover an older device error after a newer assistant response", () => {
+		expect(
+			decideDeviceRecovery([user("u1"), assistantError("a1"), recoveryPrompt("r1"), assistantSuccess("s1")]),
+		).toEqual({ kind: "none" });
+		expect(
+			decideDeviceRecovery([
+				user("u1"),
+				assistantError("a1"),
+				recoveryPrompt("r1"),
+				assistantError("a2", "HTTP 500: server_error"),
+			]),
+		).toEqual({ kind: "none" });
+	});
+
+	it("treats a trailing recovery prompt as already recovered", () => {
+		expect(
+			decideDeviceRecovery([user("u1"), assistantError("a1"), contextEdit("e1"), recoveryPrompt("r1")]),
+		).toEqual({ kind: "none" });
 	});
 
 	it("resets the budget after a human prompt", () => {
@@ -152,9 +189,9 @@ describe("decideDeviceRecovery", () => {
 		expect(decideDeviceRecovery(entries)).toEqual({ kind: "recover", failedEntryId: "a2", attempts: 1 });
 	});
 
-	it("recovers for every attempt below the limit and gives up at the limit (seeded property)", () => {
+	it("covers every attempt count below and past the limit", () => {
 		for (let attempts = 0; attempts <= MAX_DEVICE_RECOVERY_ATTEMPTS + 2; attempts++) {
-			const decision = decideDeviceRecovery(failureStreak(attempts), MAX_DEVICE_RECOVERY_ATTEMPTS);
+			const decision = decideDeviceRecovery(failureStreak(attempts));
 			if (attempts < MAX_DEVICE_RECOVERY_ATTEMPTS) {
 				expect(decision).toEqual({
 					kind: "recover",
@@ -173,12 +210,17 @@ describe("decideDeviceRecovery", () => {
 });
 
 describe("device recovery extension boundary", () => {
-	const boundary = (outcome: "completed" | "error", entries: RecoveryContextEntry[], priorEntries: AgentBeforeSettleEvent["entries"] = []) =>
+	const boundary = (
+		outcome: "completed" | "error",
+		entries: RecoveryContextEntry[],
+		priorEntries: AgentBeforeSettleEvent["entries"] = [],
+		continueRequested = false,
+	) =>
 		({
 			type: "agent_before_settle",
 			outcome,
 			entries: priorEntries,
-			continue: false,
+			continue: continueRequested,
 			context: { contextEntries: entries },
 		}) as unknown as AgentBeforeSettleEvent;
 
@@ -215,6 +257,13 @@ describe("device recovery extension boundary", () => {
 		expect(await handler(boundary("completed", [user("u1"), assistantError("a1")]), {} as ExtensionContext)).toBeUndefined();
 		expect(
 			await handler(boundary("error", [user("u1"), assistantError("a1", "HTTP 500: server_error")]), {} as ExtensionContext),
+		).toBeUndefined();
+	});
+
+	it("stays out when an earlier boundary handler already requested a continuation", async () => {
+		const handler = harness();
+		expect(
+			await handler(boundary("error", [user("u1"), assistantError("a1")], [], true), {} as ExtensionContext),
 		).toBeUndefined();
 	});
 

@@ -978,10 +978,11 @@ the run would end with `stopReason: "error"` and wait for a human prompt. The ex
 listens on `agent_before_settle`: when the newest assistant response is a matching
 error, it appends a `context_edit` omitting the failed attempt and a
 `"[device-recovered] Continue from where you left off."` custom message, then requests
-one continuation. The model answers the next request normally, without a human
+one continuation. The model normally answers the next request, without a human
 prompt. The pure `decideDeviceRecovery()` counts recovery prompts in the projected
-journal and gives up after `MAX_DEVICE_RECOVERY_ATTEMPTS` (3) consecutive failures; a
-successful assistant response or a human prompt starts a fresh budget. This runs in
+journal and bounds recovery to `MAX_DEVICE_RECOVERY_ATTEMPTS` (3) attempts, giving up
+on the fourth consecutive device failure; any user message or non-matching assistant
+response (a successful answer, aborted run, or unrelated error) starts a fresh budget. This runs in
 print, JSON/RPC and rpc-mode subagent sessions too, so Loom subagents recover from the
 same server error. Contracts: `pi/tests/device-recovery.test.ts` (unit),
 `pi/tests/device-recovery-autocontinue.test.ts` (SDK end-to-end against a scripted

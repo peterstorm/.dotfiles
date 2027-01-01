@@ -134,7 +134,13 @@ node -e '
   const lines = fs.readFileSync(process.argv[1], "utf8").trim().split("\n");
   const entries = [];
   for (const line of lines) {
-    let e; try { e = JSON.parse(line); } catch { continue; }
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch (error) {
+      console.error(`FAIL: malformed JSON line in session transcript: ${error.message}`);
+      process.exit(1);
+    }
     entries.push(e);
   }
   const assistant = entries.filter((e) => e.type === "message" && e.message?.role === "assistant");
