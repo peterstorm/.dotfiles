@@ -32,6 +32,7 @@ const parsedJson = (raw: string): unknown => {
 	try {
 		return JSON.parse(raw);
 	} catch {
+		// unread-failure: malformed JSON only means no value
 		return undefined;
 	}
 };
@@ -80,7 +81,7 @@ type OutageKind = Readonly<{ reason: string; holdMs: number }>;
 type WordedOutage = OutageKind & Readonly<{ pattern: RegExp }>;
 
 const USAGE_LIMIT: WordedOutage = {
-	pattern: /usage.?limits?|quota.?exceeded|exceeded your .*quota|insufficient_quota|payment required|credit balance|available balance|out of (?:budget|extra usage)|billing|allowance reached|reached (?:your monthly|today's) .*(?:allowance|limit)|"code"\s*:\s*"?1308(?!\d)/iu,
+	pattern: /usage.?limits?|quota.?exceeded|quota\s+(?:reached|exhausted|used\s+up)|exceeded your .*quota|insufficient_quota|payment required|credit balance|available balance|out of (?:budget|extra usage)|billing|allowance reached|reached (?:your monthly|today's) .*(?:allowance|limit)|"code"\s*:\s*"?1308(?!\d)/iu,
 	reason: "usage limit reached",
 	holdMs: 15 * MINUTE,
 };
@@ -127,6 +128,34 @@ function outageKind(message: string, transient: boolean): OutageKind | undefined
 	return KEY_REFUSED.test(message) ? LOGIN : undefined;
 }
 
+type DurationUnit = "d" | "h" | "m" | "s";
+
+const UNIT_MS: Readonly<Record<DurationUnit, number>> = Object.freeze({ d: 24 * 60 * MINUTE, h: 60 * MINUTE, m: MINUTE, s: 1_000 });
+const UNIT_TOKENS: ReadonlyMap<string, DurationUnit> = new Map([
+	["d", "d"], ["day", "d"], ["days", "d"],
+	["h", "h"], ["hr", "h"], ["hrs", "h"], ["hour", "h"], ["hours", "h"],
+	["m", "m"], ["min", "m"], ["mins", "m"], ["minute", "m"], ["minutes", "m"],
+	["s", "s"], ["sec", "s"], ["secs", "s"], ["second", "s"], ["seconds", "s"],
+]);
+const UNIT_PATTERN = [...UNIT_TOKENS.keys()].sort((left, right) => right.length - left.length).join("|");
+const STATED_DURATION = new RegExp(String.raw`(?:try again|resets?) in ~?((?:\d+\s*(?:${UNIT_PATTERN})(?![a-z])\s*)+)`, "iu");
+const DURATION_PART = new RegExp(String.raw`(\d+)\s*(${UNIT_PATTERN})(?![a-z])`, "giu");
+
+/** The reset time an error states, such as `Try again in ~42 min` or `Resets in 2h23m39s`. */
+function statedHoldMs(errorMessage: string): number | undefined {
+	const stated = STATED_DURATION.exec(errorMessage);
+	const phrase = stated?.[1];
+	if (stated === null || phrase === undefined) return undefined;
+	if (/^[\s,;]*\d/u.test(errorMessage.slice(stated.index + stated[0].length))) return undefined;
+	let holdMs = 0;
+	for (const [, amount, token] of phrase.matchAll(DURATION_PART)) {
+		const unit = UNIT_TOKENS.get(token.toLowerCase());
+		if (unit === undefined) return undefined;
+		holdMs += Number(amount) * UNIT_MS[unit];
+	}
+	return Math.min(Math.max(holdMs, MINUTE), MAX_OUTAGE_MS);
+}
+
 /**
  * The outage a failed child's provider error describes, or undefined when the error is not known
  * to be one. An unknown error is the task's failure: it must never move the task to another model.
@@ -135,8 +164,7 @@ function outageKind(message: string, transient: boolean): OutageKind | undefined
 export function classifyOutage(errorMessage: string, transient: boolean, now: number): BackendOutage | undefined {
 	const kind = outageKind(errorMessage, transient);
 	if (kind === undefined) return undefined;
-	const minutes = /try again in ~?(\d+) ?min/iu.exec(errorMessage)?.[1];
-	const holdMs = minutes === undefined ? kind.holdMs : Math.min(Math.max(Number(minutes), 1) * MINUTE, MAX_OUTAGE_MS);
+	const holdMs = statedHoldMs(errorMessage) ?? kind.holdMs;
 	return Object.freeze({ reason: kind.reason, until: now + holdMs });
 }
 
@@ -155,7 +183,7 @@ export function fileOutageBook(agentDir: string, now: () => number = Date.now): 
 		try {
 			return parseOutages(readFileSync(path, "utf-8"), now());
 		} catch {
-			// Absent or unreadable: no outage is known, so the worst case is one launch that fails.
+			// unread-failure: absent or unreadable means no outage
 			return Object.freeze({});
 		}
 	};
@@ -186,7 +214,7 @@ export function callOutageBook(shared: OutageBook, now: () => number = Date.now)
 			try {
 				shared.record(model, outage);
 			} catch {
-				// The file only saves other calls a failed launch; this call already holds the outage.
+				// unread-failure: this call already holds the outage
 			}
 		},
 		clear: () => {
@@ -212,7 +240,7 @@ function hasStoredEntry(agentDir: string, provider: string): boolean {
 		const stored = parsedJson(readFileSync(join(agentDir, "auth.json"), "utf-8"));
 		return isRecord(stored) && Object.hasOwn(stored, provider);
 	} catch {
-		// Absent or unreadable: no login is proven, so the backend is passed over.
+		// unread-failure: absent or unreadable means no stored login
 		return false;
 	}
 }

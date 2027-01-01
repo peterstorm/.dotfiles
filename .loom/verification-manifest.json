@@ -71,6 +71,25 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/inference-idle-gate-repair.xml"
       }
+    },
+    {
+      "id": "project:quota-outage-regression",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "test",
+        "--reporter",
+        "junit",
+        "--reporter-outfile",
+        ".loom/completion-reports/quota-outage-regression.xml",
+        "pi/extensions/model-routing/backends.test.ts"
+      ],
+      "cwd": ".",
+      "timeoutMs": 120000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/quota-outage-regression.xml"
+      }
     }
   ]
 }

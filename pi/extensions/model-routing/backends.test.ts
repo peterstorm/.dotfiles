@@ -21,6 +21,9 @@ describe("classifyOutage", () => {
 	it.each([
 		["429 quota exceeded", "usage limit reached", 15],
 		["You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.", "usage limit reached", 42],
+		["Individual quota reached.", "usage limit reached", 15],
+		["quota exhausted", "usage limit reached", 15],
+		["quota used up", "usage limit reached", 15],
 		["Error: 429 Too Many Requests", "rate limited", 2],
 		["Connection error.: connect EHOSTUNREACH 192.0.2.1:8000", "unreachable", 1],
 		["Connection error.: connect ECONNREFUSED 192.0.2.1:8000", "unreachable", 1],
@@ -79,6 +82,26 @@ describe("classifyOutage", () => {
 	it("bounds a stated reset time", () => {
 		expect(classifyOutage("usage limit. Try again in 0 min", false, NOW)?.until).toBe(NOW + MINUTE);
 		expect(classifyOutage("usage limit. Try again in 99999999 min", false, NOW)?.until).toBe(NOW + 8 * 24 * 60 * MINUTE);
+	});
+
+	it("reads a quota reset stated in hours, minutes and seconds", () => {
+		const message = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h23m39s.";
+		expect(classifyOutage(message, false, NOW)).toEqual({ reason: "usage limit reached", until: NOW + ((2 * 60 + 23) * 60 + 39) * 1_000 });
+	});
+
+	it("reads full and abbreviated units, with one minute floor for a short reset", () => {
+		expect(classifyOutage("usage limit reached. Reset in 1 hour 20 minutes.", false, NOW)?.until).toBe(NOW + 80 * MINUTE);
+		expect(classifyOutage("usage limit reached. Resets in 2d 3h.", false, NOW)?.until).toBe(NOW + (2 * 24 + 3) * 60 * MINUTE);
+		expect(classifyOutage("usage limit reached. Reset in 1h.", false, NOW)?.until).toBe(NOW + 60 * MINUTE);
+		expect(classifyOutage("usage limit reached. Resets in 45s.", false, NOW)?.until).toBe(NOW + MINUTE);
+	});
+
+	it("falls back to the kind's hold for an unrecognized or partial unit", () => {
+		expect(classifyOutage("rate limited. Try again in 500ms.", false, NOW)).toEqual({ reason: "rate limited", until: NOW + 2 * MINUTE });
+		expect(classifyOutage("rate limited. Try again in 500 milliseconds.", false, NOW)).toEqual({ reason: "rate limited", until: NOW + 2 * MINUTE });
+		expect(classifyOutage("usage limit reached. Resets in 1 month.", false, NOW)).toEqual({ reason: "usage limit reached", until: NOW + 15 * MINUTE });
+		expect(classifyOutage("usage limit reached. Resets in 2 weeks.", false, NOW)).toEqual({ reason: "usage limit reached", until: NOW + 15 * MINUTE });
+		expect(classifyOutage("usage limit reached. Resets in 2 hours 1 month.", false, NOW)).toEqual({ reason: "usage limit reached", until: NOW + 15 * MINUTE });
 	});
 });
 
