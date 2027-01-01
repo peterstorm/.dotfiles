@@ -26,7 +26,7 @@ spec:
         - name: ghcr-pull-secret
       containers:
         - name: chat-looks
-          image: ghcr.io/peterstorm/chat-looks:sha-25104a6@sha256:65bb68870fa4a9a110a1ca9d04e856ba81037a0fa252038edb1a498b3efb6f2c
+          image: ghcr.io/peterstorm/chat-looks:sha-f397c8d@sha256:21e2291b857d3052b2122852a0a85f5e0da4f031e6d505d944c38fc128b50ffe
           ports:
             - containerPort: 8080
           securityContext:
