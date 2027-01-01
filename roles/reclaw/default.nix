@@ -231,6 +231,9 @@ in
         # otherwise forks nproc-1 = 15 workers at ~400M each.
         VITEST_MAX_FORKS = "4";
         VITEST_MAX_THREADS = "4";
+        # Too many unsolicited "it waits for your answer" messages from agents
+        # in tmux. /tmux and replies still work; the background poll sends nothing.
+        RECLAW_TMUX_NOTICES = "off";
         # Pin pi's provider/model explicitly. Without these, pi falls back to
         # ~/.pi/agent/settings.json, whose default can drift silently (interactive
         # sessions share it) — the pin makes the inference target load-bearing
