@@ -1,11 +1,11 @@
-// ─── Google Drive adapter: OAuth refresh, folder and file calls ────────────────
+// ─── Google Drive adapter: OAuth refresh and the calls behind the DrivePort ────
 //
 // Every reply is wire data: JSON of unknown shape, checked before use. Infrastructure
 // failures throw; the shell lets them end the run (exit non-zero) rather than swallow them.
 
-export type DriveCreds = Readonly<{ clientId: string; clientSecret: string; refreshToken: string }>;
+import { type DriveFile, type DrivePort } from './core.ts';
 
-export type DriveFile = Readonly<{ id: string; name: string; mimeType: string }>;
+export type DriveCreds = Readonly<{ clientId: string; clientSecret: string; refreshToken: string }>;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -22,26 +22,25 @@ const asFile = (raw: unknown): DriveFile => {
   return { id: raw.id, name: raw.name, mimeType: raw.mimeType };
 };
 
-const asFileList = (raw: unknown): DriveFile[] => {
+/** One page of a list reply, both fields validated where the reply is read. */
+const asFilePage = (raw: unknown): { files: DriveFile[]; nextPageToken: string | undefined } => {
   if (!isRecord(raw) || !Array.isArray(raw.files)) throw new Error('drive: no file list in the reply');
-  return raw.files.map(asFile);
+  const next = typeof raw.nextPageToken === 'string' ? raw.nextPageToken : undefined;
+  return { files: raw.files.map(asFile), nextPageToken: next };
 };
 
 /** `q` strings: backslash and quote are the only escapes Drive's query grammar has. */
 const q = (value: string): string => value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
-const escapeQuery = (value: string): string => encodeURIComponent(value);
-
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
-const DOC_MIME = 'application/vnd.google-apps.document';
-export const MARKDOWN_MIME = 'text/markdown';
+const MARKDOWN_MIME = 'text/markdown';
 
-export const makeDrive = (creds: DriveCreds) => {
+export const makeDrive = (creds: DriveCreds, fetchImpl: typeof fetch = fetch): DrivePort => {
   let accessToken: string | null = null;
   let expiresAt = 0;
 
   const refresh = async (): Promise<string> => {
-    const response = await fetch('https://oauth2.googleapis.com/token', {
+    const response = await fetchImpl('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -61,7 +60,9 @@ export const makeDrive = (creds: DriveCreds) => {
       const reason =
         isRecord(body) && typeof body.error_description === 'string'
           ? body.error_description
-          : `HTTP ${response.status}`;
+          : isRecord(body) && typeof body.error === 'string'
+            ? body.error
+            : `HTTP ${response.status}`;
       throw new Error(`drive auth: ${reason}`);
     }
     accessToken = body.access_token;
@@ -76,7 +77,7 @@ export const makeDrive = (creds: DriveCreds) => {
   const request = async (path: string, init: RequestInit = {}, retry = true): Promise<Response> => {
     const headers = new Headers(init.headers);
     headers.set('authorization', `Bearer ${await token()}`);
-    const response = await fetch(`https://www.googleapis.com${path}`, { ...init, headers });
+    const response = await fetchImpl(`https://www.googleapis.com${path}`, { ...init, headers });
     if (response.status === 401 && retry) {
       await refresh();
       return request(path, init, false);
@@ -108,6 +109,12 @@ export const makeDrive = (creds: DriveCreds) => {
     return response.json();
   };
 
+  /** A successful write the caller does not read: drop the body, so the connection can be reused. */
+  const expectOk = async (what: string, response: Response): Promise<void> => {
+    if (!response.ok) throw await failure(what, response);
+    await response.body?.cancel();
+  };
+
   /** Files directly inside [folderId], without trash, across pages. */
   const listFolder = async (folderId: string): Promise<DriveFile[]> => {
     const files: DriveFile[] = [];
@@ -119,10 +126,9 @@ export const makeDrive = (creds: DriveCreds) => {
         pageSize: '1000',
         ...(pageToken === undefined ? {} : { pageToken }),
       });
-      const body = await json('list', await request(`/drive/v3/files?${params}`));
-      files.push(...asFileList(body));
-      const next = isRecord(body) && typeof body.nextPageToken === 'string' ? body.nextPageToken : undefined;
-      pageToken = next;
+      const page = asFilePage(await json('list', await request(`/drive/v3/files?${params}`)));
+      files.push(...page.files);
+      pageToken = page.nextPageToken;
     } while (pageToken !== undefined);
     return files;
   };
@@ -130,13 +136,12 @@ export const makeDrive = (creds: DriveCreds) => {
   const findFolder = async (name: string, parentId: string): Promise<string | null> => {
     const params = new URLSearchParams({
       q: `name = '${q(name)}' and mimeType = '${FOLDER_MIME}' and trashed = false and '${q(parentId)}' in parents`,
-      fields: 'files(id)',
+      fields: 'files(id,name,mimeType)',
       pageSize: '1',
     });
-    const body = await json('findFolder', await request(`/drive/v3/files?${params}`));
-    if (!isRecord(body) || !Array.isArray(body.files)) throw new Error('drive findFolder: no file list');
-    const first = body.files[0];
-    return isRecord(first) && typeof first.id === 'string' ? first.id : null;
+    const page = asFilePage(await json('findFolder', await request(`/drive/v3/files?${params}`)));
+    const first = page.files[0];
+    return first === undefined ? null : first.id;
   };
 
   const createFolder = async (name: string, parentId: string): Promise<string> => {
@@ -152,7 +157,7 @@ export const makeDrive = (creds: DriveCreds) => {
     return body.id;
   };
 
-  /** The folder's id, created if it does not exist yet: crash-safe twice over. */
+  /** The folder id: found by name under [parentId] first, so a folder an interrupted run made is reused; created only when absent. */
   const ensureFolder = async (name: string, parentId: string): Promise<string> =>
     (await findFolder(name, parentId)) ?? (await createFolder(name, parentId));
 
@@ -189,8 +194,7 @@ export const makeDrive = (creds: DriveCreds) => {
       headers: { 'content-type': MARKDOWN_MIME },
       body: content,
     });
-    if (!response.ok) throw await failure('replaceContent', response);
-    await response.body?.cancel();
+    await expectOk('replaceContent', response);
   };
 
   /** Move a file between Drive folders. */
@@ -201,8 +205,7 @@ export const makeDrive = (creds: DriveCreds) => {
       headers: { 'content-type': 'application/json' },
       body: '{}',
     });
-    if (!response.ok) throw await failure('move', response);
-    await response.body?.cancel();
+    await expectOk('move', response);
   };
 
   /** Put a file in the Drive trash. Deleting a mirror note must never destroy data outright. */
@@ -212,14 +215,13 @@ export const makeDrive = (creds: DriveCreds) => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ trashed: true }),
     });
-    if (!response.ok) throw await failure('trash', response);
-    await response.body?.cancel();
+    await expectOk('trash', response);
   };
 
   /** The text of a Google Doc. Markdown if Drive exports it, else plain text. */
   const exportDoc = async (id: string): Promise<string> => {
     const attempt = async (mime: string): Promise<Response> =>
-      request(`/drive/v3/files/${encodeURIComponent(id)}/export?mimeType=${escapeQuery(mime)}`);
+      request(`/drive/v3/files/${encodeURIComponent(id)}/export?mimeType=${encodeURIComponent(mime)}`);
     let response = await attempt(MARKDOWN_MIME);
     if (response.status === 400) response = await attempt('text/plain');
     if (!response.ok) throw await failure('export', response);
@@ -235,8 +237,6 @@ export const makeDrive = (creds: DriveCreds) => {
 
   return {
     listFolder,
-    findFolder,
-    createFolder,
     ensureFolder,
     createMarkdown,
     replaceContent,
@@ -244,9 +244,5 @@ export const makeDrive = (creds: DriveCreds) => {
     trashFile,
     exportDoc,
     downloadText,
-    isFolder: (file: DriveFile): boolean => file.mimeType === FOLDER_MIME,
-    isDoc: (file: DriveFile): boolean => file.mimeType === DOC_MIME,
   };
 };
-
-export type Drive = ReturnType<typeof makeDrive>;

@@ -5,12 +5,12 @@
 // touches disk, the network or the clock: the shell in main.ts does that.
 
 /** One markdown note in the vault, identified by its vault-relative path. */
-export type VaultNote = Readonly<{ path: string; sha1: string; bytes: number }>;
+export type VaultNote = Readonly<{ path: string; sha1: string }>;
 
 /** What the mirror knows about a note it put in Drive. */
 export type MirroredNote = Readonly<{ id: string; sha1: string }>;
 
-/** What the last runs did: Drive ids, keyed the way the vault names things. */
+/** What the last runs did: vault-keyed folder and note ids, plus the Drive Inbox bookkeeping. */
 export type MirrorMemory = Readonly<{
   /** Vault directory (`""` is the NotesSync root) → Drive folder id. */
   folders: Readonly<Record<string, string>>;
@@ -24,10 +24,45 @@ export type MirrorMemory = Readonly<{
 
 export const emptyMemory: MirrorMemory = { folders: {}, notes: {}, drained: {}, inbox: null };
 
-/** Which vault notes go to Drive: markdown, not hidden, and not the drained `inbox/` (it came from Drive). */
+/** One Drive file, the fields the mirror reads. */
+export type DriveFile = Readonly<{ id: string; name: string; mimeType: string }>;
+
+export const isFolder = (file: DriveFile): boolean => file.mimeType === 'application/vnd.google-apps.folder';
+
+const GOOGLE_DOC_MIME = 'application/vnd.google-apps.document';
+export const isGoogleDoc = (file: DriveFile): boolean => file.mimeType === GOOGLE_DOC_MIME;
+
+const isGoogleWorkspaceFile = (file: DriveFile): boolean => file.mimeType.startsWith('application/vnd.google-apps.');
+
+/** What the Inbox drain does with a Drive file: export a Doc, download its text, or leave it. */
+export type InboxKind = 'doc' | 'text' | 'unsupported';
+export const inboxKind = (file: DriveFile): InboxKind => {
+  if (isGoogleDoc(file)) return 'doc';
+  if (isGoogleWorkspaceFile(file)) return 'unsupported';
+  if (file.mimeType.startsWith('text/') || /\.(md|markdown|txt)$/i.test(file.name)) return 'text';
+  return 'unsupported';
+};
+
+/** The Drive calls the sync shell makes: a port, so tests can hand the shell a fake. */
+export type DrivePort = Readonly<{
+  listFolder: (folderId: string) => Promise<readonly DriveFile[]>;
+  ensureFolder: (name: string, parentId: string) => Promise<string>;
+  createMarkdown: (name: string, parentId: string, content: string) => Promise<string>;
+  replaceContent: (id: string, content: string) => Promise<void>;
+  moveFile: (id: string, fromParentId: string, toParentId: string) => Promise<void>;
+  trashFile: (id: string) => Promise<void>;
+  exportDoc: (id: string) => Promise<string>;
+  downloadText: (id: string) => Promise<string>;
+}>;
+
+/** Vault paths that go to Drive: lowercase `.md`, no hidden or empty segment, and nothing under a root inbox. */
 export const isMirrored = (path: string): boolean => {
   const parts = path.split('/');
-  return path.endsWith('.md') && parts.every((p) => p !== '' && !p.startsWith('.')) && parts[0] !== 'inbox';
+  return (
+    path.endsWith('.md') &&
+    parts.every((p) => p !== '' && !p.startsWith('.')) &&
+    parts[0]?.toLowerCase() !== 'inbox'
+  );
 };
 
 export type MirrorPlan = Readonly<{
@@ -62,7 +97,7 @@ export const missingFolders = (
     for (let i = 1; i <= parts.length; i += 1) dirs.add(parts.slice(0, i).join('/'));
   }
   return [...dirs]
-    .filter((dir) => !(dir in known))
+    .filter((dir) => !Object.hasOwn(known, dir))
     .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
 };
 
