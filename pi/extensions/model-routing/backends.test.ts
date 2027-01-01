@@ -21,6 +21,7 @@ describe("classifyOutage", () => {
 	it.each([
 		["429 quota exceeded", "usage limit reached", 15],
 		["You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.", "usage limit reached", 42],
+		["Individual quota reached.", "usage limit reached", 15],
 		["Error: 429 Too Many Requests", "rate limited", 2],
 		["Connection error.: connect EHOSTUNREACH 192.0.2.1:8000", "unreachable", 1],
 		["Connection error.: connect ECONNREFUSED 192.0.2.1:8000", "unreachable", 1],
@@ -79,6 +80,12 @@ describe("classifyOutage", () => {
 	it("bounds a stated reset time", () => {
 		expect(classifyOutage("usage limit. Try again in 0 min", false, NOW)?.until).toBe(NOW + MINUTE);
 		expect(classifyOutage("usage limit. Try again in 99999999 min", false, NOW)?.until).toBe(NOW + 8 * 24 * 60 * MINUTE);
+	});
+
+	it("reads a quota reset stated in hours, minutes and seconds", () => {
+		const message = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h23m39s.";
+		expect(classifyOutage(message, false, NOW)).toEqual({ reason: "usage limit reached", until: NOW + ((2 * 60 + 23) * 60 + 39) * 1_000 });
+		expect(classifyOutage("usage limit reached. Resets in 45s.", false, NOW)?.until).toBe(NOW + 45_000);
 	});
 });
 
