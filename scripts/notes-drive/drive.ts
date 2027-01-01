@@ -3,7 +3,7 @@
 // Every reply is wire data: JSON of unknown shape, checked before use. Infrastructure
 // failures throw; the shell lets them end the run (exit non-zero) rather than swallow them.
 
-import { type DriveFile, type DrivePort } from './core.ts';
+import { type DriveFile, type DrivePort, unescapeWikilinks } from './core.ts';
 
 export type DriveCreds = Readonly<{ clientId: string; clientSecret: string; refreshToken: string }>;
 
@@ -218,14 +218,20 @@ export const makeDrive = (creds: DriveCreds, fetchImpl: typeof fetch = fetch): D
     await expectOk('trash', response);
   };
 
-  /** The text of a Google Doc. Markdown if Drive exports it, else plain text. */
+  /** The text of a Google Doc as vault-ready markdown. Google Docs' markdown export escapes
+   * wikilinks, so the adapter undoes that here; a text/plain fallback is returned as it is. */
   const exportDoc = async (id: string): Promise<string> => {
     const attempt = async (mime: string): Promise<Response> =>
       request(`/drive/v3/files/${encodeURIComponent(id)}/export?mimeType=${encodeURIComponent(mime)}`);
+    let markdown = true;
     let response = await attempt(MARKDOWN_MIME);
-    if (response.status === 400) response = await attempt('text/plain');
+    if (response.status === 400) {
+      response = await attempt('text/plain');
+      markdown = false;
+    }
     if (!response.ok) throw await failure('export', response);
-    return response.text();
+    const text = await response.text();
+    return markdown ? unescapeWikilinks(text) : text;
   };
 
   /** The bytes of a non-Google file as UTF-8 text. */

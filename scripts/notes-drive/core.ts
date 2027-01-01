@@ -130,6 +130,36 @@ export const uniquePath = (path: string, taken: ReadonlySet<string>): string => 
   return `${stem}-${n}.md`;
 };
 
+/** The vault's date for [date]: `YYYY-MM-DD` in [timeZone] (default: host local time), never UTC. */
+export const localDay = (date: Date, timeZone?: string): string => {
+  const parts = new Intl.DateTimeFormat('en', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(
+    date,
+  );
+  const part = (type: 'year' | 'month' | 'day'): string => {
+    const value = parts.find((p) => p.type === type)?.value;
+    if (value === undefined) throw new Error(`Intl date part ${type} is missing`);
+    return value;
+  };
+  return `${part('year').padStart(4, '0')}-${part('month')}-${part('day')}`;
+};
+
+/**
+ * Google Docs' markdown export escapes the brackets and pipe of a wikilink (`\[\[a\|b\]\]`).
+ * Undo that inside a complete wikilink only: an unclosed opener, escaped brackets inside a link, or
+ * a link across a line break stay as they are, and a row whose trimmed text starts with `|` keeps
+ * its `\|` (Obsidian tables need it).
+ */
+export const unescapeWikilinks = (markdown: string): string =>
+  markdown
+    .split('\n')
+    .map((line) => {
+      const inTable = line.trimStart().startsWith('|');
+      return line.replace(/\\\[\\\[((?:(?!\\\[|\\\])[^\n])*?)\\\]\\\]/g, (_match, inner: string) =>
+        `[[${inTable ? inner : inner.replace(/\\\|/g, '|')}]]`,
+      );
+    })
+    .join('\n');
+
 /** Frontmatter + body for a note drained out of the Drive Inbox; it belongs to the `inbox/` collection. */
 export const renderDrainedNote = (title: string, text: string, day: string): string => {
   const cleanTitle = title.replace(/[\r\n]+/g, ' ').trim() || 'Gemini note';

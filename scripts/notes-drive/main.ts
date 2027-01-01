@@ -20,12 +20,14 @@ import {
   inboxNotePath,
   isFolder,
   isMirrored,
+  localDay,
   missingFolders,
   parseMemory,
   planMirror,
   renderDrainedNote,
   uniquePath,
   type DrivePort,
+  type InboxKind,
   type MirrorMemory,
   type MirroredNote,
   type VaultNote,
@@ -92,6 +94,22 @@ const inPool = async <T>(items: readonly T[], size: number, work: (item: T) => P
 
 const lastSegment = (path: string): string => (path.includes('/') ? path.slice(path.lastIndexOf('/') + 1) : path);
 const parentKey = (path: string): string => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
+
+const assertNever = (value: never): never => {
+  throw new Error(`unreachable inbox kind: ${JSON.stringify(value)}`);
+};
+
+/** The text of an Inbox file ready to become a vault note; the Drive adapter has already unescaped markdown exports. */
+const inboxText = (drive: DrivePort, kind: Exclude<InboxKind, 'unsupported'>, id: string): Promise<string> => {
+  switch (kind) {
+    case 'doc':
+      return drive.exportDoc(id);
+    case 'text':
+      return drive.downloadText(id);
+    default:
+      return assertNever(kind);
+  }
+};
 
 export type SyncDeps = Readonly<{
   drive: DrivePort;
@@ -204,7 +222,7 @@ export const runSync = async (deps: SyncDeps): Promise<string> => {
       log(`inbox: skipped ${file.name} (${file.mimeType})`);
       continue;
     }
-    const text = kind === 'doc' ? await drive.exportDoc(file.id) : await drive.downloadText(file.id);
+    const text = await inboxText(drive, kind, file.id);
     const path = uniquePath(inboxNotePath(file.name, today), taken);
     taken.add(path);
     writeFileSync(join(vaultDir, path), renderDrainedNote(file.name, text, today), { mode: 0o644 });
@@ -232,7 +250,7 @@ const fromEnv = (): SyncDeps => {
     }),
     vaultDir: process.env.NOTES_DRIVE_VAULT_DIR ?? join(home, 'dev/notes/remotevault'),
     stateDir: process.env.NOTES_DRIVE_STATE_DIR ?? join(home, '.local/state/notes-drive'),
-    today: new Date().toISOString().slice(0, 10),
+    today: localDay(new Date()),
   };
 };
 
