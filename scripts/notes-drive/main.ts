@@ -16,16 +16,18 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   emptyMemory,
-  inboxKind,
-  inboxNotePath,
+  exportedDocText,
   isFolder,
   isMirrored,
+  localDay,
   missingFolders,
   parseMemory,
+  planInbox,
   planMirror,
   renderDrainedNote,
-  uniquePath,
   type DrivePort,
+  type InboxAction,
+  type LocalDay,
   type MirrorMemory,
   type MirroredNote,
   type VaultNote,
@@ -93,12 +95,34 @@ const inPool = async <T>(items: readonly T[], size: number, work: (item: T) => P
 const lastSegment = (path: string): string => (path.includes('/') ? path.slice(path.lastIndexOf('/') + 1) : path);
 const parentKey = (path: string): string => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
 
+const assertNever = (value: never): never => {
+  throw new Error(`unreachable inbox action: ${JSON.stringify(value)}`);
+};
+
+/** The text of a draining Inbox entry; a Doc whose markdown export fell back to plain text is logged. */
+const readInboxText = async (
+  drive: DrivePort,
+  action: Extract<InboxAction, { kind: 'drain-doc' | 'drain-text' }>,
+): Promise<string> => {
+  switch (action.kind) {
+    case 'drain-doc': {
+      const doc = await drive.exportDoc(action.file.id);
+      if (doc.format === 'plain') log(`inbox: ${action.file.name} exported as plain text (markdown export refused)`);
+      return exportedDocText(doc);
+    }
+    case 'drain-text':
+      return drive.downloadText(action.file.id);
+    default:
+      return assertNever(action);
+  }
+};
+
 export type SyncDeps = Readonly<{
   drive: DrivePort;
   vaultDir: string;
   stateDir: string;
-  /** `YYYY-MM-DD`, the day stamped on drained Inbox notes. */
-  today: string;
+  /** The day stamped on drained Inbox notes. */
+  today: LocalDay;
 }>;
 
 /** One sync run: mirror the vault to Drive, then drain the Drive Inbox into the vault. Returns the summary line. */
@@ -183,37 +207,40 @@ export const runSync = async (deps: SyncDeps): Promise<string> => {
   const inboxDir = join(vaultDir, 'inbox');
   mkdirSync(inboxDir, { recursive: true });
   const taken = new Set<string>([...Object.values(drained), ...readdirSync(inboxDir).map((name) => `inbox/${name}`)]);
+  const actions = planInbox(inboxFiles, inbox.processed, drained, taken, today);
   let drainedCount = 0;
   let skippedCount = 0;
 
-  for (const file of inboxFiles) {
-    if (isFolder(file)) {
-      if (file.id !== inbox.processed) {
+  for (const action of actions) {
+    switch (action.kind) {
+      case 'ignore':
+        break;
+      case 'skip-folder':
         skippedCount += 1;
-        log(`inbox: skipped folder ${file.name}`);
+        log(`inbox: skipped folder ${action.name}`);
+        break;
+      case 'skip-unsupported':
+        skippedCount += 1;
+        log(`inbox: skipped ${action.file.name} (${action.file.mimeType})`);
+        break;
+      case 'retry-move':
+        await drive.moveFile(action.file.id, inbox.folder, inbox.processed);
+        break;
+      case 'drain-doc':
+      case 'drain-text': {
+        const text = await readInboxText(drive, action);
+        writeFileSync(join(vaultDir, action.path), renderDrainedNote(action.file.name, text, today), { mode: 0o644 });
+        drained[action.file.id] = action.path;
+        // Persist before the Drive move: if the move fails, the next run finds the id in `drained`,
+        // retries the move, and does not write the note into the vault a second time.
+        saveMemory(stateDir, snapshot());
+        drainedCount += 1;
+        await drive.moveFile(action.file.id, inbox.folder, inbox.processed);
+        break;
       }
-      continue;
+      default:
+        return assertNever(action);
     }
-    if (Object.hasOwn(drained, file.id)) {
-      await drive.moveFile(file.id, inbox.folder, inbox.processed);
-      continue;
-    }
-    const kind = inboxKind(file);
-    if (kind === 'unsupported') {
-      skippedCount += 1;
-      log(`inbox: skipped ${file.name} (${file.mimeType})`);
-      continue;
-    }
-    const text = kind === 'doc' ? await drive.exportDoc(file.id) : await drive.downloadText(file.id);
-    const path = uniquePath(inboxNotePath(file.name, today), taken);
-    taken.add(path);
-    writeFileSync(join(vaultDir, path), renderDrainedNote(file.name, text, today), { mode: 0o644 });
-    drained[file.id] = path;
-    // Persist before the Drive move: if the move fails, the next run finds the id in `drained`,
-    // retries the move, and does not write the note into the vault a second time.
-    saveMemory(stateDir, snapshot());
-    drainedCount += 1;
-    await drive.moveFile(file.id, inbox.folder, inbox.processed);
   }
 
   return (
@@ -232,7 +259,7 @@ const fromEnv = (): SyncDeps => {
     }),
     vaultDir: process.env.NOTES_DRIVE_VAULT_DIR ?? join(home, 'dev/notes/remotevault'),
     stateDir: process.env.NOTES_DRIVE_STATE_DIR ?? join(home, '.local/state/notes-drive'),
-    today: new Date().toISOString().slice(0, 10),
+    today: localDay(new Date()),
   };
 };
 

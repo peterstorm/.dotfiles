@@ -3,6 +3,7 @@
 // duplicated a drained note), and the Drive adapter's protocol against a fake fetch.
 // Run: bun test tests/notes-drive.test.ts   (also a flake check: nix build .#checks.<system>.notes-drive)
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,16 +11,22 @@ import {
   type DriveFile,
   type DrivePort,
   emptyMemory,
+  exportedDocText,
   inboxKind,
   inboxNotePath,
   isFolder,
   isGoogleDoc,
   isMirrored,
+  localDay,
   missingFolders,
+  parseLocalDay,
   parseMemory,
+  planInbox,
   planMirror,
   renderDrainedNote,
   uniquePath,
+  unescapeWikilinks,
+  type LocalDay,
   type MirrorMemory,
   type VaultNote,
 } from '../scripts/notes-drive/core.ts';
@@ -27,6 +34,8 @@ import { makeDrive } from '../scripts/notes-drive/drive.ts';
 import { runSync } from '../scripts/notes-drive/main.ts';
 
 const note = (path: string, sha1 = 'a'): VaultNote => ({ path, sha1 });
+
+const day = (raw: string): LocalDay => parseLocalDay(raw);
 
 const memory = (over: Partial<MirrorMemory> = {}): MirrorMemory => ({ ...emptyMemory, ...over });
 
@@ -101,17 +110,17 @@ describe('missingFolders', () => {
 
 describe('inboxNotePath', () => {
   test('a Drive name becomes a dated, lowercased vault note', () => {
-    expect(inboxNotePath('Reading list — Søren Kierkegaard.md', '2027-01-01')).toBe(
+    expect(inboxNotePath('Reading list — Søren Kierkegaard.md', day('2027-01-01'))).toBe(
       'inbox/2027-01-01-reading-list-soren-kierkegaard.md',
     );
   });
 
   test('an all-symbol name still yields a note', () => {
-    expect(inboxNotePath('???', '2027-01-01')).toBe('inbox/2027-01-01-note.md');
+    expect(inboxNotePath('???', day('2027-01-01'))).toBe('inbox/2027-01-01-note.md');
   });
 
   test('a long name is cut to a sane length', () => {
-    expect(inboxNotePath('x'.repeat(200) + '.md', '2027-01-01').length).toBeLessThanOrEqual('inbox/2027-01-01-'.length + 60 + 3);
+    expect(inboxNotePath('x'.repeat(200) + '.md', day('2027-01-01')).length).toBeLessThanOrEqual('inbox/2027-01-01-'.length + 60 + 3);
   });
 });
 
@@ -125,7 +134,7 @@ describe('uniquePath', () => {
 
 describe('renderDrainedNote', () => {
   test('frontmatter, title and body, with the title safe on one line', () => {
-    const md = renderDrainedNote('My "title"\nline two', 'Body paragraph.\r\n\r\nSecond.  ', '2027-01-01');
+    const md = renderDrainedNote('My "title"\nline two', 'Body paragraph.\r\n\r\nSecond.  ', day('2027-01-01'));
     expect(md).toContain('title: "My \\"title\\" line two"');
     expect(md).toContain('date: 2027-01-01');
     expect(md).toContain('up: "[[inbox/MOC]]"');
@@ -135,7 +144,71 @@ describe('renderDrainedNote', () => {
   });
 
   test('an empty title falls back to a name', () => {
-    expect(renderDrainedNote('  ', 'text', '2027-01-01')).toContain('# Gemini note');
+    expect(renderDrainedNote('  ', 'text', day('2027-01-01'))).toContain('# Gemini note');
+  });
+});
+
+describe('exportedDocText', () => {
+  test('unescapes a markdown export and leaves a plain one verbatim', () => {
+    const escaped = 'see \\[\\[a/b\\|B\\]\\]';
+    expect(exportedDocText({ format: 'markdown', text: escaped })).toBe('see [[a/b|B]]');
+    expect(exportedDocText({ format: 'plain', text: escaped })).toBe(escaped);
+  });
+});
+
+describe('unescapeWikilinks', () => {
+  test('leaves plain text, real wikilinks, and escapes outside links alone', () => {
+    expect(unescapeWikilinks('[[a|b]]')).toBe('[[a|b]]');
+    expect(unescapeWikilinks('a [b] \\| c')).toBe('a [b] \\| c');
+    expect(unescapeWikilinks('x \\[\\[a/b\\|B\\]\\] y')).toBe('x [[a/b|B]] y');
+  });
+
+  test('unescapes several links on a line and an alias-free one, keeping a pipe between them escaped', () => {
+    expect(unescapeWikilinks('\\[\\[a\\]\\] \\| \\[\\[b\\|B\\]\\]')).toBe('[[a]] \\| [[b|B]]');
+  });
+
+  test('an unclosed opener does not swallow a following link', () => {
+    expect(unescapeWikilinks('Use \\[\\[ and \\| like \\[\\[a\\|b\\]\\]')).toBe('Use \\[\\[ and \\| like [[a|b]]');
+  });
+
+  test('escaped brackets inside a link and a link across a newline stay as they are', () => {
+    expect(unescapeWikilinks('\\[\\[note\\|Draft \\[v1\\]\\]\\]')).toBe('\\[\\[note\\|Draft \\[v1\\]\\]\\]');
+    expect(unescapeWikilinks('\\[\\[note\\|a\\] b\\]\\]')).toBe('\\[\\[note\\|a\\] b\\]\\]');
+    expect(unescapeWikilinks('\\[\\[open\nstill \\| text\\]\\]')).toBe('\\[\\[open\nstill \\| text\\]\\]');
+  });
+
+  test('a row whose trimmed text starts with | keeps its escaped pipe', () => {
+    expect(unescapeWikilinks('| \\[\\[a\\|B\\]\\] |')).toBe('| [[a\\|B]] |');
+  });
+
+  test('only a table row keeps its pipe in a multi-line document, indented rows too', () => {
+    const doc = 'Prose \\[\\[prose/a\\|A\\]\\]\n  | \\[\\[row/b\\|B\\]\\] |\nMore \\[\\[prose/c\\|C\\]\\]';
+    expect(unescapeWikilinks(doc)).toBe('Prose [[prose/a|A]]\n  | [[row/b\\|B]] |\nMore [[prose/c|C]]');
+  });
+});
+
+describe('localDay', () => {
+  test('formats the date in the given timezone, not UTC', () => {
+    expect(localDay(new Date('2027-01-01T23:30:00Z'), 'Europe/Copenhagen')).toBe('2027-01-02');
+    expect(localDay(new Date('2027-01-02T00:30:00Z'), 'America/Los_Angeles')).toBe('2027-01-01');
+    expect(localDay(new Date('2027-12-31T23:59:00Z'), 'Pacific/Kiritimati')).toBe('2028-01-01');
+  });
+
+  test('uses the host local date when timeZone is omitted', () => {
+    expect(localDay(new Date(2027, 5, 15, 0, 30))).toBe('2027-06-15');
+    expect(localDay(new Date(2027, 11, 31, 23, 59))).toBe('2027-12-31');
+  });
+
+  test('omitted timeZone follows the process TZ, not UTC', () => {
+    const core = new URL('../scripts/notes-drive/core.ts', import.meta.url).pathname;
+    const script = `import { localDay } from ${JSON.stringify(core)}; process.stdout.write(localDay(new Date('2027-01-01T23:30:00Z')))`;
+    const out = spawnSync('bun', ['-e', script], { env: { ...process.env, TZ: 'Europe/Copenhagen' }, encoding: 'utf8' });
+    expect(out.status).toBe(0);
+    expect(out.stdout).toBe('2027-01-02');
+  });
+
+  test('throws on an invalid date instead of formatting NaN', () => {
+    expect(() => localDay(new Date('nope'))).toThrow();
   });
 });
 
@@ -157,6 +230,37 @@ describe('Drive file classification', () => {
     expect(inboxKind(file('application/pdf', 'a.pdf'))).toBe('unsupported');
     expect(inboxKind(file('image/png', 'a.png'))).toBe('unsupported');
     expect(inboxKind(file('application/vnd.google-apps.spreadsheet', 'a.md'))).toBe('unsupported');
+  });
+});
+
+describe('planInbox', () => {
+  const folder = (id: string, name: string): DriveFile => ({ id, name, mimeType: 'application/vnd.google-apps.folder' });
+  const doc = (id: string, name: string): DriveFile => ({ id, name, mimeType: 'application/vnd.google-apps.document' });
+
+  test('classifies every entry in order and allocates unique paths across the batch', () => {
+    const files: DriveFile[] = [
+      folder('processed-folder', 'Processed'),
+      folder('other-folder', 'Sub'),
+      doc('done-doc', 'Done'),
+      { id: 'pdf', name: 'scan.pdf', mimeType: 'application/pdf' },
+      doc('new-doc', 'Idea'),
+      { id: 'new-md', name: 'Idea.md', mimeType: 'text/markdown' },
+    ];
+    const actions = planInbox(
+      files,
+      'processed-folder',
+      { 'done-doc': 'inbox/2027-01-01-done.md' },
+      new Set(['inbox/2027-01-01-idea.md']),
+      day('2027-01-01'),
+    );
+    expect(actions).toEqual([
+      { kind: 'ignore' },
+      { kind: 'skip-folder', name: 'Sub' },
+      { kind: 'retry-move', file: files[2] },
+      { kind: 'skip-unsupported', file: files[3] },
+      { kind: 'drain-doc', file: files[4], path: 'inbox/2027-01-01-idea-2.md' },
+      { kind: 'drain-text', file: files[5], path: 'inbox/2027-01-01-idea-3.md' },
+    ]);
   });
 });
 
@@ -193,7 +297,7 @@ describe('parseMemory', () => {
 const fakeDrive = (
   inboxFiles: DriveFile[] = [],
   texts: Readonly<Record<string, string>> = {},
-  options: { failMoves?: number } = {},
+  options: { failMoves?: number; plainDocs?: readonly string[] } = {},
 ) => {
   const created = new Map<string, string[]>(); // parent folder id -> file ids in it
   const contents = new Map<string, string>(Object.entries(texts));
@@ -240,7 +344,8 @@ const fakeDrive = (
     exportDoc: async (id) => {
       const text = contents.get(id);
       if (text === undefined) throw new Error(`no doc text for ${id}`);
-      return text;
+      // The raw export, as the Drive adapter returns it: runSync decides what to do with the escapes.
+      return { format: options.plainDocs?.includes(id) === true ? 'plain' : 'markdown', text };
     },
     downloadText: async (id) => {
       const text = contents.get(id);
@@ -260,14 +365,14 @@ describe('runSync against a fake Drive', () => {
     writeFileSync(join(vaultDir, 'note.png'), 'not markdown');
     const fake = fakeDrive();
 
-    const first = await runSync({ drive: fake.port, vaultDir, stateDir, today: '2027-01-01' });
+    const first = await runSync({ drive: fake.port, vaultDir, stateDir, today: day('2027-01-01') });
     expect(first).toBe('mirror: 2 up, 0 removed, 0 unchanged; inbox: 0 drained, 0 skipped');
 
-    const second = await runSync({ drive: fake.port, vaultDir, stateDir, today: '2027-01-01' });
+    const second = await runSync({ drive: fake.port, vaultDir, stateDir, today: day('2027-01-01') });
     expect(second).toBe('mirror: 0 up, 0 removed, 2 unchanged; inbox: 0 drained, 0 skipped');
 
     rmSync(join(vaultDir, 'a.md'));
-    const third = await runSync({ drive: fake.port, vaultDir, stateDir, today: '2027-01-01' });
+    const third = await runSync({ drive: fake.port, vaultDir, stateDir, today: day('2027-01-01') });
     expect(third).toBe('mirror: 0 up, 1 removed, 1 unchanged; inbox: 0 drained, 0 skipped');
   });
 
@@ -279,14 +384,14 @@ describe('runSync against a fake Drive', () => {
       { failMoves: 1 },
     );
 
-    await expect(runSync({ drive: fake.port, vaultDir, stateDir, today: '2027-01-01' })).rejects.toThrow(
+    await expect(runSync({ drive: fake.port, vaultDir, stateDir, today: day('2027-01-01') })).rejects.toThrow(
       'move failed',
     );
     expect(readdirSync(join(vaultDir, 'inbox'))).toEqual(['2027-01-01-idea.md']);
     const afterFailure = JSON.parse(readFileSync(join(stateDir, 'state.json'), 'utf8'));
     expect(afterFailure.drained['doc-1']).toBe('inbox/2027-01-01-idea.md');
 
-    const second = await runSync({ drive: fake.port, vaultDir, stateDir, today: '2027-01-01' });
+    const second = await runSync({ drive: fake.port, vaultDir, stateDir, today: day('2027-01-01') });
     expect(second).toBe('mirror: 0 up, 0 removed, 0 unchanged; inbox: 0 drained, 0 skipped');
     expect(readdirSync(join(vaultDir, 'inbox'))).toEqual(['2027-01-01-idea.md']);
     expect(fake.processed.map((f) => f.id)).toEqual(['doc-1']);
@@ -302,10 +407,37 @@ describe('runSync against a fake Drive', () => {
       ],
       { 'txt-1': 'from a markdown file' },
     );
-    const summary = await runSync({ drive: fake.port, vaultDir, stateDir, today: '2027-01-01' });
+    const summary = await runSync({ drive: fake.port, vaultDir, stateDir, today: day('2027-01-01') });
     expect(summary).toBe('mirror: 0 up, 0 removed, 0 unchanged; inbox: 1 drained, 1 skipped');
     expect(readdirSync(join(vaultDir, 'inbox'))).toEqual(['2027-01-01-notes.md']);
     expect(fake.processed.map((f) => f.id)).toEqual(['txt-1']);
+  });
+
+  test('a Google Doc wikilink is unescaped on drain, a raw markdown file keeps its escapes', async () => {
+    const { vaultDir, stateDir } = tempDirs();
+    const fake = fakeDrive(
+      [
+        { id: 'doc-links', name: 'Links doc', mimeType: 'application/vnd.google-apps.document' },
+        { id: 'raw-links', name: 'Links raw.md', mimeType: 'text/markdown' },
+      ],
+      { 'doc-links': 'see \\[\\[a/b\\|B\\]\\]', 'raw-links': 'see \\[\\[c/d\\|D\\]\\]' },
+    );
+    const summary = await runSync({ drive: fake.port, vaultDir, stateDir, today: day('2027-02-03') });
+    expect(summary).toBe('mirror: 0 up, 0 removed, 0 unchanged; inbox: 2 drained, 0 skipped');
+    expect(readFileSync(join(vaultDir, 'inbox/2027-02-03-links-doc.md'), 'utf8')).toContain('see [[a/b|B]]');
+    expect(readFileSync(join(vaultDir, 'inbox/2027-02-03-links-raw.md'), 'utf8')).toContain('see \\[\\[c/d\\|D\\]\\]');
+  });
+
+  test('a Doc whose markdown export fell back to plain text is written verbatim', async () => {
+    const { vaultDir, stateDir } = tempDirs();
+    const fake = fakeDrive(
+      [{ id: 'doc-plain', name: 'Plain doc', mimeType: 'application/vnd.google-apps.document' }],
+      { 'doc-plain': 'see \\[\\[a/b\\|B\\]\\]' },
+      { plainDocs: ['doc-plain'] },
+    );
+    const summary = await runSync({ drive: fake.port, vaultDir, stateDir, today: day('2027-02-03') });
+    expect(summary).toBe('mirror: 0 up, 0 removed, 0 unchanged; inbox: 1 drained, 0 skipped');
+    expect(readFileSync(join(vaultDir, 'inbox/2027-02-03-plain-doc.md'), 'utf8')).toContain('see \\[\\[a/b\\|B\\]\\]');
   });
 });
 
@@ -358,10 +490,41 @@ describe('makeDrive against a fake fetch', () => {
       json({ error: { message: 'bad mime' } }, 400),
       new Response('plain text body', { status: 200 }),
     ]);
-    const text = await makeDrive(creds, impl).exportDoc('doc-id');
-    expect(text).toBe('plain text body');
+    const doc = await makeDrive(creds, impl).exportDoc('doc-id');
+    expect(doc).toEqual({ format: 'plain', text: 'plain text body' });
     expect(urls[1]).toContain('mimeType=text%2Fmarkdown');
     expect(urls[2]).toContain('mimeType=text%2Fplain');
+  });
+
+  test('exportDoc reports the format and leaves the text verbatim', async () => {
+    const escaped = 'see \\[\\[a\\|B\\]\\]';
+    const markdown = makeDrive(creds, fakeFetch([token(), new Response(escaped, { status: 200 })]).impl);
+    expect(await markdown.exportDoc('doc-id')).toEqual({ format: 'markdown', text: escaped });
+    const plain = makeDrive(
+      creds,
+      fakeFetch([token(), json({ error: { message: 'bad mime' } }, 400), new Response(escaped, { status: 200 })]).impl,
+    );
+    expect(await plain.exportDoc('doc-id')).toEqual({ format: 'plain', text: escaped });
+  });
+
+  test('downloadText reads alt=media and keeps escaped wikilinks verbatim', async () => {
+    const escaped = 'see \\[\\[c/d\\|D\\]\\]';
+    const { impl, urls } = fakeFetch([token(), new Response(escaped, { status: 200 })]);
+    expect(await makeDrive(creds, impl).downloadText('file-id')).toBe(escaped);
+    expect(urls[1]).toContain('/files/file-id?alt=media');
+  });
+
+  test('concurrent requests share one token refresh', async () => {
+    const { impl, urls } = fakeFetch([token(), json({ files: [] }), json({ files: [] })]);
+    const drive = makeDrive(creds, impl);
+    await Promise.all([drive.listFolder('a'), drive.listFolder('b')]);
+    expect(urls.filter((u) => u.includes('oauth2.googleapis.com'))).toHaveLength(1);
+    expect(urls.filter((u) => u.includes('/drive/v3/files'))).toHaveLength(2);
+  });
+
+  test('a token reply that is not JSON says so instead of HTTP 200', async () => {
+    const { impl } = fakeFetch([new Response('<html>nope</html>', { status: 200 })]);
+    await expect(makeDrive(creds, impl).listFolder('folder-id')).rejects.toThrow('unreadable token reply');
   });
 
   test('createMarkdown sends multipart metadata and the content', async () => {
