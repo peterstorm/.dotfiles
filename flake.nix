@@ -63,6 +63,7 @@
         checks.warmind-duo-proxy = import ./tests/warmind-duo-proxy-check.nix { inherit pkgs; };
         checks.router-state = import ./tests/router-state-check.nix { inherit pkgs; };
         checks.notes-drive = import ./tests/notes-drive-check.nix { inherit pkgs; };
+        checks.notes-mcp = import ./tests/notes-mcp-check.nix { inherit pkgs; };
         # A NixOS VM test, so Linux only: under a null name the check does not exist at all.
         checks.${if system == "x86_64-linux" then "scaleway-backup" else null} = import ./tests/scaleway-backup-check.nix { inherit pkgs; };
 
@@ -195,7 +196,7 @@
               # HEADLESS: no X11/seat on this box (dunst's 201 boot failures
               # over 2 weeks are the proof), so no window-manager/dunst roles
               # — those stay on the display machines only.
-              { username = "peterstorm"; roles = [ "core-apps" "obsidian-git-sync" "obsidian-headless-sync" "vdirsyncer" "notes-drive" "sonarr-missing-search" ]; }
+              { username = "peterstorm"; roles = [ "core-apps" "obsidian-git-sync" "obsidian-headless-sync" "vdirsyncer" "notes-drive" "notes-mcp" "sonarr-missing-search" ]; }
               { username = "homelab"; roles = [ "core-apps" ]; }
             ];
             machine = [ "homelab" ];

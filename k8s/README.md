@@ -157,6 +157,7 @@ A tunnel is transport, not authorization.
 |---------|-----|
 | Echo Server | https://echo-server.peterstorm.io |
 | dotslash.dev | https://dotslash.dev |
+| Notes MCP (app-layer OAuth 2.1 + Bearer auth) | https://notes-mcp.peterstorm.io/mcp |
 
 ### Private — unproxied A records in RFC1918 space
 

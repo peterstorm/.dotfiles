@@ -36,6 +36,13 @@ ingress:
   # plain Docker container on the host (no k8s, no GPU needed).
   - hostname: semif.peterstorm.io
     service: http://192.168.0.28:8093
+  # Obsidian vault MCP server (roles/home-manager/notes-mcp) for Gemini and
+  # other remote MCP clients. Bound strictly to 127.0.0.1:8788 on homelab
+  # (reachable here because this pod runs with hostNetwork: true) and gated on
+  # every /mcp request by OAuth 2.1 + PKCE (owner passphrase consent) or a
+  # 256-bit static Bearer token.
+  - hostname: notes-mcp.peterstorm.io
+    service: http://127.0.0.1:8788
   # Raw TCP to the inference API, for clients that cannot route the LAN
   # (full-tunnel corporate VPN, or no admin rights to install WARP).
   # Gated by a Cloudflare Access service-token policy — see the

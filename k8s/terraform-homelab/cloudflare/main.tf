@@ -43,6 +43,18 @@ resource "cloudflare_dns_record" "semif" {
   ttl     = 1
 }
 
+# Obsidian vault MCP server via Cloudflare tunnel (external HTTPS endpoint for
+# Gemini and other remote MCP clients; application-layer OAuth 2.1 + PKCE and
+# static Bearer auth gate every /mcp call, and the daemon binds 127.0.0.1 only).
+resource "cloudflare_dns_record" "notes_mcp" {
+  zone_id = var.cloudflare_zone_id
+  name    = "notes-mcp"
+  content = "${var.cloudflare_tunnel_id}.cfargotunnel.com"
+  type    = "CNAME"
+  proxied = true
+  ttl     = 1
+}
+
 # dotslash.dev via Cloudflare tunnel (external access)
 resource "cloudflare_dns_record" "dotslash_dev" {
   zone_id = var.cloudflare_dotslash_zone_id
