@@ -421,13 +421,14 @@ describe('OAuth 2.1 + Streamable HTTP MCP end-to-end', () => {
       ).status,
     ).toBe(400);
 
-    // 6. GET /oauth/authorize returns consent HTML with Approve button first in DOM + CSRF cookie
+    // 6. GET /oauth/authorize returns consent HTML with Approve button first in DOM + CSRF cookie + same-origin Referrer-Policy
     const authzGet = await app(
       new Request(
         `${ISSUER}/oauth/authorize?response_type=code&client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&state=st123&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent(`${ISSUER}/mcp`)}`,
       ),
     );
     expect(authzGet.status).toBe(200);
+    expect(authzGet.headers.get('referrer-policy')).toBe('same-origin');
     const csrfCookie = (authzGet.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
     const html = await authzGet.text();
     expect(html.indexOf('value="approve"')).toBeLessThan(html.indexOf('value="deny"'));
@@ -445,17 +446,27 @@ describe('OAuth 2.1 + Streamable HTTP MCP end-to-end', () => {
       resource: `${ISSUER}/mcp`,
     };
 
-    // 7. POST without CSRF cookie rejected (403)
+    // 7. POST without CSRF cookie rejected (403); explicit third-party Origin rejected (403)
     expect((await postForm(app, '/oauth/authorize', { ...formBase, action: 'approve', password: OWNER_PW })).status).toBe(
       403,
     );
+    expect(
+      (
+        await postForm(
+          app,
+          '/oauth/authorize',
+          { ...formBase, action: 'approve', password: OWNER_PW },
+          { Cookie: csrfCookie, Origin: 'https://evil.example' },
+        )
+      ).status,
+    ).toBe(403);
 
-    // 8. POST with valid CSRF + owner password issues authorization code redirect
+    // 8. POST with valid CSRF + owner password succeeds even when browser sends Origin: null
     const approved = await postForm(
       app,
       '/oauth/authorize',
       { ...formBase, action: 'approve', password: OWNER_PW },
-      { Cookie: csrfCookie },
+      { Cookie: csrfCookie, Origin: 'null' },
     );
     expect(approved.status).toBe(302);
     const loc = new URL(approved.headers.get('location') ?? '');
@@ -660,7 +671,7 @@ describe('OAuth 2.1 + Streamable HTTP MCP end-to-end', () => {
   test('brute-force lockout, recovery after 15m, Origin guard, HTTP guards, and static Bearer token', async () => {
     const app = makeTestApp();
 
-    // Untrusted browser Origin blocked (403); trusted Origin + static Bearer works (200)
+    // Untrusted browser Origin (including Origin: null) blocked on /mcp (403); trusted Origin + static Bearer works (200)
     expect(
       (
         await postMcp(
@@ -670,6 +681,9 @@ describe('OAuth 2.1 + Streamable HTTP MCP end-to-end', () => {
           { Origin: 'https://evil.example' },
         )
       ).status,
+    ).toBe(403);
+    expect(
+      (await postMcp(app, STATIC_TOKEN, { jsonrpc: '2.0', id: 1, method: 'ping' }, { Origin: 'null' })).status,
     ).toBe(403);
 
     const staticOk = await postMcp(

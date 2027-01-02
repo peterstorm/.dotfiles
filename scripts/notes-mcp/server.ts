@@ -42,10 +42,14 @@ export type AppDeps = Readonly<{
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const withSecurityHeaders = (res: Response, corsOrigin: string | null): Response => {
+const withSecurityHeaders = (
+  res: Response,
+  corsOrigin: string | null,
+  referrerPolicy: 'no-referrer' | 'same-origin' = 'no-referrer',
+): Response => {
   const headers = new Headers(res.headers);
   headers.set('X-Content-Type-Options', 'nosniff');
-  headers.set('Referrer-Policy', 'no-referrer');
+  headers.set('Referrer-Policy', referrerPolicy);
   if (corsOrigin) {
     headers.set('Access-Control-Allow-Origin', corsOrigin);
     headers.set('Vary', 'Origin');
@@ -74,15 +78,16 @@ export const createApp = (deps: AppDeps) => {
     clientIp: string,
     corsOrigin: string | null,
     invoke: (cloned: Request) => Promise<Response>,
+    referrerPolicy: 'no-referrer' | 'same-origin' = 'no-referrer',
   ): Promise<Response> => {
     const body = await readTextBounded(req, MAX_OAUTH_BODY_BYTES);
     if (body === null) {
-      return withSecurityHeaders(new Response('Payload Too Large', { status: 413 }), corsOrigin);
+      return withSecurityHeaders(new Response('Payload Too Large', { status: 413 }), corsOrigin, referrerPolicy);
     }
     const cloned = new Request(req.url, { method: 'POST', headers: req.headers, body });
     const res = await invoke(cloned);
     log({ event, status: res.status, clientIp });
-    return withSecurityHeaders(res, corsOrigin);
+    return withSecurityHeaders(res, corsOrigin, referrerPolicy);
   };
 
   return async (req: Request, remoteIp = '127.0.0.1'): Promise<Response> => {
@@ -92,9 +97,16 @@ export const createApp = (deps: AppDeps) => {
     // Safe only under loopback-only deployment behind Cloudflare Tunnel, which overwrites CF-Connecting-IP.
     const clientIp = req.headers.get('cf-connecting-ip')?.trim() || remoteIp;
     const origin = req.headers.get('origin');
+    const isAuthorizeRoute = pathname === '/oauth/authorize';
     const corsOrigin = origin && isAllowedOrigin(origin, issuerOrigin) ? origin : null;
+    // Browsers send `Origin: null` on form POSTs from cross-site OAuth popups or privacy-restricted contexts;
+    // /oauth/authorize enforces its own SameSite=Lax HttpOnly CSRF cookie + passphrase, while still rejecting
+    // explicit third-party origins. All other routes (including /mcp) reject `Origin: null`.
+    const originAllowed =
+      origin === null ||
+      (isAuthorizeRoute ? origin === issuerOrigin || origin === 'null' : corsOrigin !== null);
 
-    if (origin && !corsOrigin) {
+    if (!originAllowed) {
       log({ event: 'origin_rejected', origin, pathname, clientIp });
       return withSecurityHeaders(new Response('Forbidden origin', { status: 403 }), null);
     }
@@ -149,16 +161,22 @@ export const createApp = (deps: AppDeps) => {
 
       if (pathname === '/oauth/authorize') {
         if (method === 'GET') {
-          return withSecurityHeaders(deps.oauth.handleAuthorizeGet(req), null);
+          return withSecurityHeaders(deps.oauth.handleAuthorizeGet(req), null, 'same-origin');
         }
         if (method === 'POST') {
-          return await forwardOAuthPost(req, 'oauth_authorize', clientIp, null, (c) =>
-            deps.oauth.handleAuthorizePost(c, clientIp),
+          return await forwardOAuthPost(
+            req,
+            'oauth_authorize',
+            clientIp,
+            null,
+            (c) => deps.oauth.handleAuthorizePost(c, clientIp),
+            'same-origin',
           );
         }
         return withSecurityHeaders(
           new Response('Method Not Allowed', { status: 405, headers: { Allow: 'GET, POST' } }),
           null,
+          'same-origin',
         );
       }
 
