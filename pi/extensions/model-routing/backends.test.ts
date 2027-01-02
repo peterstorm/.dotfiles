@@ -53,8 +53,6 @@ describe("classifyOutage", () => {
 		["Connection closed.", "unreachable", 1],
 		["write EPIPE", "unreachable", 1],
 		["getaddrinfo EAI_AGAIN chatgpt.com", "unreachable", 1],
-		["prepared model reported device error 6", "server unavailable", 1],
-		["prepared model reported device error 1", "server unavailable", 1],
 	])("reads %s as an outage", (message, reason, minutes) => {
 		expect(classifyOutage(message, false, NOW)).toEqual({ reason, until: NOW + minutes * MINUTE });
 	});
@@ -67,7 +65,6 @@ describe("classifyOutage", () => {
 		"The response was filtered",
 		"400 Invalid 'input[401].content': string too long",
 		"400 the prompt quotes: rate limit, connection error, usage limit reached, 503 Service Unavailable",
-		"400 the prompt quotes: prepared model reported device error 6",
 		"404 model not found; see the billing page",
 		"403 this region is not supported",
 		"413 request of 429 images is too large",

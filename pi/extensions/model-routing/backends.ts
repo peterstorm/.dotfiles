@@ -101,12 +101,7 @@ const UNREACHABLE: WordedOutage = {
 	holdMs: MINUTE,
 };
 const SERVER: OutageKind = { reason: "server unavailable", holdMs: MINUTE };
-/** Local Flare returns HTTP 500 `server_error` as this bare message without a status code, and Pi's retry classifier does not match it (device-recovery.ts). */
-const DEVICE_ERROR: WordedOutage = {
-	pattern: /\bprepared model reported device error \d+\b/iu,
-	...SERVER,
-};
-const WORDED_OUTAGES: readonly WordedOutage[] = Object.freeze([USAGE_LIMIT, RATE_LIMIT, LOGIN, UNREACHABLE, DEVICE_ERROR]);
+const WORDED_OUTAGES: readonly WordedOutage[] = Object.freeze([USAGE_LIMIT, RATE_LIMIT, LOGIN, UNREACHABLE]);
 
 /** Anthropic refuses an account without credit, or over its own limit, with a 400. */
 const ACCOUNT_LIMIT = /credit balance is too low|reached your specified api usage limits|out of extra usage/iu;
