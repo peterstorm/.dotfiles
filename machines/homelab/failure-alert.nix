@@ -3,7 +3,7 @@
 #   systemd.services.<name>.onFailure = [ "failure-alert@%n.service" ];
 #
 # The message carries the host, the unit and the last lines of the unit's journal, so opt in only units whose
-# output holds no secret (router-state-check prints none: a PSK reads "matches" or "differs"). The bot token
+# output holds no secret (a unit that prints a PSK must not opt in). The bot token
 # reaches curl on stdin (`-K -`), never argv. If Telegram refuses, this unit fails too, with Telegram's reason,
 # in `systemctl --failed`.
 { config, lib, pkgs, util, ... }:

@@ -19,8 +19,8 @@
 //   fetch <router> </path>    print a page from the router, e.g. its UI code, to verify a field mapping.
 //   secrets                   print where each secret is sealed: "<ENV> <sops file> <key>" (no values).
 //
-// Secrets come from the environment, named in routers.json, never argv. machines/homelab/router-state.nix runs
-// `check` hourly on the homelab; from a checkout: scripts/network/router-state.sh <mode> ... (decrypts sops into
+// Secrets come from the environment, named in routers.json, never argv. the homelab no longer runs
+// `check` on a timer (removed); run it by hand from a checkout: scripts/network/router-state.sh <mode> ... (decrypts sops into
 // the environment).
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // both routers serve a self-signed certificate
 import { readFileSync } from 'node:fs';
