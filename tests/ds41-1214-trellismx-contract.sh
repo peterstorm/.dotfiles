@@ -2,11 +2,11 @@
 # Static contract for Local Inference Lab's DeepSeek-V4.1-Flash-1214 BVT v4.1 HYB-E4M3 2.54 bpw
 # Flare megakernel profile (scripts/inference/deepseek/ds41-1214-trellismx/). Without Docker, a GPU
 # or the network it proves that the 1214 pins agree with their checked-in manifest (digest, census,
-# closure: the one gb202-tp2-dcp2 deployment, the core and publisher files, both ranks' 40 layers +
-# misc, and the 8 Engram table files); that they inherit Local Inference Lab's trust pins from 1017;
+# closure: the one gb202-tp2 deployment, the core and publisher files, both ranks' TP2 metadata,
+# the shared shards, and the 8 Engram table files); that they inherit Local Inference Lab's trust pins from 1017;
 # that the runtime is LIL's pinned base image with the pinned Flare 0.8.0 release binary
-# (Dockerfile.flare-binary); that the serving pins match Flare 0.8.0 (gb202-tp2-dcp2, 16 of 32
-# slots fitting 400K each inside 8.55M KV, MTP 7, no adaptive-verification flags); that the wrappers
+# (Dockerfile.flare-binary); that the serving pins match Flare 0.8.0 (gb202-tp2, 16 of 32
+# slots fitting 400K each inside 8.48M KV, MTP 7, no adaptive-verification flags); that the wrappers
 # select TRELLISMX_PROFILE=1214 through the shared scripts; and that the container is catalogued and
 # documented.
 # shellcheck disable=SC2016
@@ -28,7 +28,7 @@ INDEX="$ROOT/scripts/inference/INDEX.md"
 
 # The pins, restated: a re-pin is a deliberate edit of both files.
 REPO="local-inference-lab/DeepSeek-V4.1-Flash-1214-BVT4.1-HYB-E4M3-2.54bpw-QAD-FLARE"
-REVISION="75f397ead6739f45347608f4ae474f272d89bfa2"
+REVISION="7101e1599a3fcf79fecd4937279029969d0b24b8"
 # BVT v4.1 megakernel runs on Flare 0.8.0 (LIL's pinned 0.7.5 base image + upstream v0.8.0 binary).
 FLARE_IMAGE="ghcr.io/local-inference-lab/flare@sha256:9316fad2cf120d8993bd8d33f7f0aaf1ab893235866dbb65d57b1dd03c1e86b1"
 FLARE_BINARY_SHA256="58faeb0de9ca79742f5b4bddaa3dbe79d0823846c19bebf9bda9de080a8c573f"
@@ -69,9 +69,9 @@ while read -r _sha _size path; do
 done <"$MANIFEST"
 for excluded in \
   assets/bench.svg \
-  weights/tp1/rank-0/layer-000.safetensors \
-  weights/shared/group-000.safetensors \
-  deployments/gb202-tp2/rank-0/graphs.safetensors \
+  weights/tp1/rank-0/misc.safetensors \
+  deployments/gb202-tp1-pool/rank-0/graphs.safetensors \
+  deployments/gb202-tp2-pool/rank-0/graphs.safetensors \
   ../model.safetensors; do
   ! trellismx_in_closure "$excluded" || fail "TRELLISMX_CLOSURE_PATTERNS must exclude $excluded"
 done
@@ -81,13 +81,19 @@ grep -Eq "^$TRELLISMX_CORE_SHA256 [1-9][0-9]* model\.safetensors$" "$MANIFEST" |
 # The same Local Inference Lab key signs both packages: publisher.json is byte-identical to 1017's.
 grep -Fxq "$TRELLISMX_PUBLISHER_KEYS_SHA256 480 publisher.json" "$MANIFEST" || fail "the publisher profile is not 1017's publisher.json"
 for rank in 0 1; do
-  for part in graphs kernels initial-state initial-state-globals; do
+  for part in graphs kernels initial-state; do
     grep -Eq " deployments/$TRELLISMX_DEPLOYMENT/rank-$rank/$part\.safetensors$" "$MANIFEST" || fail "manifest lacks rank $rank $part"
   done
-  [ "$(grep -Ec " weights/tp2/rank-$rank/(layer-[0-9]{3}|misc)\.safetensors$" "$MANIFEST")" = 41 ] \
-    || fail "manifest lacks some of rank $rank's 40 layers and misc"
+  [ "$(grep -Ec " weights/tp2/rank-$rank/[^/]+\.safetensors$" "$MANIFEST")" = 8 ] \
+    || fail "manifest lacks rank $rank's 8 TP2 metadata files"
 done
-[ "$(grep -Ec " deployments/$TRELLISMX_DEPLOYMENT/engram-[01]-shard-[01]-(weights|scales)\\.safetensors$" "$MANIFEST")" = 8 ] \
+[ "$(grep -Ec " weights/tp2/shared/[^/]+\.safetensors$" "$MANIFEST")" = 1 ] || fail "manifest lacks the TP2 shared tensors"
+[ "$(grep -Ec " weights/shared/group-[0-9]{3}\.safetensors$" "$MANIFEST")" = 6 ] || fail "manifest lacks the 6 shared tensor groups"
+for shard in 00 01; do
+  [ "$(grep -Ec " weights/shard-$shard/[^/]+\.safetensors$" "$MANIFEST")" = 52 ] \
+    || fail "manifest lacks some of shard-$shard's 52 files"
+done
+[ "$(grep -Ec " weights/shard-0[01]/engram-[01]-(weights|scales)\.safetensors$" "$MANIFEST")" = 8 ] \
   || fail "manifest lacks the 8 Engram table files"
 
 # --- runtime: LIL's pinned base image + upstream Flare 0.8.0 release binary ------------
@@ -106,7 +112,7 @@ contains "$BUILD" '--build-arg "FLARE_BINARY_SHA256=$TRELLISMX_FLARE_BINARY_SHA2
 # --- trust inherited from 1017; serving & profile pins for BVT v4.1 megakernel ---------
 [ "$TRELLISMX_SIGNING_KEY_FINGERPRINT" = "$base_signing_key" ] && [ "$TRELLISMX_PUBLISHER" = "$base_publisher" ] || fail "1214 must keep 1017's trust pins"
 [ "$TRELLISMX_PUBLISHER_KEYS_SHA256" = "$base_publisher_keys_sha256" ] || fail "1214 must keep 1017's publisher profile"
-[ "$TRELLISMX_DEPLOYMENT" = gb202-tp2-dcp2 ] || fail "1214 BVT v4.1 serves the resident gb202-tp2-dcp2 deployment"
+[ "$TRELLISMX_DEPLOYMENT" = gb202-tp2 ] || fail "1214 BVT v4.1 serves the resident gb202-tp2 deployment"
 [ "$TRELLISMX_CORE_SLOTS" = 32 ] && [ "$TRELLISMX_DEFAULT_CONCURRENCY" = 16 ] || fail "1214 BVT v4.1 is captured for 32 slots and serves 16"
 [ "$(trellismx_resolve_concurrency "$TRELLISMX_DEFAULT_CONCURRENCY")" = 16 ] || fail "trellismx_resolve_concurrency rejected 1214's default concurrency"
 [ "$(trellismx_resolve_concurrency 32)" = 32 ] || fail "trellismx_resolve_concurrency rejected 1214's 32-slot core cap"
@@ -119,7 +125,7 @@ jq -e --arg id "$SERVED" '
   | length == 1 and .[0].contextWindow == 400000 and .[0].input == ["text", "image"]
     and .[0].defaultThinkingLevel == "max" and .[0].compat.thinkingFormat == "deepseek"
 ' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry $SERVED with its 400K cap, text+image input and max thinking"
-KV_TOKENS=8550000
+KV_TOKENS=8475904
 context_cap="$(jq -r --arg id "$SERVED" '.providers["desktop-vllm"].models[] | select(.id == $id) | .contextWindow' "$PI_MODELS")"
 [[ "$context_cap" =~ ^[1-9][0-9]*$ ]] || fail "pi/models.json lacks a positive numeric contextWindow for $SERVED (got '$context_cap')"
 ((TRELLISMX_DEFAULT_CONCURRENCY * context_cap <= KV_TOKENS)) || fail "$TRELLISMX_DEFAULT_CONCURRENCY slots at Pi's $context_cap tokens do not fit $KV_TOKENS KV tokens"

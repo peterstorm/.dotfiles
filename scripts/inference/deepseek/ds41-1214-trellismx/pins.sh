@@ -14,28 +14,33 @@ SCRIPT_DIR_1214_TMX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR_1214_TMX/../ds41-trellismx/pins.sh"
 
 # --- the package -----------------------------------------------------------------
-# gb202 as it stood at 2026-12-31T19:57:14Z ("Upgrade gb202 C=32 core to single-launch
-# Bvt33DecodeLayerKernel megakernel (gb202-tp2-202612311813: 497/705 tok/s coding, 2,153 C=32,
-# 8.55M KV, 1.7s graph upload, OOD-15 0.02711)"). One core, one deployment: gb202-tp2-dcp2, 100 %
-# resident, DCP=2 KV, vision (image_concurrency=4). The closure is the whole revision except the
-# card's SVG charts (assets/). The 8 Engram files (188.83 GiB) are byte-identical to the retired
-# 2.35 package's and the 2.60 DUO package's (same sha256, cloned on ZFS).
+# gb202 as it stood at 2027-01-02T05:11:01Z ("gb202-tp1+tp2-202701020447"): the publisher's unified
+# LCM=2 core, with the Kernel Stability Refresh (flashinfer#1006 coherent scratch loads, #1014 NaN-safe
+# H24 MLA epilogue, hyperflare-blackwell-recipes#959; 0 device/NaN errors in the card's C=10..32 MTP-7
+# soak). Same model and quantisation as before; the package was re-laid-out: canonical expert shards
+# in weights/shard-00|01, shared tensors in weights/shared, per-TP metadata in weights/tp2, and three
+# deployments (gb202-tp1-pool, gb202-tp2, gb202-tp2-pool). We serve gb202-tp2: 100 % VRAM-resident,
+# DCP=2 KV (8,475,904 tokens), vision (image_concurrency=4), the card's 2x96 GB recommendation (it is
+# the card describes the same resident DCP=2 layout the old gb202-tp2-dcp2 had). The closure leaves out the TP1 metadata, the two pool
+# deployments and the card's SVG charts (assets/). The 8 Engram files (188.83 GiB) are byte-identical
+# to the previous revision's, now under weights/shard-0{0,1}/ instead of deployments/.
 TRELLISMX_REPO="local-inference-lab/DeepSeek-V4.1-Flash-1214-BVT4.1-HYB-E4M3-2.54bpw-QAD-FLARE"
-TRELLISMX_REVISION="75f397ead6739f45347608f4ae474f272d89bfa2"
-TRELLISMX_DEPLOYMENT="gb202-tp2-dcp2"
+TRELLISMX_REVISION="7101e1599a3fcf79fecd4937279029969d0b24b8"
+TRELLISMX_DEPLOYMENT="gb202-tp2"
 TRELLISMX_CLOSURE_PATTERNS=(
   .gitattributes '*.md' LICENSE '*.json' model.safetensors
-  'weights/tp2/*' "deployments/$TRELLISMX_DEPLOYMENT/*"
+  'weights/shared/*' 'weights/shard-00/*' 'weights/shard-01/*' 'weights/tp2/*'
+  "deployments/$TRELLISMX_DEPLOYMENT/*"
 )
 # package.manifest: every closure file as `sha256 size path`, from the Hub API at this revision:
 # the LFS objects' own sha256, and for the 5 small git files a sha256 of the content fetched at
 # this revision, its git blob id checked against the API.
-TRELLISMX_MANIFEST_SHA256="fff2adda0fc6d847ba70d36f1e5698a29ae355579138e8afc1f15e2a01a12327"
-TRELLISMX_FILES=104
-TRELLISMX_BYTES=399708094450 # 372.26 GiB (all 104 runtime files; drops 3 card SVGs under assets/)
+TRELLISMX_MANIFEST_SHA256="8e9c3c60ade2635c216e5fe893e2a67f6e3d74a2a564ce7de05aa56b2767251f"
+TRELLISMX_FILES=139
+TRELLISMX_BYTES=396201550740 # 368.99 GiB (139 runtime files; drops the TP1/pool metadata and 3 card SVGs)
 # The signed core; publisher.json hashes to the 1017 pin (TRELLISMX_PUBLISHER_KEYS_SHA256,
 # sourced): Local Inference Lab's same signing key signs both.
-TRELLISMX_CORE_SHA256="ec035d35b944d6d858a70700292a5b27016aff58f6b87260416f4b7770056ee5"
+TRELLISMX_CORE_SHA256="8859e51b2a3f4b249d7e396fea2221484b12291b30fab750e39a391cac071467"
 
 # --- the runtime image -----------------------------------------------------------
 # The BVT v4.1 megakernel core requires Flare 0.8.0+. Local Inference Lab's pinned 0.7.5 base image
@@ -51,7 +56,7 @@ TRELLISMX_IMAGE="peterstorm/flare-ds41-trellismx:flare-${TRELLISMX_FLARE_VERSION
 TRELLISMX_RUNTIME_ENV=(CUDA_DEVICE_MAX_CONNECTIONS=32)
 
 # --- serving ---------------------------------------------------------------------
-# Captured for 32 slots; 16 serve by default: the card's 8.55M pure-VRAM KV tokens (at C=32;
+# Captured for 32 slots; 16 serve by default: the card's 8.48M pure-VRAM KV tokens (at C=32;
 # more at C=16) hold sixteen conversations at Pi's 400K cap (6.40M) with >2.1M headroom for prefix
 # snapshots, and give ARTEX 4 tasks at once (3 workers each). MTP 7 is the card's; Flare 0.8.0's
 # CLI has no adaptive-verification flags (the core's own speculation settings apply).
