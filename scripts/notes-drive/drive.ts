@@ -3,7 +3,7 @@
 // Every reply is wire data: JSON of unknown shape, checked before use. Infrastructure
 // failures throw; the shell lets them end the run (exit non-zero) rather than swallow them.
 
-import { type DriveFile, type DrivePort, unescapeWikilinks } from './core.ts';
+import { type DriveFile, type DrivePort, type ExportedDoc } from './core.ts';
 
 export type DriveCreds = Readonly<{ clientId: string; clientSecret: string; refreshToken: string }>;
 
@@ -38,8 +38,9 @@ const MARKDOWN_MIME = 'text/markdown';
 export const makeDrive = (creds: DriveCreds, fetchImpl: typeof fetch = fetch): DrivePort => {
   let accessToken: string | null = null;
   let expiresAt = 0;
+  let refreshInFlight: Promise<string> | null = null;
 
-  const refresh = async (): Promise<string> => {
+  const doRefresh = async (): Promise<string> => {
     const response = await fetchImpl('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -51,10 +52,11 @@ export const makeDrive = (creds: DriveCreds, fetchImpl: typeof fetch = fetch): D
       }),
     });
     let body: unknown = null;
+    let unreadable: string | null = null;
     try {
       body = await response.json();
-    } catch {
-      // unread-failure: token error body not json
+    } catch (cause) {
+      unreadable = `unreadable token reply: ${cause instanceof Error ? cause.message : String(cause)}`;
     }
     if (!response.ok || !isRecord(body) || typeof body.access_token !== 'string') {
       const reason =
@@ -62,12 +64,22 @@ export const makeDrive = (creds: DriveCreds, fetchImpl: typeof fetch = fetch): D
           ? body.error_description
           : isRecord(body) && typeof body.error === 'string'
             ? body.error
-            : `HTTP ${response.status}`;
+            : unreadable ?? `HTTP ${response.status}`;
       throw new Error(`drive auth: ${reason}`);
     }
     accessToken = body.access_token;
     expiresAt = Date.now() + (typeof body.expires_in === 'number' ? body.expires_in : 3600) * 1000;
     return accessToken;
+  };
+
+  /** One token refresh at a time: the upload pool has up to six requests waiting on it. */
+  const refresh = (): Promise<string> => {
+    if (refreshInFlight !== null) return refreshInFlight;
+    const started = doRefresh().finally(() => {
+      refreshInFlight = null;
+    });
+    refreshInFlight = started;
+    return started;
   };
 
   const token = async (): Promise<string> =>
@@ -76,10 +88,13 @@ export const makeDrive = (creds: DriveCreds, fetchImpl: typeof fetch = fetch): D
   /** One authenticated request; a 401 from an expired token refreshes once and repeats. */
   const request = async (path: string, init: RequestInit = {}, retry = true): Promise<Response> => {
     const headers = new Headers(init.headers);
-    headers.set('authorization', `Bearer ${await token()}`);
+    const bearer = await token();
+    headers.set('authorization', `Bearer ${bearer}`);
     const response = await fetchImpl(`https://www.googleapis.com${path}`, { ...init, headers });
     if (response.status === 401 && retry) {
-      await refresh();
+      await response.body?.cancel();
+      // Another request may have rotated the token while this one was in flight.
+      if (accessToken === bearer) await refresh();
       return request(path, init, false);
     }
     return response;
@@ -218,20 +233,19 @@ export const makeDrive = (creds: DriveCreds, fetchImpl: typeof fetch = fetch): D
     await expectOk('trash', response);
   };
 
-  /** The text of a Google Doc as vault-ready markdown. Google Docs' markdown export escapes
-   * wikilinks, so the adapter undoes that here; a text/plain fallback is returned as it is. */
-  const exportDoc = async (id: string): Promise<string> => {
+  /** A Google Doc exported for the vault: markdown if Drive exports it, else the text/plain fallback. */
+  const exportDoc = async (id: string): Promise<ExportedDoc> => {
     const attempt = async (mime: string): Promise<Response> =>
       request(`/drive/v3/files/${encodeURIComponent(id)}/export?mimeType=${encodeURIComponent(mime)}`);
-    let markdown = true;
+    let format: ExportedDoc['format'] = 'markdown';
     let response = await attempt(MARKDOWN_MIME);
     if (response.status === 400) {
+      await response.body?.cancel();
+      format = 'plain';
       response = await attempt('text/plain');
-      markdown = false;
     }
     if (!response.ok) throw await failure('export', response);
-    const text = await response.text();
-    return markdown ? unescapeWikilinks(text) : text;
+    return { format, text: await response.text() };
   };
 
   /** The bytes of a non-Google file as UTF-8 text. */

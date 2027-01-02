@@ -43,6 +43,9 @@ export const inboxKind = (file: DriveFile): InboxKind => {
   return 'unsupported';
 };
 
+/** A Google Doc exported for the vault: the markdown export, or the plain-text fallback. */
+export type ExportedDoc = Readonly<{ format: 'markdown' | 'plain'; text: string }>;
+
 /** The Drive calls the sync shell makes: a port, so tests can hand the shell a fake. */
 export type DrivePort = Readonly<{
   listFolder: (folderId: string) => Promise<readonly DriveFile[]>;
@@ -51,7 +54,7 @@ export type DrivePort = Readonly<{
   replaceContent: (id: string, content: string) => Promise<void>;
   moveFile: (id: string, fromParentId: string, toParentId: string) => Promise<void>;
   trashFile: (id: string) => Promise<void>;
-  exportDoc: (id: string) => Promise<string>;
+  exportDoc: (id: string) => Promise<ExportedDoc>;
   downloadText: (id: string) => Promise<string>;
 }>;
 
@@ -102,7 +105,7 @@ export const missingFolders = (
 };
 
 /** The vault path for a note Gemini wrote into the Drive Inbox: `inbox/2027-01-01-some-note.md`. */
-export const inboxNotePath = (driveName: string, day: string): string => {
+export const inboxNotePath = (driveName: string, day: LocalDay): string => {
   const slug = driveName
     .replace(/\.(md|markdown|txt|docx?)$/i, '')
     .toLowerCase()
@@ -130,8 +133,17 @@ export const uniquePath = (path: string, taken: ReadonlySet<string>): string => 
   return `${stem}-${n}.md`;
 };
 
+/** A vault day, `YYYY-MM-DD` in the vault's timezone; the day stamped on drained Inbox notes. */
+export type LocalDay = string & { readonly __brand: 'LocalDay' };
+
+/** Parse a `YYYY-MM-DD` day. Anything else throws: a malformed day never becomes a vault path. */
+export const parseLocalDay = (raw: string): LocalDay => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) throw new Error(`not a YYYY-MM-DD day: ${JSON.stringify(raw)}`);
+  return raw as LocalDay;
+};
+
 /** The vault's date for [date]: `YYYY-MM-DD` in [timeZone] (default: host local time), never UTC. */
-export const localDay = (date: Date, timeZone?: string): string => {
+export const localDay = (date: Date, timeZone?: string): LocalDay => {
   const parts = new Intl.DateTimeFormat('en', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(
     date,
   );
@@ -140,7 +152,7 @@ export const localDay = (date: Date, timeZone?: string): string => {
     if (value === undefined) throw new Error(`Intl date part ${type} is missing`);
     return value;
   };
-  return `${part('year').padStart(4, '0')}-${part('month')}-${part('day')}`;
+  return `${part('year').padStart(4, '0')}-${part('month')}-${part('day')}` as LocalDay;
 };
 
 /**
@@ -160,8 +172,12 @@ export const unescapeWikilinks = (markdown: string): string =>
     })
     .join('\n');
 
+/** The vault text of an exported Google Doc: only the markdown export escapes wikilinks. */
+export const exportedDocText = (doc: ExportedDoc): string =>
+  doc.format === 'markdown' ? unescapeWikilinks(doc.text) : doc.text;
+
 /** Frontmatter + body for a note drained out of the Drive Inbox; it belongs to the `inbox/` collection. */
-export const renderDrainedNote = (title: string, text: string, day: string): string => {
+export const renderDrainedNote = (title: string, text: string, day: LocalDay): string => {
   const cleanTitle = title.replace(/[\r\n]+/g, ' ').trim() || 'Gemini note';
   const body = text.replace(/\r\n/g, '\n').trim();
   return [
@@ -177,6 +193,50 @@ export const renderDrainedNote = (title: string, text: string, day: string): str
     body,
     '',
   ].join('\n');
+};
+
+/** What the drain does with one Drive Inbox entry. */
+export type InboxAction =
+  | Readonly<{ kind: 'ignore' }>
+  | Readonly<{ kind: 'skip-folder'; name: string }>
+  | Readonly<{ kind: 'skip-unsupported'; file: DriveFile }>
+  | Readonly<{ kind: 'retry-move'; file: DriveFile }>
+  | Readonly<{ kind: 'drain-doc'; file: DriveFile; path: string }>
+  | Readonly<{ kind: 'drain-text'; file: DriveFile; path: string }>;
+
+/**
+ * Decide what the drain does with [files], in listing order: the Processed folder is ignored, other
+ * folders and unsupported files are skipped, an already-drained id is moved again, and the rest
+ * drains to a unique `inbox/` path allocated across the whole batch.
+ */
+export const planInbox = (
+  files: readonly DriveFile[],
+  processedId: string,
+  drained: Readonly<Record<string, string>>,
+  taken: ReadonlySet<string>,
+  day: LocalDay,
+): readonly InboxAction[] => {
+  const used = new Set(taken);
+  const actions: InboxAction[] = [];
+  for (const file of files) {
+    if (isFolder(file)) {
+      actions.push(file.id === processedId ? { kind: 'ignore' } : { kind: 'skip-folder', name: file.name });
+      continue;
+    }
+    if (Object.hasOwn(drained, file.id)) {
+      actions.push({ kind: 'retry-move', file });
+      continue;
+    }
+    const kind = inboxKind(file);
+    if (kind === 'unsupported') {
+      actions.push({ kind: 'skip-unsupported', file });
+      continue;
+    }
+    const path = uniquePath(inboxNotePath(file.name, day), used);
+    used.add(path);
+    actions.push({ kind: kind === 'doc' ? 'drain-doc' : 'drain-text', file, path });
+  }
+  return actions;
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
