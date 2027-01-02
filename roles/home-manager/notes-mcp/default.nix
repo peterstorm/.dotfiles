@@ -33,7 +33,7 @@ in
     systemd.user.services.notes-mcp = {
       Unit = {
         Description = "Obsidian vault Streamable HTTP MCP server (OAuth 2.1)";
-        After = [ "network-online.target" ];
+        After = [ "network-online.target" "sops-nix.service" ];
       };
 
       Service = {
