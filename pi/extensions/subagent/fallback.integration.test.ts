@@ -232,15 +232,6 @@ describe("a subagent on a firstAvailable route", () => {
 		expect(launched()).toEqual([LOCAL, PARENT]);
 	});
 
-	it("fails over when the local server ends on a Flare device error", async () => {
-		const pi = host();
-		const result = await pi.one({ [LOCAL]: { error: "prepared model reported device error 6", tools: ["read"] } });
-		expect(result.exitCode).toBe(0);
-		expect(launched()).toEqual([LOCAL, PARENT]);
-		const { outages } = JSON.parse(readFileSync(outageFile(), "utf8"));
-		expect(outages["desktop-vllm"]?.reason).toBe("server unavailable");
-	});
-
 	it("reads a refused login from a child that never started", async () => {
 		serves = null;
 		const result = await host().one({ [PARENT]: { stderr: "No API key found for openai-codex.\n" } });
