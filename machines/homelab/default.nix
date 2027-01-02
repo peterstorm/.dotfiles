@@ -1,6 +1,6 @@
 { pkgs, lib, config, ...}:
 {
-  imports = [ ./network.nix ./docker.nix ./router-state.nix ./failure-alert.nix ./memory-limits.nix ];
+  imports = [ ./network.nix ./docker.nix ./failure-alert.nix ./memory-limits.nix ];
 
 
   fileSystems."/" =
