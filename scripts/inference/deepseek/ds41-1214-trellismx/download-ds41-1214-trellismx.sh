@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Download Local Inference Lab's DeepSeek-V4.1-Flash-1214 BVT v4.1 HYB-E4M3 2.54 bpw Flare
-# package's TP2 DCP=2 closure (gb202-tp2-dcp2) to desktop, pinned to one revision and checked file
+# package's TP2 DCP=2 closure (gb202-tp2) to desktop, pinned to one revision and checked file
 # by file against package.manifest. It is deepseek/ds41-trellismx/download-ds41-trellismx.sh on
 # this profile's pins (pins.sh here).
 #
@@ -9,7 +9,7 @@
 #   download-ds41-1214-trellismx.sh --wait     start or attach, wait, then --verify
 #   download-ds41-1214-trellismx.sh --verify   re-hash every file; on success write the marker
 #
-# 372.26 GiB into $TRELLISMX_ROOT/package (default /models/ds41/trellismx-1214/package, its own
+# 368.99 GiB into $TRELLISMX_ROOT/package (default /models/ds41/trellismx-1214/package, its own
 # dataset on the pool). The dataset's 16K records are for the Engram tables Flare reads at random
 # from the package while serving, so it must be local NVMe; the pool is.
 #
