@@ -250,7 +250,14 @@ export type Vault = Readonly<{
 
 type ResolvedPath = Readonly<{ rel: string; abs: string }>;
 
-const lstatOrNull = (path: string): Stats | null => lstatSync(path, { throwIfNoEntry: false }) ?? null;
+const lstatOrNull = (path: string): Stats | null => {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) ?? null;
+  } catch (statErr) {
+    if (fsErrorCode(statErr) === 'ENOTDIR') return null;
+    throw statErr;
+  }
+};
 
 const fsErrorCode = (errValue: unknown): string | null => {
   if (typeof errValue === 'object' && errValue !== null && 'code' in errValue) {
@@ -272,11 +279,18 @@ export const createVault = (vaultDir: string): Vault => {
     if (relPath === '') return ok(rootReal);
     const segments = relPath.split('/');
     let cursor = rootReal;
-    for (const seg of segments) {
+    for (let i = 0; i < segments.length; i += 1) {
+      const seg = segments[i];
+      if (seg === undefined) continue;
       cursor = join(cursor, seg);
       const st = lstatOrNull(cursor);
-      if (st !== null && st.isSymbolicLink()) {
-        return vaultErr('INVALID_PATH', `Symbolic links are not permitted in vault path: ${relPath}`);
+      if (st !== null) {
+        if (st.isSymbolicLink()) {
+          return vaultErr('INVALID_PATH', `Symbolic links are not permitted in vault path: ${relPath}`);
+        }
+        if (i < segments.length - 1 && !st.isDirectory()) {
+          return vaultErr('INVALID_PATH', `Path traverses non-directory ancestor: ${relPath}`);
+        }
       }
     }
     if (cursor !== rootReal && !cursor.startsWith(`${rootReal}${sep}`)) {

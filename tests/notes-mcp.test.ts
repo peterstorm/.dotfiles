@@ -191,6 +191,27 @@ describe('vault operations and symlink containment', () => {
     if (searched.ok) expect(searched.value.hits).toHaveLength(0);
   });
 
+  test('returns typed VaultError without throwing when a path traverses an existing regular file', () => {
+    const vault = createVault(vaultDir);
+
+    const readUnderFile = vault.readNote({ path: 'homelab/k3s.md/child.md' });
+    expect(readUnderFile).toEqual({
+      ok: false,
+      error: { code: 'INVALID_PATH', message: 'Path traverses non-directory ancestor: homelab/k3s.md/child.md' },
+    });
+    expect(vault.createNote({ path: 'homelab/k3s.md/child.md', content: 'x' }).ok).toBe(false);
+    expect(vault.listNotes({ folder: 'homelab/k3s.md/sub' }).ok).toBe(false);
+    expect(vault.searchNotes({ folder: 'homelab/k3s.md/sub', query: 'k3s' }).ok).toBe(false);
+
+    // Batch read must isolate the bad path and still return valid sibling notes
+    const batch = vault.readNotesBatch({ paths: ['homelab/k3s.md', 'homelab/k3s.md/child.md'] });
+    expect(batch.ok).toBe(true);
+    if (batch.ok) {
+      expect(batch.value[0]?.ok).toBe(true);
+      expect(batch.value[1]?.ok).toBe(false);
+    }
+  });
+
   test('updateNote single-match find/replace preserves literal dollar sequences ($$, $&, $`, $\')', () => {
     const vault = createVault(vaultDir);
     const created = vault.createNote({ path: 'math.md', content: 'Formula: PLACEHOLDER\nEnd.\n' });
