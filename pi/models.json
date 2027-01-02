@@ -7,7 +7,7 @@
       "models": [
         {
           "id": "deepseek-v4.1-flash-1214-trellismx-tp2",
-          "name": "DeepSeek-V4.1-Flash-1214 BVT v4.1 HYB-E4M3 2.54 bpw megakernel on Flare 0.8.0 (Local Inference Lab's signed gb202-tp2 C=32 core (unified LCM=2 core gb202-tp1+tp2-202701020447), SymKL QAD v2.2, all weights resident, Engram tables from NVMe, DSpark MTP7, 16 slots, 8.55M+ KV, vision, 400K ctx cap of the engine's 1M)",
+          "name": "DeepSeek-V4.1-Flash-1214 BVT v4.1 HYB-E4M3 2.54 bpw megakernel on Flare 0.8.0 (Local Inference Lab's signed gb202-tp2 DCP=2, unified LCM=2 C=32 core gb202-tp1+tp2-202701020447, SymKL QAD v2.2, all weights resident, Engram tables from NVMe, DSpark MTP7, 16 slots, 8.64M KV, vision, 400K ctx cap of the engine's 1M)",
           "reasoning": true,
           "defaultThinkingLevel": "max",
           "thinkingLevelMap": {

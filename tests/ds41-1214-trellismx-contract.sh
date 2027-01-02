@@ -3,7 +3,7 @@
 # Flare megakernel profile (scripts/inference/deepseek/ds41-1214-trellismx/). Without Docker, a GPU
 # or the network it proves that the 1214 pins agree with their checked-in manifest (digest, census,
 # closure: the one gb202-tp2 deployment, the core and publisher files, both ranks' TP2 metadata,
-# the shared shards, and the 8 Engram table files); that they inherit Local Inference Lab's trust pins from 1017;
+# the shared tensor groups, both canonical shards, and the 8 Engram table files); that they inherit Local Inference Lab's trust pins from 1017;
 # that the runtime is LIL's pinned base image with the pinned Flare 0.8.0 release binary
 # (Dockerfile.flare-binary); that the serving pins match Flare 0.8.0 (gb202-tp2, 16 of 32
 # slots fitting 400K each inside 8.48M KV, MTP 7, no adaptive-verification flags); that the wrappers
@@ -69,7 +69,8 @@ while read -r _sha _size path; do
 done <"$MANIFEST"
 for excluded in \
   assets/bench.svg \
-  weights/tp1/rank-0/misc.safetensors \
+  weights/tp1/rank-0/group-000.safetensors \
+  weights/tp1/shared/group-000.safetensors \
   deployments/gb202-tp1-pool/rank-0/graphs.safetensors \
   deployments/gb202-tp2-pool/rank-0/graphs.safetensors \
   ../model.safetensors; do
@@ -90,6 +91,10 @@ done
 [ "$(grep -Ec " weights/tp2/shared/[^/]+\.safetensors$" "$MANIFEST")" = 1 ] || fail "manifest lacks the TP2 shared tensors"
 [ "$(grep -Ec " weights/shared/group-[0-9]{3}\.safetensors$" "$MANIFEST")" = 6 ] || fail "manifest lacks the 6 shared tensor groups"
 for shard in 00 01; do
+  [ "$(grep -Ec " weights/shard-$shard/extents-experts-seg-[0-9]{3}\.safetensors$" "$MANIFEST")" = 40 ] \
+    || fail "manifest lacks shard-$shard's 40 expert extents"
+  [ "$(grep -Ec " weights/shard-$shard/group-[0-9]{3}\.safetensors$" "$MANIFEST")" = 8 ] \
+    || fail "manifest lacks shard-$shard's 8 shard groups"
   [ "$(grep -Ec " weights/shard-$shard/[^/]+\.safetensors$" "$MANIFEST")" = 52 ] \
     || fail "manifest lacks some of shard-$shard's 52 files"
 done
@@ -118,16 +123,17 @@ contains "$BUILD" '--build-arg "FLARE_BINARY_SHA256=$TRELLISMX_FLARE_BINARY_SHA2
 [ "$(trellismx_resolve_concurrency 32)" = 32 ] || fail "trellismx_resolve_concurrency rejected 1214's 32-slot core cap"
 ! trellismx_resolve_concurrency 33 >/dev/null 2>&1 || fail "trellismx_resolve_concurrency accepted 33 slots (> 32)"
 # Pi's catalog entry for deepseek carries the 400K cap, text+image input and max thinking,
-# and every slot fits a full conversation inside the card's 8.55M KV tokens.
-jq -e --arg id "$SERVED" '
+# and every slot fits a full conversation inside the card's KV budget.
+KV_TOKENS=8475904
+context_cap="$(jq -er --arg id "$SERVED" '
   .providers["desktop-vllm"].models
   | map(select(.id == $id))
-  | length == 1 and .[0].contextWindow == 400000 and .[0].input == ["text", "image"]
-    and .[0].defaultThinkingLevel == "max" and .[0].compat.thinkingFormat == "deepseek"
-' "$PI_MODELS" >/dev/null || fail "pi/models.json does not carry $SERVED with its 400K cap, text+image input and max thinking"
-KV_TOKENS=8475904
-context_cap="$(jq -r --arg id "$SERVED" '.providers["desktop-vllm"].models[] | select(.id == $id) | .contextWindow' "$PI_MODELS")"
-[[ "$context_cap" =~ ^[1-9][0-9]*$ ]] || fail "pi/models.json lacks a positive numeric contextWindow for $SERVED (got '$context_cap')"
+  | select(
+      length == 1 and .[0].contextWindow == 400000 and .[0].input == ["text", "image"]
+      and .[0].defaultThinkingLevel == "max" and .[0].compat.thinkingFormat == "deepseek"
+    )
+  | .[0].contextWindow
+' "$PI_MODELS")" || fail "pi/models.json does not carry $SERVED with its 400K cap, text+image input and max thinking"
 ((TRELLISMX_DEFAULT_CONCURRENCY * context_cap <= KV_TOKENS)) || fail "$TRELLISMX_DEFAULT_CONCURRENCY slots at Pi's $context_cap tokens do not fit $KV_TOKENS KV tokens"
 card=" ${TRELLISMX_CARD_ARGS[*]} "
 for arg in '--mtp-draft-tokens 7 ' '--kv-cache-limit memory '; do
