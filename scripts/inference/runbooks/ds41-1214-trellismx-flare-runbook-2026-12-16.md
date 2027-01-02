@@ -207,3 +207,50 @@ Replaced the retired 2.35 bpw TrellisMX core v4 behind the same `deepseek` prima
   - **Smoke checks (C=1, temperature 0, reasoning `low`):** cold Python coding (300 tok) decoded at
     **`320.2 tok/s`** (`0.94 s`), warm Rust coding (512 tok) at **`435.7 tok/s`** (`1.18 s`);
     two-color (red/blue) 64×64 PNG vision check read both halves accurately.
+
+### 2027-01-02 core refresh: `gb202-tp1+tp2-202701020447` (`7101e159`)
+
+Re-pinned to `7101e1599a3fcf79fecd4937279029969d0b24b8` (`gb202-tp1+tp2-202701020447`), Local
+Inference Lab's kernel stability refresh (`flashinfer#1006` coherent scratch loads, `#1014`
+NaN-safe H24 MLA epilogue, `hyperflare-blackwell-recipes#959`; fixes intermittent `prepared model
+reported device error` bursts under concurrency):
+
+- **Package & layout.** Same model, quantisation (`2.54 bpw` BVT v4.1 `HYB-E4M3` SymKL QAD v2.2),
+  Flare `0.8.0` runtime (`73a95ac8`), and Local Inference Lab signing key (`937c0143…`). The
+  publisher unified the package into `weights/{shared,shard-00,shard-01,tp2}` plus three deployments
+  (`gb202-tp1-pool`, `gb202-tp2`, `gb202-tp2-pool`). We serve **`gb202-tp2`** (100 % VRAM-resident,
+  DCP=2 KV, vision `image_concurrency=4`, `MTP-7`). Closure: **139 files, 368.99 GiB**
+  (`396,201,550,740` bytes; drops TP1/pool metadata and card SVGs). The 8 Engram files (`188.83 GiB`)
+  are byte-identical to `75f397ea` and were hard-linked from `deployments/gb202-tp2-dcp2/` into
+  `weights/shard-0{0,1}/`.
+- **Verification (`download-ds41-1214-trellismx.sh --verify`):** all 139 files (`396,201,550,740`
+  bytes) match `package.manifest`: `PACKAGE OK`.
+- **Desktop cutover & boot (2027-01-02, 400W TDP, disk Engram, 32G row cache, 16G prefix cache,
+  16 of 32 slots):**
+  - **Boot + acceptance:** **`23.8 s`** Flare startup (`183.4 GiB` weights loaded in `20.6 s`,
+    `10,826` kernels prepared in `0.4 s`, `208` CUDA graphs uploaded in `0.8 s`); `34 s` switch
+    wall time to promoted `restart=unless-stopped`; healthy, authenticated, exact id, `:8011`
+    bridge verified.
+  - **KV & DCP=2:** **`8,635,136` pure-VRAM KV tokens** (`7.3 GiB` total = `3.63 GiB` / `33,731`
+    KV pages per GPU × `256` `flare_kv_page_tokens` = DCP=2 pooled KV, `1,022` shared snapshot
+    slots, `90.76 GiB/GPU` loaded; matches `75f397ea` at C=16; card quotes `8.48M` at C=32).
+  - **Coherence, vision & concurrency burst (temperature 0, reasoning `low`, `max_tokens=1536`):**
+    - Vision (64×64 red/blue PNG): accurate (`"The left half is red and the right half is blue."`,
+      `0.37 s`).
+    - C=1 coding: Python Tarjan SCC (`1,008 tok`) at **`369.8 tok/s`** (`2.73 s`), Rust ring buffer
+      (`1,536 tok`) at **`350.0 tok/s`** (`4.39 s`).
+    - Concurrent arithmetic + Python function sweep (`105` total requests admitted/completed across
+      a `256`-tok warmup sweep and the full `1,536`-tok sweep):
+      - `C=1`: `1/1` coherent, `345.7 tok/s`
+      - `C=2`: `2/2` coherent, `451.2 tok/s`
+      - `C=4`: `4/4` coherent, `703.0 tok/s`
+      - `C=6`: `6/6` coherent, `938.0 tok/s`
+      - `C=16`: `16/16` coherent, **`1,415.1 tok/s`**
+      - `C=20` (16 active + 4 queued): `20/20` coherent, **`1,385.5 tok/s`**
+    - **Errors:** `0` failed requests, `0` error finishes, `0` warnings/errors (`prepared model
+      reported device error` absent) in Flare logs.
+- **Follow-up (separate changes after soak):**
+  - Consider retiring `pi/extensions/device-recovery.ts` after a quiet day or two with zero device
+    errors.
+  - Reclaim space by removing the old `deployments/gb202-tp2-dcp2/` and stale `75f397ea` layout
+    files under `/models/ds41/trellismx-1214/package/` once rollback is no longer needed.
