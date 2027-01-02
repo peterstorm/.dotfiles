@@ -43,7 +43,6 @@ secrets/
     └── peterstorm/
         ├── gemini.yaml           # no module reads it
         ├── icloud.yaml           # read by roles/home-manager/vdirsyncer
-        ├── notes-drive.yaml      # read by roles/home-manager/notes-drive: drive_client_id, drive_client_secret, drive_refresh_token — pkshdk@gmail.com's Drive-scope grant on the OAuth client of project 808802399589 (the same client as reclaw's gmail_client_id/gmail_client_secret; published 2027-01-01 so the grant no longer expires after 7 days)
         ├── notes-mcp.yaml        # read by roles/home-manager/notes-mcp: owner_password (passphrase for /oauth/authorize browser consent), static_token (256-bit Bearer token for CLI/scripts), oauth_client_id / oauth_client_secret (pre-registered confidential OAuth client for manual/enterprise connectors)
         └── personal-github.yaml
 ```
