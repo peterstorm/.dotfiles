@@ -4,6 +4,7 @@
 // initialize, ping, tools/list, tools/call, resources/list,
 // resources/templates/list, and resources/read.
 
+import type { Scope } from './oauth.ts';
 import { err, ok, type Result, type Vault, type VaultError } from './vault.ts';
 
 export const SERVER_NAME = 'notes-mcp';
@@ -26,7 +27,7 @@ export type JsonRpcResponse =
   | Readonly<{ jsonrpc: '2.0'; id: JsonRpcId; error: { code: number; message: string; data?: unknown } }>;
 
 export type ToolDefinition = Readonly<{
-  name: string;
+  name: ToolName;
   description: string;
   inputSchema: Record<string, unknown>;
   annotations: Readonly<{
@@ -37,9 +38,10 @@ export type ToolDefinition = Readonly<{
   }>;
 }>;
 
-export const TOOLS: readonly ToolDefinition[] = [
+const TOOL_SPECS = [
   {
     name: 'vault_overview',
+    requiredScope: 'notes:read' as Scope,
     description:
       'Get an overview of the Obsidian vault: _index.md contents, top-level folders with note counts, and the most recently modified notes.',
     inputSchema: {
@@ -55,10 +57,11 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false as const },
   },
   {
     name: 'list_notes',
+    requiredScope: 'notes:read' as Scope,
     description: 'List markdown notes and subfolders inside the vault or a specific folder.',
     inputSchema: {
       type: 'object',
@@ -82,10 +85,11 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false as const },
   },
   {
     name: 'search_notes',
+    requiredScope: 'notes:read' as Scope,
     description:
       'Search notes by text/regex query and/or frontmatter/inline tag, optionally scoped to a folder. Returns matching paths, titles, tags, and line snippets.',
     inputSchema: {
@@ -118,10 +122,11 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false as const },
   },
   {
     name: 'read_note',
+    requiredScope: 'notes:read' as Scope,
     description: 'Read a markdown note from the vault, optionally restricted to a 1-indexed line range.',
     inputSchema: {
       type: 'object',
@@ -144,10 +149,11 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['path'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false as const },
   },
   {
     name: 'read_notes_batch',
+    requiredScope: 'notes:read' as Scope,
     description: 'Read up to 10 markdown notes in a single call to minimize round-trips.',
     inputSchema: {
       type: 'object',
@@ -163,10 +169,11 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['paths'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false as const },
   },
   {
     name: 'create_note',
+    requiredScope: 'notes:write' as Scope,
     description:
       'Create a new markdown note anywhere in the vault (parent folders are created automatically). Fails if the note exists unless overwrite=true.',
     inputSchema: {
@@ -189,10 +196,11 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['path', 'content'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false as const },
   },
   {
     name: 'update_note',
+    requiredScope: 'notes:write' as Scope,
     description:
       'Modify an existing markdown note using exactly one mode: targeted find+replace, append text to the end, or full content replacement.',
     inputSchema: {
@@ -227,10 +235,11 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['path'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false as const },
   },
   {
     name: 'move_note',
+    requiredScope: 'notes:write' as Scope,
     description: 'Move or rename a markdown note within the vault.',
     inputSchema: {
       type: 'object',
@@ -252,10 +261,11 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['from_path', 'to_path'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false as const },
   },
   {
     name: 'delete_note',
+    requiredScope: 'notes:write' as Scope,
     description: 'Permanently delete a markdown note from the vault.',
     inputSchema: {
       type: 'object',
@@ -268,11 +278,29 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['path'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false as const },
   },
-];
+] as const;
 
-const WRITE_TOOLS = new Set(['create_note', 'update_note', 'move_note', 'delete_note']);
+export type ToolName = (typeof TOOL_SPECS)[number]['name'];
+
+export const TOOLS: readonly ToolDefinition[] = TOOL_SPECS.map(({ requiredScope: _s, ...def }) => def);
+
+const TOOL_BY_NAME = new Map<string, (typeof TOOL_SPECS)[number]>(TOOL_SPECS.map((t) => [t.name, t]));
+
+const MCP_METHODS = [
+  'initialize',
+  'ping',
+  'tools/list',
+  'tools/call',
+  'resources/list',
+  'resources/templates/list',
+  'resources/read',
+] as const;
+
+type McpMethod = (typeof MCP_METHODS)[number];
+
+const MCP_METHOD_MAP = new Map<string, McpMethod>(MCP_METHODS.map((m) => [m, m]));
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -283,18 +311,20 @@ const isStringArray = (value: unknown): value is readonly string[] =>
 const reqString = (v: unknown, name: string): Result<string, string> =>
   typeof v === 'string' ? ok(v) : err(`${name} must be a string`);
 
-const optString = (v: unknown, name: string): Result<string | undefined, string> =>
-  v === undefined ? ok(undefined) : reqString(v, name);
+const optString = (v: unknown, name: string): Result<string | undefined, string> => {
+  if (v === undefined) return ok(undefined);
+  return reqString(v, name);
+};
 
-const optBool = (v: unknown, name: string): Result<boolean | undefined, string> =>
-  v === undefined ? ok(undefined) : typeof v === 'boolean' ? ok(v) : err(`${name} must be a boolean`);
+const optBool = (v: unknown, name: string): Result<boolean | undefined, string> => {
+  if (v === undefined) return ok(undefined);
+  return typeof v === 'boolean' ? ok(v) : err(`${name} must be a boolean`);
+};
 
-const optInt = (v: unknown, name: string): Result<number | undefined, string> =>
-  v === undefined
-    ? ok(undefined)
-    : typeof v === 'number' && Number.isFinite(v)
-      ? ok(Math.floor(v))
-      : err(`${name} must be a number`);
+const optInt = (v: unknown, name: string): Result<number | undefined, string> => {
+  if (v === undefined) return ok(undefined);
+  return typeof v === 'number' && Number.isFinite(v) ? ok(Math.floor(v)) : err(`${name} must be a number`);
+};
 
 type ToolCallResult =
   | Readonly<{ content: readonly Readonly<{ type: 'text'; text: string }>[] }>
@@ -312,77 +342,44 @@ const errTool = (message: string): ToolCallResult => ({
 const fromVault = <T>(res: Result<T, VaultError>): ToolCallResult =>
   res.ok ? okTool(res.value) : errTool(`${res.error.code}: ${res.error.message}`);
 
+const assertNever = (value: never): never => {
+  throw new Error(`unreachable: ${JSON.stringify(value)}`);
+};
+
 export type DispatchContext = Readonly<{
   vault: Vault;
-  scopes: readonly string[];
+  scopes: readonly Scope[];
 }>;
 
 export type DispatchOutcome =
   | Readonly<{ kind: 'notification' }>
   | Readonly<{ kind: 'response'; body: JsonRpcResponse; initialized?: boolean }>;
 
-const assertNever = (value: never): never => {
-  throw new Error(`unreachable: ${JSON.stringify(value)}`);
-};
+const rpcOk = (id: JsonRpcId, result: unknown, initialized?: boolean): DispatchOutcome => ({
+  kind: 'response',
+  ...(initialized ? { initialized: true } : {}),
+  body: { jsonrpc: '2.0', id, result },
+});
 
-type ToolName =
-  | 'vault_overview'
-  | 'list_notes'
-  | 'search_notes'
-  | 'read_note'
-  | 'read_notes_batch'
-  | 'create_note'
-  | 'update_note'
-  | 'move_note'
-  | 'delete_note';
+const rpcErr = (id: JsonRpcId, code: number, message: string): DispatchOutcome => ({
+  kind: 'response',
+  body: { jsonrpc: '2.0', id, error: { code, message } },
+});
 
-const TOOL_NAME_SET = new Set<string>([
-  'vault_overview',
-  'list_notes',
-  'search_notes',
-  'read_note',
-  'read_notes_batch',
-  'create_note',
-  'update_note',
-  'move_note',
-  'delete_note',
-]);
-
-const parseToolName = (raw: string): ToolName | null =>
-  TOOL_NAME_SET.has(raw) ? (raw as ToolName) : null;
-
-type McpMethod =
-  | 'initialize'
-  | 'ping'
-  | 'tools/list'
-  | 'tools/call'
-  | 'resources/list'
-  | 'resources/templates/list'
-  | 'resources/read';
-
-const MCP_METHOD_SET = new Set<string>([
-  'initialize',
-  'ping',
-  'tools/list',
-  'tools/call',
-  'resources/list',
-  'resources/templates/list',
-  'resources/read',
-]);
-
-const parseMcpMethod = (raw: string): McpMethod | null =>
-  MCP_METHOD_SET.has(raw) ? (raw as McpMethod) : null;
+const encodeVaultUri = (relPath: string): string =>
+  `vault://${relPath.split('/').map(encodeURIComponent).join('/')}`;
 
 const executeTool = (
   vault: Vault,
-  scopes: readonly string[],
-  name: ToolName,
+  scopes: readonly Scope[],
+  spec: (typeof TOOL_SPECS)[number],
   args: Record<string, unknown>,
 ): ToolCallResult => {
-  if (WRITE_TOOLS.has(name) && !scopes.includes('notes:write')) {
-    return errTool(`Insufficient scope: ${name} requires notes:write`);
+  if (!scopes.includes(spec.requiredScope)) {
+    return errTool(`Insufficient scope: ${spec.name} requires ${spec.requiredScope}`);
   }
 
+  const name = spec.name;
   switch (name) {
     case 'vault_overview': {
       const recentLimit = optInt(args.recent_limit, 'recent_limit');
@@ -488,18 +485,12 @@ const executeTool = (
 
 export const dispatchMcp = (raw: unknown, ctx: DispatchContext): DispatchOutcome => {
   if (!isRecord(raw)) {
-    return {
-      kind: 'response',
-      body: { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } },
-    };
+    return rpcErr(null, -32600, 'Invalid Request');
   }
 
   const id: JsonRpcId = typeof raw.id === 'string' || typeof raw.id === 'number' ? raw.id : null;
   if (raw.jsonrpc !== '2.0' || typeof raw.method !== 'string') {
-    return {
-      kind: 'response',
-      body: { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request' } },
-    };
+    return rpcErr(id, -32600, 'Invalid JSON-RPC 2.0 request');
   }
 
   const hasId = Object.hasOwn(raw, 'id') && raw.id !== undefined;
@@ -509,12 +500,9 @@ export const dispatchMcp = (raw: unknown, ctx: DispatchContext): DispatchOutcome
     return { kind: 'notification' };
   }
 
-  const method = parseMcpMethod(raw.method);
-  if (method === null) {
-    return {
-      kind: 'response',
-      body: { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${raw.method}` } },
-    };
+  const method = MCP_METHOD_MAP.get(raw.method);
+  if (method === undefined) {
+    return rpcErr(id, -32601, `Method not found: ${raw.method}`);
   }
 
   switch (method) {
@@ -523,60 +511,55 @@ export const dispatchMcp = (raw: unknown, ctx: DispatchContext): DispatchOutcome
       const protocolVersion = (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requestedVersion)
         ? requestedVersion
         : DEFAULT_PROTOCOL_VERSION;
-      return {
-        kind: 'response',
-        initialized: true,
-        body: {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            protocolVersion,
-            capabilities: {
-              tools: { listChanged: false },
-              resources: { subscribe: false, listChanged: false },
-            },
-            serverInfo: {
-              name: SERVER_NAME,
-              version: SERVER_VERSION,
-            },
-            instructions: SERVER_INSTRUCTIONS,
+      return rpcOk(
+        id,
+        {
+          protocolVersion,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
           },
+          serverInfo: {
+            name: SERVER_NAME,
+            version: SERVER_VERSION,
+          },
+          instructions: SERVER_INSTRUCTIONS,
         },
-      };
+        true,
+      );
     }
 
     case 'ping':
-      return { kind: 'response', body: { jsonrpc: '2.0', id, result: {} } };
+      return rpcOk(id, {});
 
     case 'tools/list':
-      return { kind: 'response', body: { jsonrpc: '2.0', id, result: { tools: TOOLS } } };
+      return rpcOk(id, { tools: TOOLS });
 
     case 'tools/call': {
       const rawToolName = typeof params.name === 'string' ? params.name : '';
-      const toolName = parseToolName(rawToolName);
-      if (toolName === null) {
-        return {
-          kind: 'response',
-          body: { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${rawToolName}` } },
-        };
+      const spec = TOOL_BY_NAME.get(rawToolName);
+      if (spec === undefined) {
+        return rpcErr(id, -32602, `Unknown tool: ${rawToolName}`);
       }
-      const toolArgs: Record<string, unknown> = isRecord(params.arguments) ? params.arguments : {};
-      const result = executeTool(ctx.vault, ctx.scopes, toolName, toolArgs);
-      return { kind: 'response', body: { jsonrpc: '2.0', id, result } };
+      if (params.arguments !== undefined && !isRecord(params.arguments)) {
+        return rpcErr(id, -32602, 'Tool arguments must be a JSON object');
+      }
+      const toolArgs: Record<string, unknown> = params.arguments ?? {};
+      return rpcOk(id, executeTool(ctx.vault, ctx.scopes, spec, toolArgs));
     }
 
     case 'resources/list': {
+      if (!ctx.scopes.includes('notes:read')) {
+        return rpcErr(id, -32001, 'Insufficient scope: resources/list requires notes:read');
+      }
       const ovRes = ctx.vault.overview(10);
       if (!ovRes.ok) {
-        return {
-          kind: 'response',
-          body: { jsonrpc: '2.0', id, error: { code: -32603, message: ovRes.error.message } },
-        };
+        return rpcErr(id, -32603, ovRes.error.message);
       }
       const resources: Record<string, unknown>[] = [];
       if (ovRes.value.indexContent !== null) {
         resources.push({
-          uri: 'vault://_index.md',
+          uri: encodeVaultUri('_index.md'),
           name: 'Vault Index',
           description: 'Top-level index of the Obsidian vault',
           mimeType: 'text/markdown',
@@ -585,68 +568,48 @@ export const dispatchMcp = (raw: unknown, ctx: DispatchContext): DispatchOutcome
       for (const note of ovRes.value.recentNotes) {
         if (note.path === '_index.md') continue;
         resources.push({
-          uri: `vault://${note.path}`,
+          uri: encodeVaultUri(note.path),
           name: note.title ?? note.path,
           description: `Modified ${note.modifiedAt}`,
           mimeType: 'text/markdown',
         });
       }
-      return { kind: 'response', body: { jsonrpc: '2.0', id, result: { resources } } };
+      return rpcOk(id, { resources });
     }
 
     case 'resources/templates/list':
-      return {
-        kind: 'response',
-        body: {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            resourceTemplates: [
-              {
-                uriTemplate: 'vault://{path}',
-                name: 'Obsidian Vault Note',
-                description: 'Read any markdown note by its vault-relative path',
-                mimeType: 'text/markdown',
-              },
-            ],
+      return rpcOk(id, {
+        resourceTemplates: [
+          {
+            uriTemplate: 'vault://{path}',
+            name: 'Obsidian Vault Note',
+            description: 'Read any markdown note by its vault-relative path',
+            mimeType: 'text/markdown',
           },
-        },
-      };
+        ],
+      });
 
     case 'resources/read': {
+      if (!ctx.scopes.includes('notes:read')) {
+        return rpcErr(id, -32001, 'Insufficient scope: resources/read requires notes:read');
+      }
       const uri = typeof params.uri === 'string' ? params.uri : '';
       if (!uri.startsWith('vault://')) {
-        return {
-          kind: 'response',
-          body: { jsonrpc: '2.0', id, error: { code: -32602, message: 'URI must start with vault://' } },
-        };
+        return rpcErr(id, -32602, 'URI must start with vault://');
       }
       let relPath: string;
       try {
         relPath = decodeURIComponent(uri.slice('vault://'.length));
       } catch {
-        return {
-          kind: 'response',
-          body: { jsonrpc: '2.0', id, error: { code: -32602, message: 'Malformed percent-encoding in URI' } },
-        };
+        return rpcErr(id, -32602, 'Malformed percent-encoding in URI');
       }
       const noteRes = ctx.vault.readNote({ path: relPath });
       if (!noteRes.ok) {
-        return {
-          kind: 'response',
-          body: { jsonrpc: '2.0', id, error: { code: -32602, message: noteRes.error.message } },
-        };
+        return rpcErr(id, -32602, noteRes.error.message);
       }
-      return {
-        kind: 'response',
-        body: {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            contents: [{ uri, mimeType: 'text/markdown', text: noteRes.value.content }],
-          },
-        },
-      };
+      return rpcOk(id, {
+        contents: [{ uri, mimeType: 'text/markdown', text: noteRes.value.content }],
+      });
     }
 
     default:

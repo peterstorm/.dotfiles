@@ -1,22 +1,22 @@
 // ─── Obsidian vault core: path safety, search, and atomic file operations ─────
 //
 // Operates strictly inside a single resolved vault directory (~/dev/notes/remotevault).
-// Hidden entries (.obsidian, .git, .claude, .memory, etc.) and symlink escapes are
-// unconditionally rejected so an LLM can read and write notes anywhere in the vault
-// without ever touching sync metadata, git internals, or files outside the vault.
+// Hidden entries (.obsidian, .git, .claude, .memory, etc.) and symlink escapes
+// (including dangling symlinks) are unconditionally rejected so an LLM can read
+// and write notes anywhere in the vault without touching sync metadata or files
+// outside the vault.
 
 import { randomBytes } from 'node:crypto';
 import {
-  existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeFileSync,
+  type Stats,
 } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 
@@ -68,7 +68,7 @@ export const normalizeVaultPath = (raw: string, opts: PathOptions = {}): Result<
   while (trimmed.endsWith('/')) trimmed = trimmed.slice(0, -1);
 
   if (trimmed === '') {
-    if (opts.allowEmpty) return ok('');
+    if (opts.allowEmpty && !opts.requireMarkdown) return ok('');
     return vaultErr('INVALID_PATH', 'Path must not be empty');
   }
 
@@ -93,9 +93,6 @@ export const normalizeVaultPath = (raw: string, opts: PathOptions = {}): Result<
   return ok(normalized);
 };
 
-/**
- * Parse YAML frontmatter title, date, and tags from a markdown note (pure, no YAML library).
- */
 export type NoteFrontmatter = Readonly<{
   title: string | null;
   tags: readonly string[];
@@ -115,6 +112,10 @@ const extractHeadingTitle = (content: string): string | null => {
   return m?.[1]?.trim() ?? null;
 };
 
+/**
+ * Parse YAML frontmatter title, date, and tags from a markdown note (pure, no YAML library).
+ * Falls back to the first `#` heading when `title` is absent from frontmatter.
+ */
 export const parseFrontmatter = (content: string): NoteFrontmatter => {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!match) return { title: extractHeadingTitle(content), tags: [], date: null };
@@ -225,7 +226,7 @@ export type Vault = Readonly<{
     tag?: string;
     regex?: boolean;
     limit?: number;
-  }) => Result<Readonly<{ hits: readonly SearchHit[]; truncated: boolean }>, VaultError>;
+  }) => Result<Readonly<{ hits: readonly SearchHit[]; truncated: boolean; skippedOversized: number }>, VaultError>;
   readNote: (params: { path: string; startLine?: number; endLine?: number }) => Result<ReadNoteResult, VaultError>;
   readNotesBatch: (params: { paths: readonly string[] }) => Result<readonly BatchNoteItem[], VaultError>;
   createNote: (params: { path: string; content: string; overwrite?: boolean }) => Result<
@@ -247,6 +248,18 @@ export type Vault = Readonly<{
   deleteNote: (params: { path: string }) => Result<Readonly<{ path: string; deleted: true }>, VaultError>;
 }>;
 
+type ResolvedPath = Readonly<{ rel: string; abs: string }>;
+
+const lstatOrNull = (path: string): Stats | null => lstatSync(path, { throwIfNoEntry: false }) ?? null;
+
+const fsErrorCode = (errValue: unknown): string | null => {
+  if (typeof errValue === 'object' && errValue !== null && 'code' in errValue) {
+    const c = (errValue as { code?: unknown }).code;
+    return typeof c === 'string' ? c : null;
+  }
+  return null;
+};
+
 /**
  * Create a vault accessor pinned strictly to [vaultDir].
  * Every filesystem operation verifies symlink-free containment under realpath(vaultDir).
@@ -254,17 +267,16 @@ export type Vault = Readonly<{
 export const createVault = (vaultDir: string): Vault => {
   const rootReal = realpathSync(vaultDir);
 
+  /** Resolve a validated relative path and reject any symlink (including dangling symlinks) along any segment. */
   const resolveContained = (relPath: string): Result<string, VaultError> => {
     if (relPath === '') return ok(rootReal);
     const segments = relPath.split('/');
     let cursor = rootReal;
     for (const seg of segments) {
       cursor = join(cursor, seg);
-      if (existsSync(cursor)) {
-        const st = lstatSync(cursor);
-        if (st.isSymbolicLink()) {
-          return vaultErr('INVALID_PATH', `Symbolic links are not permitted in vault path: ${relPath}`);
-        }
+      const st = lstatOrNull(cursor);
+      if (st !== null && st.isSymbolicLink()) {
+        return vaultErr('INVALID_PATH', `Symbolic links are not permitted in vault path: ${relPath}`);
       }
     }
     if (cursor !== rootReal && !cursor.startsWith(`${rootReal}${sep}`)) {
@@ -273,16 +285,30 @@ export const createVault = (vaultDir: string): Vault => {
     return ok(cursor);
   };
 
-  const ensureParentDir = (relPath: string): Result<string, VaultError> => {
-    const absRes = resolveContained(relPath);
+  const resolveNotePath = (rawPath: string): Result<ResolvedPath, VaultError> => {
+    const relRes = normalizeVaultPath(rawPath, { requireMarkdown: true });
+    if (!relRes.ok) return relRes;
+    const absRes = resolveContained(relRes.value);
     if (!absRes.ok) return absRes;
-    const parentAbs = dirname(absRes.value);
-    mkdirSync(parentAbs, { recursive: true });
+    return ok({ rel: relRes.value, abs: absRes.value });
+  };
+
+  const ensureParentDir = (target: ResolvedPath): Result<string, VaultError> => {
+    const parentAbs = dirname(target.abs);
+    try {
+      mkdirSync(parentAbs, { recursive: true });
+    } catch (mkdirErr) {
+      const code = fsErrorCode(mkdirErr);
+      if (code === 'EEXIST' || code === 'ENOTDIR') {
+        return vaultErr('INVALID_PATH', `Cannot create parent folder for ${target.rel}: ancestor is not a directory`);
+      }
+      throw mkdirErr;
+    }
     const parentReal = realpathSync(parentAbs);
     if (parentReal !== rootReal && !parentReal.startsWith(`${rootReal}${sep}`)) {
-      return vaultErr('INVALID_PATH', `Parent directory escapes vault root: ${relPath}`);
+      return vaultErr('INVALID_PATH', `Parent directory escapes vault root: ${target.rel}`);
     }
-    return absRes;
+    return ok(target.abs);
   };
 
   const atomicWrite = (absPath: string, content: string): Result<number, VaultError> => {
@@ -299,7 +325,7 @@ export const createVault = (vaultDir: string): Vault => {
       return ok(bytes);
     } catch (writeErr) {
       try {
-        if (existsSync(tmpPath)) unlinkSync(tmpPath);
+        if (lstatOrNull(tmpPath) !== null) unlinkSync(tmpPath);
       } catch {
         // unread-failure: best-effort cleanup of temp file before rethrowing original write error
       }
@@ -307,50 +333,66 @@ export const createVault = (vaultDir: string): Vault => {
     }
   };
 
-  const walkMarkdown = (baseRel: string): Result<NoteSummary[], VaultError> => {
+  const scanFolder = (
+    baseRel: string,
+    recursive: boolean,
+  ): Result<Readonly<{ subFolders: readonly string[]; notes: readonly NoteSummary[] }>, VaultError> => {
     const startRes = resolveContained(baseRel);
     if (!startRes.ok) return startRes;
     const startAbs = startRes.value;
-    if (!existsSync(startAbs)) {
+    const startStat = lstatOrNull(startAbs);
+    if (startStat === null) {
       return vaultErr('NOT_FOUND', `Folder not found: ${baseRel || '/'}`);
     }
-    if (!lstatSync(startAbs).isDirectory()) {
+    if (!startStat.isDirectory()) {
       return vaultErr('INVALID_PATH', `Not a directory: ${baseRel}`);
     }
 
-    const out: NoteSummary[] = [];
-    const visit = (absDir: string, relPrefix: string): void => {
-      const entries = readdirSync(absDir, { withFileTypes: true });
+    const subFolders: string[] = [];
+    const notes: NoteSummary[] = [];
+
+    const visit = (absDir: string, relPrefix: string, isRoot: boolean): void => {
+      let entries;
+      try {
+        entries = readdirSync(absDir, { withFileTypes: true });
+      } catch (readErr) {
+        if (fsErrorCode(readErr) === 'ENOENT') return;
+        throw readErr;
+      }
       for (const entry of entries) {
         if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
         const rel = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`;
         const abs = join(absDir, entry.name);
         if (entry.isDirectory()) {
-          visit(abs, rel);
+          if (isRoot) subFolders.push(rel);
+          if (recursive) visit(abs, rel, false);
         } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
-          const st = statSync(abs);
-          out.push({
-            path: rel,
-            sizeBytes: st.size,
-            modifiedAt: st.mtime.toISOString(),
-          });
+          const st = lstatOrNull(abs);
+          if (st !== null && st.isFile()) {
+            notes.push({
+              path: rel,
+              sizeBytes: st.size,
+              modifiedAt: st.mtime.toISOString(),
+            });
+          }
         }
       }
     };
 
-    visit(startAbs, baseRel);
-    out.sort((a, b) => a.path.localeCompare(b.path));
-    return ok(out);
+    visit(startAbs, baseRel, true);
+    subFolders.sort((a, b) => a.localeCompare(b));
+    notes.sort((a, b) => a.path.localeCompare(b.path));
+    return ok({ subFolders, notes });
   };
 
   const safeReadText = (
     absPath: string,
     relPath: string,
   ): Result<Readonly<{ content: string; sizeBytes: number; modifiedAt: string }>, VaultError> => {
-    if (!existsSync(absPath)) {
+    const st = lstatOrNull(absPath);
+    if (st === null) {
       return vaultErr('NOT_FOUND', `Note not found: ${relPath}`);
     }
-    const st = lstatSync(absPath);
     if (st.isSymbolicLink() || !st.isFile()) {
       return vaultErr('INVALID_PATH', `Not a regular file: ${relPath}`);
     }
@@ -360,18 +402,25 @@ export const createVault = (vaultDir: string): Vault => {
         `Note ${relPath} is ${st.size} bytes, exceeding ${MAX_NOTE_BYTES} bytes limit`,
       );
     }
-    return ok({
-      content: readFileSync(absPath, 'utf8'),
-      sizeBytes: st.size,
-      modifiedAt: st.mtime.toISOString(),
-    });
+    try {
+      return ok({
+        content: readFileSync(absPath, 'utf8'),
+        sizeBytes: st.size,
+        modifiedAt: st.mtime.toISOString(),
+      });
+    } catch (readErr) {
+      if (fsErrorCode(readErr) === 'ENOENT') {
+        return vaultErr('NOT_FOUND', `Note not found: ${relPath}`);
+      }
+      throw readErr;
+    }
   };
 
   const overview: Vault['overview'] = (recentLimit = 15) => {
     const cappedRecent = Math.max(1, Math.min(50, Math.floor(recentLimit)));
-    const allRes = walkMarkdown('');
-    if (!allRes.ok) return allRes;
-    const all = allRes.value;
+    const scanned = scanFolder('', true);
+    if (!scanned.ok) return scanned;
+    const all = scanned.value.notes;
     const folderCounts = new Map<string, number>();
 
     for (const note of all) {
@@ -399,7 +448,8 @@ export const createVault = (vaultDir: string): Vault => {
 
     let indexContent: string | null = null;
     const indexAbs = join(rootReal, '_index.md');
-    if (existsSync(indexAbs) && !lstatSync(indexAbs).isSymbolicLink()) {
+    const indexStat = lstatOrNull(indexAbs);
+    if (indexStat !== null && !indexStat.isSymbolicLink()) {
       const indexRes = safeReadText(indexAbs, '_index.md');
       // unread-failure: _index.md is optional; oversized or unreadable index is omitted from overview
       if (indexRes.ok) indexContent = indexRes.value.content;
@@ -416,53 +466,14 @@ export const createVault = (vaultDir: string): Vault => {
   const listNotes: Vault['listNotes'] = ({ folder = '', recursive = true, limit = 200 }) => {
     const relRes = normalizeVaultPath(folder, { allowEmpty: true });
     if (!relRes.ok) return relRes;
-    const relFolder = relRes.value;
-
-    const absRes = resolveContained(relFolder);
-    if (!absRes.ok) return absRes;
-    const absFolder = absRes.value;
-    if (!existsSync(absFolder)) {
-      return vaultErr('NOT_FOUND', `Folder not found: ${relFolder || '/'}`);
-    }
-    if (!lstatSync(absFolder).isDirectory()) {
-      return vaultErr('INVALID_PATH', `Not a directory: ${relFolder}`);
-    }
+    const scanned = scanFolder(relRes.value, recursive);
+    if (!scanned.ok) return scanned;
 
     const cappedLimit = Math.max(1, Math.min(MAX_LIST_LIMIT, Math.floor(limit)));
-    const subFolders: string[] = [];
-    for (const entry of readdirSync(absFolder, { withFileTypes: true })) {
-      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) {
-        subFolders.push(relFolder === '' ? entry.name : `${relFolder}/${entry.name}`);
-      }
-    }
-    subFolders.sort((a, b) => a.localeCompare(b));
-
-    let notes: NoteSummary[];
-    if (recursive) {
-      const walked = walkMarkdown(relFolder);
-      if (!walked.ok) return walked;
-      notes = walked.value;
-    } else {
-      notes = [];
-      for (const entry of readdirSync(absFolder, { withFileTypes: true })) {
-        if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
-        if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
-          const abs = join(absFolder, entry.name);
-          const st = statSync(abs);
-          notes.push({
-            path: relFolder === '' ? entry.name : `${relFolder}/${entry.name}`,
-            sizeBytes: st.size,
-            modifiedAt: st.mtime.toISOString(),
-          });
-        }
-      }
-      notes.sort((a, b) => a.path.localeCompare(b.path));
-    }
-
+    const { subFolders, notes } = scanned.value;
     const truncated = notes.length > cappedLimit;
     return ok({
-      folder: relFolder,
+      folder: relRes.value,
       folders: subFolders,
       notes: truncated ? notes.slice(0, cappedLimit) : notes,
       truncated,
@@ -497,18 +508,24 @@ export const createVault = (vaultDir: string): Vault => {
 
     const relRes = normalizeVaultPath(folder, { allowEmpty: true });
     if (!relRes.ok) return relRes;
-    const walked = walkMarkdown(relRes.value);
-    if (!walked.ok) return walked;
+    const scanned = scanFolder(relRes.value, true);
+    if (!scanned.ok) return scanned;
 
     const cappedLimit = Math.max(1, Math.min(MAX_SEARCH_LIMIT, Math.floor(limit)));
     const hits: SearchHit[] = [];
     let truncated = false;
+    let skippedOversized = 0;
 
-    for (const note of walked.value) {
-      if (note.sizeBytes > MAX_NOTE_BYTES) continue;
+    for (const note of scanned.value.notes) {
+      if (note.sizeBytes > MAX_NOTE_BYTES) {
+        skippedOversized += 1;
+        continue;
+      }
       const readRes = safeReadText(join(rootReal, note.path), note.path);
-      // unread-failure: skip notes deleted or resized concurrently during search walk
-      if (!readRes.ok) continue;
+      if (!readRes.ok) {
+        if (readRes.error.code === 'TOO_LARGE') skippedOversized += 1;
+        continue;
+      }
       const content = readRes.value.content;
       const fm = parseFrontmatter(content);
 
@@ -551,15 +568,13 @@ export const createVault = (vaultDir: string): Vault => {
       }
     }
 
-    return ok({ hits, truncated });
+    return ok({ hits, truncated, skippedOversized });
   };
 
   const readNote: Vault['readNote'] = ({ path, startLine, endLine }) => {
-    const relRes = normalizeVaultPath(path, { requireMarkdown: true });
-    if (!relRes.ok) return relRes;
-    const absRes = resolveContained(relRes.value);
-    if (!absRes.ok) return absRes;
-    const readRes = safeReadText(absRes.value, relRes.value);
+    const target = resolveNotePath(path);
+    if (!target.ok) return target;
+    const readRes = safeReadText(target.value.abs, target.value.rel);
     if (!readRes.ok) return readRes;
 
     const { content, sizeBytes, modifiedAt } = readRes.value;
@@ -571,7 +586,7 @@ export const createVault = (vaultDir: string): Vault => {
       return vaultErr('INVALID_ARGUMENT', `start_line (${s}) exceeds end_line (${e})`);
     }
     return ok({
-      path: relRes.value,
+      path: target.value.rel,
       sizeBytes,
       modifiedAt,
       totalLines,
@@ -590,51 +605,48 @@ export const createVault = (vaultDir: string): Vault => {
     }
     let totalBytes = 0;
     const items: BatchNoteItem[] = paths.map((rawPath) => {
-      const relRes = normalizeVaultPath(rawPath, { requireMarkdown: true });
-      if (!relRes.ok) return { path: rawPath, ok: false as const, error: relRes.error.message };
-      const absRes = resolveContained(relRes.value);
-      if (!absRes.ok) return { path: relRes.value, ok: false as const, error: absRes.error.message };
-      const readRes = safeReadText(absRes.value, relRes.value);
-      if (!readRes.ok) return { path: relRes.value, ok: false as const, error: readRes.error.message };
+      const target = resolveNotePath(rawPath);
+      if (!target.ok) return { path: rawPath, ok: false as const, error: target.error.message };
+      const readRes = safeReadText(target.value.abs, target.value.rel);
+      if (!readRes.ok) return { path: target.value.rel, ok: false as const, error: readRes.error.message };
       const { content, sizeBytes, modifiedAt } = readRes.value;
       if (totalBytes + sizeBytes > MAX_BATCH_BYTES) {
         return {
-          path: relRes.value,
+          path: target.value.rel,
           ok: false as const,
           error: `Skipped: batch response budget (${MAX_BATCH_BYTES} bytes) exceeded`,
         };
       }
       totalBytes += sizeBytes;
-      return { path: relRes.value, ok: true as const, content, sizeBytes, modifiedAt };
+      return { path: target.value.rel, ok: true as const, content, sizeBytes, modifiedAt };
     });
     return ok(items);
   };
 
   const createNote: Vault['createNote'] = ({ path, content, overwrite = false }) => {
-    const relRes = normalizeVaultPath(path, { requireMarkdown: true });
-    if (!relRes.ok) return relRes;
-    const absRes = resolveContained(relRes.value);
-    if (!absRes.ok) return absRes;
-    const existed = existsSync(absRes.value);
-    if (existed && !overwrite) {
-      return vaultErr('ALREADY_EXISTS', `Note already exists: ${relRes.value} (pass overwrite=true or use update_note)`);
+    const target = resolveNotePath(path);
+    if (!target.ok) return target;
+    const existingStat = lstatOrNull(target.value.abs);
+    if (existingStat !== null && !overwrite) {
+      return vaultErr(
+        'ALREADY_EXISTS',
+        `Note already exists: ${target.value.rel} (pass overwrite=true or use update_note)`,
+      );
     }
-    if (existed && !lstatSync(absRes.value).isFile()) {
-      return vaultErr('INVALID_PATH', `Target is not a regular file: ${relRes.value}`);
+    if (existingStat !== null && !existingStat.isFile()) {
+      return vaultErr('INVALID_PATH', `Target is not a regular file: ${target.value.rel}`);
     }
-    const targetRes = ensureParentDir(relRes.value);
-    if (!targetRes.ok) return targetRes;
-    const written = atomicWrite(targetRes.value, content);
+    const dirRes = ensureParentDir(target.value);
+    if (!dirRes.ok) return dirRes;
+    const written = atomicWrite(dirRes.value, content);
     if (!written.ok) return written;
-    return ok({ path: relRes.value, created: !existed, sizeBytes: written.value });
+    return ok({ path: target.value.rel, created: existingStat === null, sizeBytes: written.value });
   };
 
   const updateNote: Vault['updateNote'] = ({ path, content, find, replace, replaceAll = false, append }) => {
-    const relRes = normalizeVaultPath(path, { requireMarkdown: true });
-    if (!relRes.ok) return relRes;
-    const absRes = resolveContained(relRes.value);
-    if (!absRes.ok) return absRes;
-    const existingRes = safeReadText(absRes.value, relRes.value);
+    const target = resolveNotePath(path);
+    if (!target.ok) return target;
+    const existingRes = safeReadText(target.value.abs, target.value.rel);
     if (!existingRes.ok) return existingRes;
 
     const modes = [
@@ -665,61 +677,72 @@ export const createVault = (vaultDir: string): Vault => {
       const parts = existingRes.value.content.split(find);
       const count = parts.length - 1;
       if (count === 0) {
-        return vaultErr('INVALID_ARGUMENT', `Target text not found in ${relRes.value}`);
+        return vaultErr('INVALID_ARGUMENT', `Target text not found in ${target.value.rel}`);
       }
       if (count > 1 && !replaceAll) {
         return vaultErr(
           'INVALID_ARGUMENT',
-          `Target text matched ${count} times in ${relRes.value}; provide more surrounding context or set replace_all=true`,
+          `Target text matched ${count} times in ${target.value.rel}; provide more surrounding context or set replace_all=true`,
         );
       }
-      nextContent = replaceAll ? parts.join(replace) : existingRes.value.content.replace(find, replace);
-      replacements = replaceAll ? count : 1;
+      // Literal replacement for both single-match (count === 1) and replaceAll: avoids String.prototype.replace '$' expansion.
+      nextContent = parts.join(replace);
+      replacements = count;
     }
 
-    const written = atomicWrite(absRes.value, nextContent);
+    const written = atomicWrite(target.value.abs, nextContent);
     if (!written.ok) return written;
     return ok(
       replacements !== undefined
-        ? { path: relRes.value, sizeBytes: written.value, replacements }
-        : { path: relRes.value, sizeBytes: written.value },
+        ? { path: target.value.rel, sizeBytes: written.value, replacements }
+        : { path: target.value.rel, sizeBytes: written.value },
     );
   };
 
   const moveNote: Vault['moveNote'] = ({ fromPath, toPath, overwrite = false }) => {
-    const fromRes = normalizeVaultPath(fromPath, { requireMarkdown: true });
-    if (!fromRes.ok) return fromRes;
-    const toRes = normalizeVaultPath(toPath, { requireMarkdown: true });
-    if (!toRes.ok) return toRes;
-    if (fromRes.value === toRes.value) {
+    const fromTarget = resolveNotePath(fromPath);
+    if (!fromTarget.ok) return fromTarget;
+    const toTarget = resolveNotePath(toPath);
+    if (!toTarget.ok) return toTarget;
+    if (fromTarget.value.rel === toTarget.value.rel) {
       return vaultErr('INVALID_ARGUMENT', 'from_path and to_path are identical');
     }
-    const fromAbs = resolveContained(fromRes.value);
-    if (!fromAbs.ok) return fromAbs;
-    const toAbs = resolveContained(toRes.value);
-    if (!toAbs.ok) return toAbs;
-    if (!existsSync(fromAbs.value) || !lstatSync(fromAbs.value).isFile()) {
-      return vaultErr('NOT_FOUND', `Source note not found: ${fromRes.value}`);
+    const fromStat = lstatOrNull(fromTarget.value.abs);
+    if (fromStat === null || !fromStat.isFile()) {
+      return vaultErr('NOT_FOUND', `Source note not found: ${fromTarget.value.rel}`);
     }
-    if (existsSync(toAbs.value) && !overwrite) {
-      return vaultErr('ALREADY_EXISTS', `Destination already exists: ${toRes.value} (pass overwrite=true to replace)`);
+    const toStat = lstatOrNull(toTarget.value.abs);
+    if (toStat !== null && !overwrite) {
+      return vaultErr(
+        'ALREADY_EXISTS',
+        `Destination already exists: ${toTarget.value.rel} (pass overwrite=true to replace)`,
+      );
     }
-    const destRes = ensureParentDir(toRes.value);
+    if (toStat !== null && !toStat.isFile()) {
+      return vaultErr('INVALID_PATH', `Destination is not a regular file: ${toTarget.value.rel}`);
+    }
+    const destRes = ensureParentDir(toTarget.value);
     if (!destRes.ok) return destRes;
-    renameSync(fromAbs.value, destRes.value);
-    return ok({ fromPath: fromRes.value, toPath: toRes.value });
+    renameSync(fromTarget.value.abs, destRes.value);
+    return ok({ fromPath: fromTarget.value.rel, toPath: toTarget.value.rel });
   };
 
   const deleteNote: Vault['deleteNote'] = ({ path }) => {
-    const relRes = normalizeVaultPath(path, { requireMarkdown: true });
-    if (!relRes.ok) return relRes;
-    const absRes = resolveContained(relRes.value);
-    if (!absRes.ok) return absRes;
-    if (!existsSync(absRes.value) || !lstatSync(absRes.value).isFile()) {
-      return vaultErr('NOT_FOUND', `Note not found: ${relRes.value}`);
+    const target = resolveNotePath(path);
+    if (!target.ok) return target;
+    const st = lstatOrNull(target.value.abs);
+    if (st === null || !st.isFile()) {
+      return vaultErr('NOT_FOUND', `Note not found: ${target.value.rel}`);
     }
-    unlinkSync(absRes.value);
-    return ok({ path: relRes.value, deleted: true });
+    try {
+      unlinkSync(target.value.abs);
+    } catch (unlinkErr) {
+      if (fsErrorCode(unlinkErr) === 'ENOENT') {
+        return vaultErr('NOT_FOUND', `Note not found: ${target.value.rel}`);
+      }
+      throw unlinkErr;
+    }
+    return ok({ path: target.value.rel, deleted: true });
   };
 
   return {

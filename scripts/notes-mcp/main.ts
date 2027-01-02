@@ -6,9 +6,11 @@
 // hostNetwork: true) at https://notes-mcp.peterstorm.io/mcp.
 //
 // Secrets are injected via systemd EnvironmentFile from a sops-nix template:
-//   NOTES_MCP_OWNER_PASSWORD   - passphrase for /oauth/authorize consent screen
-//   NOTES_MCP_STATIC_TOKEN     - optional 256-bit Bearer token for CLI/scripts
-//   NOTES_MCP_OAUTH_CLIENT_ID / _SECRET / _REDIRECT_URIS (optional static client)
+//   NOTES_MCP_OWNER_PASSWORD      - passphrase for /oauth/authorize consent screen
+//   NOTES_MCP_STATIC_TOKEN        - optional 256-bit Bearer token for CLI/scripts
+//   NOTES_MCP_OAUTH_CLIENT_ID     - optional pre-registered static OAuth client ID
+//   NOTES_MCP_OAUTH_CLIENT_SECRET - optional pre-registered static OAuth client secret
+//   NOTES_MCP_OAUTH_REDIRECT_URIS - optional comma-separated redirect URIs for static client
 
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -46,8 +48,11 @@ const main = (): void => {
   }
   const staticToken = process.env.NOTES_MCP_STATIC_TOKEN?.trim() || undefined;
 
-  const staticClientId = process.env.NOTES_MCP_OAUTH_CLIENT_ID?.trim();
-  const staticClientSecret = process.env.NOTES_MCP_OAUTH_CLIENT_SECRET?.trim();
+  const staticClientId = process.env.NOTES_MCP_OAUTH_CLIENT_ID?.trim() || '';
+  const staticClientSecret = process.env.NOTES_MCP_OAUTH_CLIENT_SECRET?.trim() || '';
+  if ((staticClientId === '') !== (staticClientSecret === '')) {
+    throw new Error('NOTES_MCP_OAUTH_CLIENT_ID and NOTES_MCP_OAUTH_CLIENT_SECRET must either both be set or both be omitted');
+  }
   const staticRedirectUris = (
     process.env.NOTES_MCP_OAUTH_REDIRECT_URIS?.trim() || 'https://vertexaisearch.cloud.google.com/oauth-redirect'
   )
@@ -61,7 +66,7 @@ const main = (): void => {
     stateDir,
     ownerPassword,
     staticToken,
-    ...(staticClientId && staticClientSecret
+    ...(staticClientId !== ''
       ? {
           staticClient: {
             clientId: staticClientId,

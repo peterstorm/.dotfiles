@@ -2,8 +2,9 @@
 //
 // Implements the MCP Authorization specification (RFC 9728 Protected Resource Metadata,
 // RFC 8414 Authorization Server Metadata, RFC 7591 Dynamic Client Registration, OAuth 2.1
-// Authorization Code + mandatory PKCE S256, RFC 8707 resource binding, rotating refresh
-// tokens, RFC 7009 revocation) plus an optional static Bearer token for CLI/scripts.
+// Authorization Code + PKCE S256 [mandatory for public clients, supported for confidential
+// clients], RFC 8707 resource binding, rotating refresh tokens, RFC 7009 revocation) plus
+// an optional static Bearer token for CLI/scripts.
 //
 // Security invariants:
 // - All access tokens, refresh tokens, auth codes, and dynamic client secrets are stored
@@ -15,6 +16,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { err, ok, type Result } from './vault.ts';
 
 export const SUPPORTED_SCOPES = ['notes:read', 'notes:write'] as const;
 export type Scope = (typeof SUPPORTED_SCOPES)[number];
@@ -25,6 +27,7 @@ const AUTH_CODE_TTL_MS = 2 * 60 * 1000; // 2 minutes
 const UNAPPROVED_CLIENT_TTL_MS = 60 * 60 * 1000; // 1 hour
 const MAX_DYNAMIC_CLIENTS = 32;
 const MAX_ACTIVE_TOKENS = 64;
+const MAX_LIMITER_KEYS = 2048;
 
 const AUTH_FAIL_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_FAIL_LIMIT = 5;
@@ -51,18 +54,22 @@ export type OAuthConfig = Readonly<{
   now?: () => number;
 }>;
 
-type TokenAuthMethod = 'none' | 'client_secret_post' | 'client_secret_basic';
-
-export type RegisteredClient = Readonly<{
+type ClientBase = Readonly<{
   clientId: string;
   clientName: string;
   redirectUris: readonly string[];
-  tokenEndpointAuthMethod: TokenAuthMethod;
-  clientSecretHash?: string;
   createdAt: number;
   lastUsedAt: number;
   approved: boolean;
 }>;
+
+export type RegisteredClient =
+  | (ClientBase & Readonly<{ tokenEndpointAuthMethod: 'none' }>)
+  | (ClientBase &
+      Readonly<{
+        tokenEndpointAuthMethod: 'client_secret_post' | 'client_secret_basic';
+        clientSecretHash: string;
+      }>);
 
 type StoredToken = Readonly<{
   tokenHash: string;
@@ -79,11 +86,13 @@ type PersistedOAuthState = Readonly<{
   refreshTokens: readonly StoredToken[];
 }>;
 
+type PkceChallenge = Readonly<{ method: 'S256'; challenge: string }>;
+
 type PendingAuthCode = Readonly<{
   codeHash: string;
   clientId: string;
   redirectUri: string;
-  codeChallenge: string | null;
+  pkce: PkceChallenge | null;
   scopes: readonly Scope[];
   resource: string;
   expiresAt: number;
@@ -122,9 +131,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isStringArray = (value: unknown): value is readonly string[] =>
   Array.isArray(value) && value.every((item): item is string => typeof item === 'string');
 
-const isTokenAuthMethod = (value: unknown): value is TokenAuthMethod =>
-  value === 'none' || value === 'client_secret_post' || value === 'client_secret_basic';
-
 const isScope = (value: unknown): value is Scope => value === 'notes:read' || value === 'notes:write';
 
 /** Validate a redirect URI per OAuth 2.1: HTTPS or loopback HTTP, no fragments or credentials. */
@@ -145,14 +151,22 @@ export const isAllowedRedirectUri = (raw: string): boolean => {
   return false;
 };
 
-/** Parse and validate requested OAuth scopes; defaults to full read+write when omitted. */
-export const parseScopes = (raw: string | null | undefined): readonly Scope[] => {
-  if (!raw || raw.trim() === '') return [...SUPPORTED_SCOPES];
-  const valid = raw
+/**
+ * Parse requested OAuth scopes. Defaults to full read+write only when omitted or blank;
+ * rejects any explicit unrecognized scope token to avoid silently widening privileges.
+ */
+export const parseScopes = (raw: string | null | undefined): Result<readonly Scope[], string> => {
+  if (!raw || raw.trim() === '') return ok([...SUPPORTED_SCOPES]);
+  const requested = raw
     .trim()
     .split(/\s+/)
-    .filter((s): s is Scope => isScope(s));
-  return valid.length > 0 ? [...new Set(valid)] : [...SUPPORTED_SCOPES];
+    .filter((s) => s !== '');
+  const valid: Scope[] = [];
+  for (const token of requested) {
+    if (!isScope(token)) return err(`Unsupported scope: ${token}`);
+    if (!valid.includes(token)) valid.push(token);
+  }
+  return ok(valid);
 };
 
 const parseStoredClient = (raw: unknown): RegisteredClient | null => {
@@ -161,24 +175,35 @@ const parseStoredClient = (raw: unknown): RegisteredClient | null => {
     typeof raw.clientId !== 'string' ||
     typeof raw.clientName !== 'string' ||
     !isStringArray(raw.redirectUris) ||
-    !isTokenAuthMethod(raw.tokenEndpointAuthMethod) ||
+    raw.redirectUris.length === 0 ||
+    !raw.redirectUris.every((u) => isAllowedRedirectUri(u)) ||
     typeof raw.createdAt !== 'number' ||
     typeof raw.lastUsedAt !== 'number' ||
     typeof raw.approved !== 'boolean'
   ) {
     return null;
   }
-  if (raw.clientSecretHash !== undefined && typeof raw.clientSecretHash !== 'string') return null;
-  return {
+  const base: ClientBase = {
     clientId: raw.clientId,
     clientName: raw.clientName,
     redirectUris: [...raw.redirectUris],
-    tokenEndpointAuthMethod: raw.tokenEndpointAuthMethod,
-    ...(raw.clientSecretHash !== undefined ? { clientSecretHash: raw.clientSecretHash } : {}),
     createdAt: raw.createdAt,
     lastUsedAt: raw.lastUsedAt,
     approved: raw.approved,
   };
+  if (raw.tokenEndpointAuthMethod === 'none') {
+    if (raw.clientSecretHash !== undefined) return null;
+    return { ...base, tokenEndpointAuthMethod: 'none' };
+  }
+  if (raw.tokenEndpointAuthMethod === 'client_secret_post' || raw.tokenEndpointAuthMethod === 'client_secret_basic') {
+    if (typeof raw.clientSecretHash !== 'string' || raw.clientSecretHash === '') return null;
+    return {
+      ...base,
+      tokenEndpointAuthMethod: raw.tokenEndpointAuthMethod,
+      clientSecretHash: raw.clientSecretHash,
+    };
+  }
+  return null;
 };
 
 const parseStoredToken = (raw: unknown): StoredToken | null => {
@@ -189,6 +214,7 @@ const parseStoredToken = (raw: unknown): StoredToken | null => {
     typeof raw.resource !== 'string' ||
     typeof raw.expiresAt !== 'number' ||
     !Array.isArray(raw.scopes) ||
+    raw.scopes.length === 0 ||
     !raw.scopes.every((s): s is Scope => isScope(s))
   ) {
     return null;
@@ -264,7 +290,7 @@ export const wwwAuthenticateHeader = (issuerRaw: string, error?: 'invalid_token'
   return error ? `${base}, error="${error}"` : base;
 };
 
-/** Sliding-window timestamp rate limiter. */
+/** Bounded sliding-window rate limiter with sweepable expiry so long-running daemons never leak memory. */
 class SlidingLimiter {
   private readonly hits = new Map<string, number[]>();
 
@@ -276,9 +302,22 @@ class SlidingLimiter {
   }
 
   record(key: string, now: number, windowMs: number): void {
+    if (this.hits.size >= MAX_LIMITER_KEYS) this.prune(now, windowMs);
+    if (this.hits.size >= MAX_LIMITER_KEYS && !this.hits.has(key)) {
+      const oldestKey = this.hits.keys().next().value;
+      if (oldestKey !== undefined) this.hits.delete(oldestKey);
+    }
     const recent = (this.hits.get(key) ?? []).filter((ts) => now - ts < windowMs);
     recent.push(now);
     this.hits.set(key, recent);
+  }
+
+  prune(now: number, windowMs: number): void {
+    for (const [key, timestamps] of this.hits) {
+      const recent = timestamps.filter((ts) => now - ts < windowMs);
+      if (recent.length === 0) this.hits.delete(key);
+      else this.hits.set(key, recent);
+    }
   }
 }
 
@@ -328,21 +367,17 @@ const parseCookie = (header: string | null, name: string): string | null => {
   return null;
 };
 
-const renderConsentPage = (params: {
-  clientName: string;
-  clientId: string;
+type ValidatedAuthRequest = Readonly<{
+  client: RegisteredClient;
   redirectUri: string;
   scopes: readonly Scope[];
   state: string;
-  codeChallenge: string;
-  codeChallengeMethod: string;
+  pkce: PkceChallenge | null;
   resource: string;
-  csrfToken: string;
-  errorMessage?: string;
-}): string => {
-  const errHtml = params.errorMessage
-    ? `<p class="error" role="alert">${escapeHtml(params.errorMessage)}</p>`
-    : '';
+}>;
+
+const renderConsentPage = (req: ValidatedAuthRequest, csrfToken: string, errorMessage?: string): string => {
+  const errHtml = errorMessage ? `<p class="error" role="alert">${escapeHtml(errorMessage)}</p>` : '';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -359,7 +394,7 @@ const renderConsentPage = (params: {
   dd { margin: 0.15rem 0 0; font-family: ui-monospace, monospace; }
   label { display: block; margin: 1rem 0 0.35rem; font-size: 0.9rem; }
   input[type=password] { width: 100%; box-sizing: border-box; padding: 0.6rem 0.75rem; border-radius: 8px; border: 1px solid #384152; background: #0f1115; color: #e6e8ec; font-size: 1rem; }
-  .actions { display: flex; gap: 0.75rem; margin-top: 1.25rem; }
+  .actions { display: flex; flex-direction: row-reverse; gap: 0.75rem; margin-top: 1.25rem; }
   button { flex: 1; padding: 0.65rem 1rem; border-radius: 8px; border: 0; font-size: 0.95rem; font-weight: 600; cursor: pointer; }
   button[value=approve] { background: #3b82f6; color: white; }
   button[value=deny] { background: #2b3240; color: #d1d5db; }
@@ -369,28 +404,28 @@ const renderConsentPage = (params: {
 <body>
 <main>
   <h1>Authorize Obsidian Notes MCP</h1>
-  <p>An application is requesting read and write access to your Obsidian vault.</p>
+  <p>An application is requesting access to your Obsidian vault.</p>
   ${errHtml}
   <dl>
-    <dt>Client</dt><dd>${escapeHtml(params.clientName)} (${escapeHtml(params.clientId)})</dd>
-    <dt>Redirect URI</dt><dd>${escapeHtml(params.redirectUri)}</dd>
-    <dt>Scopes</dt><dd>${escapeHtml(params.scopes.join(' '))}</dd>
+    <dt>Client</dt><dd>${escapeHtml(req.client.clientName)} (${escapeHtml(req.client.clientId)})</dd>
+    <dt>Redirect URI</dt><dd>${escapeHtml(req.redirectUri)}</dd>
+    <dt>Scopes</dt><dd>${escapeHtml(req.scopes.join(' '))}</dd>
   </dl>
   <form method="POST" action="/oauth/authorize">
-    <input type="hidden" name="csrf_token" value="${escapeHtml(params.csrfToken)}">
-    <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}">
-    <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}">
+    <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
+    <input type="hidden" name="client_id" value="${escapeHtml(req.client.clientId)}">
+    <input type="hidden" name="redirect_uri" value="${escapeHtml(req.redirectUri)}">
     <input type="hidden" name="response_type" value="code">
-    <input type="hidden" name="scope" value="${escapeHtml(params.scopes.join(' '))}">
-    <input type="hidden" name="state" value="${escapeHtml(params.state)}">
-    <input type="hidden" name="code_challenge" value="${escapeHtml(params.codeChallenge)}">
-    <input type="hidden" name="code_challenge_method" value="${escapeHtml(params.codeChallengeMethod)}">
-    <input type="hidden" name="resource" value="${escapeHtml(params.resource)}">
+    <input type="hidden" name="scope" value="${escapeHtml(req.scopes.join(' '))}">
+    <input type="hidden" name="state" value="${escapeHtml(req.state)}">
+    <input type="hidden" name="code_challenge" value="${escapeHtml(req.pkce?.challenge ?? '')}">
+    <input type="hidden" name="code_challenge_method" value="${escapeHtml(req.pkce?.method ?? '')}">
+    <input type="hidden" name="resource" value="${escapeHtml(req.resource)}">
     <label for="password">Owner passphrase</label>
     <input id="password" name="password" type="password" autocomplete="current-password" autofocus>
     <div class="actions">
-      <button type="submit" name="action" value="deny">Deny</button>
       <button type="submit" name="action" value="approve">Approve</button>
+      <button type="submit" name="action" value="deny">Deny</button>
     </div>
   </form>
 </main>
@@ -398,8 +433,32 @@ const renderConsentPage = (params: {
 </html>`;
 };
 
+const pruneTokenMap = (tokens: Map<string, StoredToken>, t: number): void => {
+  for (const [k, v] of tokens) if (v.expiresAt <= t) tokens.delete(k);
+  while (tokens.size > MAX_ACTIVE_TOKENS) {
+    const oldest = [...tokens.values()].sort((a, b) => a.expiresAt - b.expiresAt)[0];
+    if (!oldest) break;
+    tokens.delete(oldest.tokenHash);
+  }
+};
+
 export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
   const issuer = canonicalIssuer(config.issuer);
+  if (!isAllowedRedirectUri(issuer)) {
+    throw new Error(`Invalid OAuth issuer URL: ${JSON.stringify(config.issuer)}`);
+  }
+  if (config.ownerPassword.length < 12) {
+    throw new Error('ownerPassword must be at least 12 characters');
+  }
+  if (config.staticClient) {
+    if (
+      config.staticClient.redirectUris.length === 0 ||
+      !config.staticClient.redirectUris.every((u) => isAllowedRedirectUri(u))
+    ) {
+      throw new Error('staticClient.redirectUris must contain only valid HTTPS or loopback HTTP URIs');
+    }
+  }
+
   const resource = `${issuer}/mcp`;
   const now = config.now ?? (() => Date.now());
   const statePath = join(config.stateDir, 'oauth-state.json');
@@ -446,21 +505,13 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
 
   const prune = (t: number): void => {
     for (const [k, v] of pendingCodes) if (v.expiresAt <= t) pendingCodes.delete(k);
-    for (const [k, v] of accessTokens) if (v.expiresAt <= t) accessTokens.delete(k);
-    for (const [k, v] of refreshTokens) if (v.expiresAt <= t) refreshTokens.delete(k);
+    pruneTokenMap(accessTokens, t);
+    pruneTokenMap(refreshTokens, t);
     for (const [k, c] of clients) {
       if (!c.approved && t - c.createdAt > UNAPPROVED_CLIENT_TTL_MS) clients.delete(k);
     }
-    while (accessTokens.size > MAX_ACTIVE_TOKENS) {
-      const oldest = [...accessTokens.values()].sort((a, b) => a.expiresAt - b.expiresAt)[0];
-      if (!oldest) break;
-      accessTokens.delete(oldest.tokenHash);
-    }
-    while (refreshTokens.size > MAX_ACTIVE_TOKENS) {
-      const oldest = [...refreshTokens.values()].sort((a, b) => a.expiresAt - b.expiresAt)[0];
-      if (!oldest) break;
-      refreshTokens.delete(oldest.tokenHash);
-    }
+    authFailLimiter.prune(t, AUTH_FAIL_WINDOW_MS);
+    dcrLimiter.prune(t, DCR_WINDOW_MS);
   };
 
   const saveState = (): void => {
@@ -492,18 +543,7 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
 
   const validateAuthorizeParams = (
     params: URLSearchParams,
-  ):
-    | {
-        ok: true;
-        client: RegisteredClient;
-        redirectUri: string;
-        scopes: readonly Scope[];
-        state: string;
-        codeChallenge: string | null;
-        codeChallengeMethod: string;
-        resource: string;
-      }
-    | { ok: false; status: number; message: string } => {
+  ): Result<ValidatedAuthRequest, Readonly<{ status: number; message: string }>> => {
     const responseType = params.get('response_type');
     const clientId = params.get('client_id') ?? '';
     const redirectUri = params.get('redirect_uri') ?? '';
@@ -513,44 +553,97 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
     const requestedResource = params.get('resource');
 
     const client = findClient(clientId);
-    if (!client) return { ok: false, status: 400, message: 'Unknown OAuth client_id' };
+    if (!client) return err({ status: 400, message: 'Unknown OAuth client_id' });
     if (!client.redirectUris.includes(redirectUri)) {
-      return { ok: false, status: 400, message: 'redirect_uri does not match registered URIs for this client' };
+      return err({ status: 400, message: 'redirect_uri does not match registered URIs for this client' });
     }
     if (responseType !== 'code') {
-      return { ok: false, status: 400, message: 'Only response_type=code is supported' };
+      return err({ status: 400, message: 'Only response_type=code is supported' });
     }
     if (!isValidResource(requestedResource)) {
-      return { ok: false, status: 400, message: 'Invalid resource indicator' };
+      return err({ status: 400, message: 'Invalid resource indicator' });
     }
 
-    const isPublic = client.tokenEndpointAuthMethod === 'none';
-    if (isPublic && codeChallenge === '') {
-      return { ok: false, status: 400, message: 'PKCE code_challenge is required' };
+    const scopeRes = parseScopes(params.get('scope'));
+    if (!scopeRes.ok) {
+      return err({ status: 400, message: scopeRes.error });
+    }
+
+    let pkce: PkceChallenge | null = null;
+    if (client.tokenEndpointAuthMethod === 'none' && codeChallenge === '') {
+      return err({ status: 400, message: 'PKCE code_challenge is required' });
     }
     if (codeChallenge !== '') {
       if (codeChallengeMethod !== 'S256') {
-        return { ok: false, status: 400, message: 'Only PKCE code_challenge_method=S256 is supported' };
+        return err({ status: 400, message: 'Only PKCE code_challenge_method=S256 is supported' });
       }
       if (codeChallenge.length < 43 || codeChallenge.length > 128) {
-        return { ok: false, status: 400, message: 'Invalid PKCE code_challenge format' };
+        return err({ status: 400, message: 'Invalid PKCE code_challenge format' });
       }
+      pkce = { method: 'S256', challenge: codeChallenge };
     }
 
-    return {
-      ok: true,
+    return ok({
       client,
       redirectUri,
-      scopes: parseScopes(params.get('scope')),
+      scopes: scopeRes.value,
       state,
-      codeChallenge: codeChallenge === '' ? null : codeChallenge,
-      codeChallengeMethod: codeChallenge === '' ? '' : 'S256',
+      pkce,
       resource: requestedResource?.trim().replace(/\/+$/, '') || resource,
-    };
+    });
   };
 
   const makeCsrfCookie = (token: string, maxAgeSec: number): string =>
     `notes_mcp_csrf=${token}; Path=/oauth/authorize; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${isHttps ? '; Secure' : ''}`;
+
+  const renderConsentResponse = (
+    checked: ValidatedAuthRequest,
+    status: number,
+    errorMessage?: string,
+  ): Response => {
+    const csrfToken = randomToken(24);
+    return htmlResponse(renderConsentPage(checked, csrfToken, errorMessage), status, {
+      'Set-Cookie': makeCsrfCookie(csrfToken, 600),
+    });
+  };
+
+  const issueTokenPair = (
+    client: RegisteredClient,
+    scopes: readonly Scope[],
+    boundResource: string,
+    t: number,
+  ): Response => {
+    const accessToken = randomToken(32);
+    const refreshToken = randomToken(32);
+    const accessHash = sha256Hex(accessToken);
+    const refreshHash = sha256Hex(refreshToken);
+    accessTokens.set(accessHash, {
+      tokenHash: accessHash,
+      clientId: client.clientId,
+      scopes,
+      resource: boundResource,
+      expiresAt: t + ACCESS_TOKEN_TTL_MS,
+    });
+    refreshTokens.set(refreshHash, {
+      tokenHash: refreshHash,
+      clientId: client.clientId,
+      scopes,
+      resource: boundResource,
+      expiresAt: t + REFRESH_TOKEN_TTL_MS,
+    });
+    if (clients.has(client.clientId)) {
+      clients.set(client.clientId, { ...client, lastUsedAt: t });
+    }
+    saveState();
+
+    return jsonResponse({
+      access_token: accessToken,
+      token_type: 'Bearer',
+      expires_in: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
+      refresh_token: refreshToken,
+      scope: scopes.join(' '),
+    });
+  };
 
   const handleRegister = async (req: Request, clientIp: string): Promise<Response> => {
     const t = now();
@@ -588,20 +681,37 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
     }
 
     const rawAuthMethod = body.token_endpoint_auth_method;
-    let authMethod: TokenAuthMethod;
-    if (rawAuthMethod === undefined) {
-      authMethod = 'client_secret_basic';
-    } else if (isTokenAuthMethod(rawAuthMethod)) {
-      authMethod = rawAuthMethod;
+    const rawName = typeof body.client_name === 'string' ? body.client_name.trim().slice(0, 120) : '';
+    const clientName = rawName || 'MCP Client';
+
+    let client: RegisteredClient;
+    let issuedSecret: string | undefined;
+    const clientId = `mcpc_${randomBytes(16).toString('hex')}`;
+    const base: ClientBase = {
+      clientId,
+      clientName,
+      redirectUris,
+      createdAt: t,
+      lastUsedAt: t,
+      approved: false,
+    };
+
+    if (rawAuthMethod === 'none') {
+      client = { ...base, tokenEndpointAuthMethod: 'none' };
+    } else if (
+      rawAuthMethod === undefined ||
+      rawAuthMethod === 'client_secret_basic' ||
+      rawAuthMethod === 'client_secret_post'
+    ) {
+      const authMethod = rawAuthMethod ?? 'client_secret_basic';
+      issuedSecret = `mcps_${randomToken(32)}`;
+      client = { ...base, tokenEndpointAuthMethod: authMethod, clientSecretHash: sha256Hex(issuedSecret) };
     } else {
       return jsonResponse(
         { error: 'invalid_client_metadata', error_description: 'Unsupported token_endpoint_auth_method' },
         400,
       );
     }
-
-    const rawName = typeof body.client_name === 'string' ? body.client_name.trim().slice(0, 120) : '';
-    const clientName = rawName || 'MCP Client';
 
     prune(t);
     while (clients.size >= MAX_DYNAMIC_CLIENTS) {
@@ -613,18 +723,6 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
       clients.delete(victim.clientId);
     }
 
-    const clientId = `mcpc_${randomBytes(16).toString('hex')}`;
-    const issuedSecret = authMethod === 'none' ? undefined : `mcps_${randomToken(32)}`;
-    const client: RegisteredClient = {
-      clientId,
-      clientName,
-      redirectUris,
-      tokenEndpointAuthMethod: authMethod,
-      ...(issuedSecret ? { clientSecretHash: sha256Hex(issuedSecret) } : {}),
-      createdAt: t,
-      lastUsedAt: t,
-      approved: false,
-    };
     clients.set(clientId, client);
     saveState();
 
@@ -632,7 +730,7 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
       client_id: clientId,
       client_name: clientName,
       redirect_uris: redirectUris,
-      token_endpoint_auth_method: authMethod,
+      token_endpoint_auth_method: client.tokenEndpointAuthMethod,
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
       client_id_issued_at: Math.floor(t / 1000),
@@ -649,36 +747,24 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
     const checked = validateAuthorizeParams(url.searchParams);
     if (!checked.ok) {
       return htmlResponse(
-        `<!doctype html><html><body><h1>Invalid Authorization Request</h1><p>${escapeHtml(checked.message)}</p></body></html>`,
-        checked.status,
+        `<!doctype html><html><body><h1>Invalid Authorization Request</h1><p>${escapeHtml(checked.error.message)}</p></body></html>`,
+        checked.error.status,
       );
     }
-
-    const csrfToken = randomToken(24);
-    const html = renderConsentPage({
-      clientName: checked.client.clientName,
-      clientId: checked.client.clientId,
-      redirectUri: checked.redirectUri,
-      scopes: checked.scopes,
-      state: checked.state,
-      codeChallenge: checked.codeChallenge ?? '',
-      codeChallengeMethod: checked.codeChallengeMethod,
-      resource: checked.resource,
-      csrfToken,
-    });
-    return htmlResponse(html, 200, { 'Set-Cookie': makeCsrfCookie(csrfToken, 600) });
+    return renderConsentResponse(checked.value, 200);
   };
 
   const handleAuthorizePost = async (req: Request, clientIp: string): Promise<Response> => {
     const formText = await req.text();
     const params = new URLSearchParams(formText);
-    const checked = validateAuthorizeParams(params);
-    if (!checked.ok) {
+    const checkedRes = validateAuthorizeParams(params);
+    if (!checkedRes.ok) {
       return htmlResponse(
-        `<!doctype html><html><body><h1>Invalid Authorization Request</h1><p>${escapeHtml(checked.message)}</p></body></html>`,
-        checked.status,
+        `<!doctype html><html><body><h1>Invalid Authorization Request</h1><p>${escapeHtml(checkedRes.error.message)}</p></body></html>`,
+        checkedRes.error.status,
       );
     }
+    const checked = checkedRes.value;
 
     const cookieCsrf = parseCookie(req.headers.get('cookie'), 'notes_mcp_csrf');
     const formCsrf = params.get('csrf_token') ?? '';
@@ -689,8 +775,7 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
       );
     }
 
-    const action = params.get('action');
-    if (action === 'deny') {
+    if (params.get('action') === 'deny') {
       const dest = new URL(checked.redirectUri);
       dest.searchParams.set('error', 'access_denied');
       if (checked.state) dest.searchParams.set('state', checked.state);
@@ -715,20 +800,7 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
     if (submittedPassword === '' || !timingSafeStringEqual(submittedPassword, config.ownerPassword)) {
       authFailLimiter.record('global', t, AUTH_FAIL_WINDOW_MS);
       authFailLimiter.record(clientIp, t, AUTH_FAIL_WINDOW_MS);
-      const nextCsrf = randomToken(24);
-      const html = renderConsentPage({
-        clientName: checked.client.clientName,
-        clientId: checked.client.clientId,
-        redirectUri: checked.redirectUri,
-        scopes: checked.scopes,
-        state: checked.state,
-        codeChallenge: checked.codeChallenge ?? '',
-        codeChallengeMethod: checked.codeChallengeMethod,
-        resource: checked.resource,
-        csrfToken: nextCsrf,
-        errorMessage: 'Invalid passphrase.',
-      });
-      return htmlResponse(html, 401, { 'Set-Cookie': makeCsrfCookie(nextCsrf, 600) });
+      return renderConsentResponse(checked, 401, 'Invalid passphrase.');
     }
 
     const existingDynamic = clients.get(checked.client.clientId);
@@ -743,7 +815,7 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
       codeHash,
       clientId: checked.client.clientId,
       redirectUri: checked.redirectUri,
-      codeChallenge: checked.codeChallenge,
+      pkce: checked.pkce,
       scopes: checked.scopes,
       resource: checked.resource,
       expiresAt: t + AUTH_CODE_TTL_MS,
@@ -790,7 +862,7 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
 
   const authenticateClient = (client: RegisteredClient, clientSecret: string | null): boolean => {
     if (client.tokenEndpointAuthMethod === 'none') return true;
-    if (!client.clientSecretHash || !clientSecret) return false;
+    if (!clientSecret) return false;
     return timingSafeStringEqual(sha256Hex(clientSecret), client.clientSecretHash);
   };
 
@@ -850,44 +922,17 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
       if (reqResource && reqResource !== pending.resource) {
         return jsonResponse({ error: 'invalid_grant', error_description: 'Resource mismatch' }, 400);
       }
-      if (pending.codeChallenge !== null) {
+      if (pending.pkce !== null) {
         if (codeVerifier.length < 43 || codeVerifier.length > 128) {
           return jsonResponse({ error: 'invalid_grant', error_description: 'Invalid PKCE code_verifier' }, 400);
         }
         const computed = sha256Base64Url(codeVerifier);
-        if (!timingSafeStringEqual(computed, pending.codeChallenge)) {
+        if (!timingSafeStringEqual(computed, pending.pkce.challenge)) {
           return jsonResponse({ error: 'invalid_grant', error_description: 'PKCE verification failed' }, 400);
         }
       }
 
-      const accessToken = randomToken(32);
-      const refreshToken = randomToken(32);
-      accessTokens.set(sha256Hex(accessToken), {
-        tokenHash: sha256Hex(accessToken),
-        clientId: client.clientId,
-        scopes: pending.scopes,
-        resource: pending.resource,
-        expiresAt: t + ACCESS_TOKEN_TTL_MS,
-      });
-      refreshTokens.set(sha256Hex(refreshToken), {
-        tokenHash: sha256Hex(refreshToken),
-        clientId: client.clientId,
-        scopes: pending.scopes,
-        resource: pending.resource,
-        expiresAt: t + REFRESH_TOKEN_TTL_MS,
-      });
-      if (clients.has(client.clientId)) {
-        clients.set(client.clientId, { ...client, lastUsedAt: t });
-      }
-      saveState();
-
-      return jsonResponse({
-        access_token: accessToken,
-        token_type: 'Bearer',
-        expires_in: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
-        refresh_token: refreshToken,
-        scope: pending.scopes.join(' '),
-      });
+      return issueTokenPair(client, pending.scopes, pending.resource, t);
     }
 
     if (grantType === 'refresh_token') {
@@ -902,34 +947,7 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
       }
 
       refreshTokens.delete(oldHash);
-      const newAccess = randomToken(32);
-      const newRefresh = randomToken(32);
-      accessTokens.set(sha256Hex(newAccess), {
-        tokenHash: sha256Hex(newAccess),
-        clientId: client.clientId,
-        scopes: stored.scopes,
-        resource: stored.resource,
-        expiresAt: t + ACCESS_TOKEN_TTL_MS,
-      });
-      refreshTokens.set(sha256Hex(newRefresh), {
-        tokenHash: sha256Hex(newRefresh),
-        clientId: client.clientId,
-        scopes: stored.scopes,
-        resource: stored.resource,
-        expiresAt: t + REFRESH_TOKEN_TTL_MS,
-      });
-      if (clients.has(client.clientId)) {
-        clients.set(client.clientId, { ...client, lastUsedAt: t });
-      }
-      saveState();
-
-      return jsonResponse({
-        access_token: newAccess,
-        token_type: 'Bearer',
-        expires_in: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
-        refresh_token: newRefresh,
-        scope: stored.scopes.join(' '),
-      });
+      return issueTokenPair(client, stored.scopes, stored.resource, t);
     }
 
     return jsonResponse({ error: 'unsupported_grant_type', error_description: 'Unsupported grant_type' }, 400);
@@ -937,12 +955,16 @@ export const createOAuthProvider = (config: OAuthConfig): OAuthProvider => {
 
   const handleRevoke = async (req: Request): Promise<Response> => {
     const params = await parseTokenParams(req);
-    const token = params?.get('token') ?? '';
-    if (token !== '') {
-      const hash = sha256Hex(token);
-      const changed = accessTokens.delete(hash) || refreshTokens.delete(hash);
-      if (changed) saveState();
+    if (!params) {
+      return jsonResponse({ error: 'invalid_request', error_description: 'Malformed request body' }, 400);
     }
+    const token = params.get('token')?.trim() ?? '';
+    if (token === '') {
+      return jsonResponse({ error: 'invalid_request', error_description: 'Missing required token parameter' }, 400);
+    }
+    const hash = sha256Hex(token);
+    const changed = accessTokens.delete(hash) || refreshTokens.delete(hash);
+    if (changed) saveState();
     return new Response(null, { status: 200, headers: { 'Cache-Control': 'no-store' } });
   };
 

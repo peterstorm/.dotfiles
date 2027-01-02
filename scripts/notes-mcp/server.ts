@@ -66,13 +66,30 @@ const readTextBounded = async (req: Request, maxBytes: number): Promise<string |
 
 export const createApp = (deps: AppDeps) => {
   const issuerOrigin = new URL(deps.oauth.issuer).origin;
-  const sessions = new Set<string>();
   const log = deps.log ?? (() => {});
+
+  const forwardOAuthPost = async (
+    req: Request,
+    event: string,
+    clientIp: string,
+    corsOrigin: string | null,
+    invoke: (cloned: Request) => Promise<Response>,
+  ): Promise<Response> => {
+    const body = await readTextBounded(req, MAX_OAUTH_BODY_BYTES);
+    if (body === null) {
+      return withSecurityHeaders(new Response('Payload Too Large', { status: 413 }), corsOrigin);
+    }
+    const cloned = new Request(req.url, { method: 'POST', headers: req.headers, body });
+    const res = await invoke(cloned);
+    log({ event, status: res.status, clientIp });
+    return withSecurityHeaders(res, corsOrigin);
+  };
 
   return async (req: Request, remoteIp = '127.0.0.1'): Promise<Response> => {
     const url = new URL(req.url);
     const pathname = url.pathname;
     const method = req.method.toUpperCase();
+    // Safe only under loopback-only deployment behind Cloudflare Tunnel, which overwrites CF-Connecting-IP.
     const clientIp = req.headers.get('cf-connecting-ip')?.trim() || remoteIp;
     const origin = req.headers.get('origin');
     const corsOrigin = origin && isAllowedOrigin(origin, issuerOrigin) ? origin : null;
@@ -82,186 +99,178 @@ export const createApp = (deps: AppDeps) => {
       return withSecurityHeaders(new Response('Forbidden origin', { status: 403 }), null);
     }
 
-    if (method === 'OPTIONS') {
-      return withSecurityHeaders(
-        new Response(null, {
-          status: 204,
-          headers: {
-            'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-            'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version',
-            'Access-Control-Expose-Headers': 'Mcp-Session-Id, WWW-Authenticate',
-            'Access-Control-Max-Age': '600',
-          },
-        }),
-        corsOrigin,
-      );
-    }
-
-    if (pathname === '/healthz' && method === 'GET') {
-      return withSecurityHeaders(
-        new Response(JSON.stringify({ ok: true }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
-        }),
-        corsOrigin,
-      );
-    }
-
-    if (
-      method === 'GET' &&
-      (pathname === '/.well-known/oauth-protected-resource' ||
-        pathname === '/.well-known/oauth-protected-resource/mcp')
-    ) {
-      return withSecurityHeaders(deps.oauth.handleProtectedResourceMetadata(), corsOrigin);
-    }
-
-    if (
-      method === 'GET' &&
-      (pathname === '/.well-known/oauth-authorization-server' ||
-        pathname === '/.well-known/openid-configuration')
-    ) {
-      return withSecurityHeaders(deps.oauth.handleAuthorizationServerMetadata(), corsOrigin);
-    }
-
-    if (pathname === '/oauth/register' && method === 'POST') {
-      const body = await readTextBounded(req, MAX_OAUTH_BODY_BYTES);
-      if (body === null) {
-        return withSecurityHeaders(new Response('Payload Too Large', { status: 413 }), corsOrigin);
-      }
-      const cloned = new Request(req.url, { method: 'POST', headers: req.headers, body });
-      const res = await deps.oauth.handleRegister(cloned, clientIp);
-      log({ event: 'oauth_register', status: res.status, clientIp });
-      return withSecurityHeaders(res, corsOrigin);
-    }
-
-    if (pathname === '/oauth/authorize') {
-      if (method === 'GET') {
-        return withSecurityHeaders(deps.oauth.handleAuthorizeGet(req), null);
-      }
-      if (method === 'POST') {
-        const body = await readTextBounded(req, MAX_OAUTH_BODY_BYTES);
-        if (body === null) {
-          return withSecurityHeaders(new Response('Payload Too Large', { status: 413 }), null);
-        }
-        const cloned = new Request(req.url, { method: 'POST', headers: req.headers, body });
-        const res = await deps.oauth.handleAuthorizePost(cloned, clientIp);
-        log({ event: 'oauth_authorize', status: res.status, clientIp });
-        return withSecurityHeaders(res, null);
-      }
-      return withSecurityHeaders(
-        new Response('Method Not Allowed', { status: 405, headers: { Allow: 'GET, POST' } }),
-        null,
-      );
-    }
-
-    if (pathname === '/oauth/token' && method === 'POST') {
-      const body = await readTextBounded(req, MAX_OAUTH_BODY_BYTES);
-      if (body === null) {
-        return withSecurityHeaders(new Response('Payload Too Large', { status: 413 }), corsOrigin);
-      }
-      const cloned = new Request(req.url, { method: 'POST', headers: req.headers, body });
-      const res = await deps.oauth.handleToken(cloned);
-      log({ event: 'oauth_token', status: res.status, clientIp });
-      return withSecurityHeaders(res, corsOrigin);
-    }
-
-    if (pathname === '/oauth/revoke' && method === 'POST') {
-      const body = await readTextBounded(req, MAX_OAUTH_BODY_BYTES);
-      if (body === null) {
-        return withSecurityHeaders(new Response('Payload Too Large', { status: 413 }), corsOrigin);
-      }
-      const cloned = new Request(req.url, { method: 'POST', headers: req.headers, body });
-      const res = await deps.oauth.handleRevoke(cloned);
-      log({ event: 'oauth_revoke', status: res.status, clientIp });
-      return withSecurityHeaders(res, corsOrigin);
-    }
-
-    if (pathname === '/mcp' || pathname === '/mcp/') {
-      const auth = deps.oauth.verifyBearer(req.headers.get('authorization'));
-      if (!auth.ok) {
-        const challenge = wwwAuthenticateHeader(
-          deps.oauth.issuer,
-          auth.reason === 'invalid' ? 'invalid_token' : undefined,
-        );
-        log({ event: 'mcp_unauthorized', reason: auth.reason, clientIp });
+    try {
+      if (method === 'OPTIONS') {
         return withSecurityHeaders(
-          new Response(JSON.stringify({ error: 'unauthorized' }), {
-            status: 401,
+          new Response(null, {
+            status: 204,
             headers: {
-              'Content-Type': 'application/json; charset=utf-8',
-              'WWW-Authenticate': challenge,
-              'Cache-Control': 'no-store',
+              'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+              'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version',
+              'Access-Control-Expose-Headers': 'Mcp-Session-Id, WWW-Authenticate',
+              'Access-Control-Max-Age': '600',
             },
           }),
           corsOrigin,
         );
       }
 
-      if (method === 'DELETE') {
-        const sid = req.headers.get('mcp-session-id');
-        if (sid) sessions.delete(sid);
-        return withSecurityHeaders(new Response(null, { status: 204 }), corsOrigin);
-      }
-
-      if (method !== 'POST') {
+      if (pathname === '/healthz' && method === 'GET') {
         return withSecurityHeaders(
-          new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST, DELETE' } }),
+          new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+          }),
           corsOrigin,
         );
       }
 
-      const rawText = await readTextBounded(req, MAX_MCP_BODY_BYTES);
-      if (rawText === null) {
-        return withSecurityHeaders(new Response('Payload Too Large', { status: 413 }), corsOrigin);
+      if (
+        method === 'GET' &&
+        (pathname === '/.well-known/oauth-protected-resource' ||
+          pathname === '/.well-known/oauth-protected-resource/mcp')
+      ) {
+        return withSecurityHeaders(deps.oauth.handleProtectedResourceMetadata(), corsOrigin);
       }
 
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
+      if (
+        method === 'GET' &&
+        (pathname === '/.well-known/oauth-authorization-server' ||
+          pathname === '/.well-known/openid-configuration')
+      ) {
+        return withSecurityHeaders(deps.oauth.handleAuthorizationServerMetadata(), corsOrigin);
+      }
+
+      if (pathname === '/oauth/register' && method === 'POST') {
+        return await forwardOAuthPost(req, 'oauth_register', clientIp, corsOrigin, (c) =>
+          deps.oauth.handleRegister(c, clientIp),
+        );
+      }
+
+      if (pathname === '/oauth/authorize') {
+        if (method === 'GET') {
+          return withSecurityHeaders(deps.oauth.handleAuthorizeGet(req), null);
+        }
+        if (method === 'POST') {
+          return await forwardOAuthPost(req, 'oauth_authorize', clientIp, null, (c) =>
+            deps.oauth.handleAuthorizePost(c, clientIp),
+          );
+        }
+        return withSecurityHeaders(
+          new Response('Method Not Allowed', { status: 405, headers: { Allow: 'GET, POST' } }),
+          null,
+        );
+      }
+
+      if (pathname === '/oauth/token' && method === 'POST') {
+        return await forwardOAuthPost(req, 'oauth_token', clientIp, corsOrigin, (c) => deps.oauth.handleToken(c));
+      }
+
+      if (pathname === '/oauth/revoke' && method === 'POST') {
+        return await forwardOAuthPost(req, 'oauth_revoke', clientIp, corsOrigin, (c) => deps.oauth.handleRevoke(c));
+      }
+
+      if (pathname === '/mcp' || pathname === '/mcp/') {
+        const auth = deps.oauth.verifyBearer(req.headers.get('authorization'));
+        if (!auth.ok) {
+          const challenge = wwwAuthenticateHeader(
+            deps.oauth.issuer,
+            auth.reason === 'invalid' ? 'invalid_token' : undefined,
+          );
+          log({ event: 'mcp_unauthorized', reason: auth.reason, clientIp });
+          return withSecurityHeaders(
+            new Response(JSON.stringify({ error: 'unauthorized' }), {
+              status: 401,
+              headers: {
+                'Content-Type': 'application/json; charset=utf-8',
+                'WWW-Authenticate': challenge,
+                'Cache-Control': 'no-store',
+              },
+            }),
+            corsOrigin,
+          );
+        }
+
+        if (method === 'DELETE') {
+          return withSecurityHeaders(new Response(null, { status: 204 }), corsOrigin);
+        }
+
+        if (method !== 'POST') {
+          return withSecurityHeaders(
+            new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST, DELETE' } }),
+            corsOrigin,
+          );
+        }
+
+        const rawText = await readTextBounded(req, MAX_MCP_BODY_BYTES);
+        if (rawText === null) {
+          return withSecurityHeaders(new Response('Payload Too Large', { status: 413 }), corsOrigin);
+        }
+
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          return withSecurityHeaders(
+            new Response(
+              JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }),
+              { status: 400, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } },
+            ),
+            corsOrigin,
+          );
+        }
+
+        const rpcMethod = isRecord(parsed) && typeof parsed.method === 'string' ? parsed.method : undefined;
+        const toolName =
+          rpcMethod === 'tools/call' && isRecord(parsed) && isRecord(parsed.params) && typeof parsed.params.name === 'string'
+            ? parsed.params.name
+            : undefined;
+
+        const outcome = dispatchMcp(parsed, { vault: deps.vault, scopes: auth.scopes });
+        log({
+          event: 'mcp_rpc',
+          clientId: auth.clientId,
+          authMethod: auth.method,
+          rpcMethod,
+          ...(toolName ? { toolName } : {}),
+          clientIp,
+        });
+
+        if (outcome.kind === 'notification') {
+          return withSecurityHeaders(new Response(null, { status: 202 }), corsOrigin);
+        }
+
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        };
+        if (outcome.initialized) {
+          headers['Mcp-Session-Id'] = randomBytes(16).toString('hex');
+        }
+
+        return withSecurityHeaders(new Response(JSON.stringify(outcome.body), { status: 200, headers }), corsOrigin);
+      }
+
+      return withSecurityHeaders(new Response('Not Found', { status: 404 }), corsOrigin);
+    } catch (unhandled) {
+      const message = unhandled instanceof Error ? unhandled.message : String(unhandled);
+      log({ event: 'internal_error', pathname, method, clientIp, error: message });
+      if (pathname === '/mcp' || pathname === '/mcp/') {
         return withSecurityHeaders(
           new Response(
-            JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }),
-            { status: 400, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } },
+            JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal server error' } }),
+            { status: 500, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } },
           ),
           corsOrigin,
         );
       }
-
-      const rpcMethod = isRecord(parsed) && typeof parsed.method === 'string' ? parsed.method : undefined;
-      const toolName =
-        rpcMethod === 'tools/call' && isRecord(parsed) && isRecord(parsed.params) && typeof parsed.params.name === 'string'
-          ? parsed.params.name
-          : undefined;
-
-      const outcome = dispatchMcp(parsed, { vault: deps.vault, scopes: auth.scopes });
-      log({
-        event: 'mcp_rpc',
-        clientId: auth.clientId,
-        authMethod: auth.method,
-        rpcMethod,
-        ...(toolName ? { toolName } : {}),
-        clientIp,
-      });
-
-      if (outcome.kind === 'notification') {
-        return withSecurityHeaders(new Response(null, { status: 202 }), corsOrigin);
-      }
-
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      };
-      if (outcome.initialized) {
-        const sid = randomBytes(16).toString('hex');
-        if (sessions.size > 128) sessions.clear();
-        sessions.add(sid);
-        headers['Mcp-Session-Id'] = sid;
-      }
-
-      return withSecurityHeaders(new Response(JSON.stringify(outcome.body), { status: 200, headers }), corsOrigin);
+      return withSecurityHeaders(
+        new Response(JSON.stringify({ error: 'server_error', error_description: 'Internal server error' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+        }),
+        corsOrigin,
+      );
     }
-
-    return withSecurityHeaders(new Response('Not Found', { status: 404 }), corsOrigin);
   };
 };
